@@ -48,6 +48,7 @@ impl Page {
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
+    pub bundled_fonts: bool,
     pub motion: bool,
     pub motion_epoch: u64,
     pub root: Option<PathBuf>,
@@ -61,10 +62,11 @@ pub struct Workspace {
     pub message: String,
 }
 impl Workspace {
-    fn new() -> Self {
+    fn new(bundled_fonts: bool) -> Self {
         Self {
             page: Page::Overview,
             dark: true,
+            bundled_fonts,
             motion: true,
             motion_epoch: 0,
             root: None,
@@ -277,6 +279,7 @@ pub fn run() {
         (first.map(PathBuf::from), None)
     };
     gpui_platform::application().run(move |cx: &mut App| {
+        let bundled_fonts = crate::typography::load(cx);
         let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
         cx.open_window(
             WindowOptions {
@@ -292,7 +295,7 @@ pub fn run() {
             },
             move |_, cx| {
                 cx.new(|cx| {
-                    let mut app = Workspace::new();
+                    let mut app = Workspace::new(bundled_fonts);
                     match (root, compare) {
                         (Some(left), Some(right)) => {
                             app.page = Page::Compare;

@@ -1,4 +1,7 @@
-use crate::workspace::{Page, Workspace};
+use crate::{
+    typography,
+    workspace::{Page, Workspace},
+};
 use gpui::{
     Animation, AnimationExt, Context, Div, FontWeight, Window, div, ease_in_out, prelude::*, px,
     relative, rgb, uniform_list,
@@ -51,7 +54,7 @@ impl Palette {
 }
 fn label(text: impl Into<gpui::SharedString>, color: u32) -> Div {
     div()
-        .text_size(px(12.))
+        .text_size(px(13.))
         .text_color(rgb(color))
         .child(text.into())
 }
@@ -145,6 +148,7 @@ fn file_row(name: String, kind: String, bytes: u64, p: Palette) -> Div {
                 .w(px(104.))
                 .text_size(px(13.))
                 .text_right()
+                .font_features(typography::tabular())
                 .child(human_bytes(bytes)),
         )
 }
@@ -656,104 +660,111 @@ impl Render for Workspace {
                         results = results
                             .child(label("Neither folder contains comparable files.", p.dim));
                     } else {
-                        results = results
-                            .h(px(360.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .border_b_1()
-                                    .border_color(rgb(p.border))
-                                    .pb_2()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .child(label("RELATIVE PATH", p.dim)),
-                                    )
-                                    .child(
-                                        div().w(px(150.)).flex_none().child(label("STATUS", p.dim)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(156.))
-                                            .flex_none()
-                                            .text_right()
-                                            .child(label("FIRST / SECOND", p.dim)),
-                                    ),
-                            )
-                            .child(
-                                uniform_list(
-                                    "compare-rows",
-                                    rows.len(),
-                                    cx.processor(
-                                        move |this, range: std::ops::Range<usize>, _, _| {
-                                            let Some(rows) = &this.comparison else {
-                                                return Vec::new();
-                                            };
-                                            range
-                                                .filter_map(|i| rows.get(i))
-                                                .map(|row| {
-                                                    let state = match row.difference {
-                                                        Difference::LeftOnly => "First only",
-                                                        Difference::RightOnly => "Second only",
-                                                        Difference::SizeChanged => "Size differs",
-                                                        Difference::SameSizeUnverified => {
-                                                            "Same size, unverified"
-                                                        }
-                                                    };
-                                                    let size = |bytes: Option<u64>| {
-                                                        bytes
-                                                            .map(human_bytes)
-                                                            .unwrap_or_else(|| "—".into())
-                                                    };
-                                                    div()
-                                                        .w_full()
-                                                        .h(px(38.))
-                                                        .flex()
-                                                        .items_center()
-                                                        .gap_3()
-                                                        .border_b_1()
-                                                        .border_color(rgb(p.border))
-                                                        .child(
-                                                            div()
-                                                                .flex_1()
-                                                                .min_w_0()
-                                                                .truncate()
-                                                                .child(
-                                                                    row.relative_path
-                                                                        .to_string_lossy()
-                                                                        .into_owned(),
-                                                                ),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(150.))
-                                                                .flex_none()
-                                                                .child(label(state, p.muted)),
-                                                        )
-                                                        .child(
-                                                            div()
-                                                                .w(px(156.))
-                                                                .flex_none()
-                                                                .text_right()
-                                                                .child(label(
-                                                                    format!(
-                                                                        "{} / {}",
-                                                                        size(row.left_bytes),
-                                                                        size(row.right_bytes)
-                                                                    ),
-                                                                    p.dim,
-                                                                )),
-                                                        )
-                                                })
-                                                .collect::<Vec<_>>()
-                                        },
-                                    ),
+                        results =
+                            results
+                                .h(px(360.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_3()
+                                        .border_b_1()
+                                        .border_color(rgb(p.border))
+                                        .pb_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(label("RELATIVE PATH", p.dim)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(150.))
+                                                .flex_none()
+                                                .child(label("STATUS", p.dim)),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(156.))
+                                                .flex_none()
+                                                .text_right()
+                                                .child(label("FIRST / SECOND", p.dim)),
+                                        ),
                                 )
-                                .flex_1()
-                                .w_full(),
-                            );
+                                .child(
+                                    uniform_list(
+                                        "compare-rows",
+                                        rows.len(),
+                                        cx.processor(
+                                            move |this, range: std::ops::Range<usize>, _, _| {
+                                                let Some(rows) = &this.comparison else {
+                                                    return Vec::new();
+                                                };
+                                                range
+                                                    .filter_map(|i| rows.get(i))
+                                                    .map(|row| {
+                                                        let state = match row.difference {
+                                                            Difference::LeftOnly => "First only",
+                                                            Difference::RightOnly => "Second only",
+                                                            Difference::SizeChanged => {
+                                                                "Size differs"
+                                                            }
+                                                            Difference::SameSizeUnverified => {
+                                                                "Same size, unverified"
+                                                            }
+                                                        };
+                                                        let size = |bytes: Option<u64>| {
+                                                            bytes
+                                                                .map(human_bytes)
+                                                                .unwrap_or_else(|| "—".into())
+                                                        };
+                                                        div()
+                                                            .w_full()
+                                                            .h(px(38.))
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_3()
+                                                            .border_b_1()
+                                                            .border_color(rgb(p.border))
+                                                            .child(
+                                                                div()
+                                                                    .flex_1()
+                                                                    .min_w_0()
+                                                                    .truncate()
+                                                                    .child(typography::path_label(
+                                                                        &row.relative_path,
+                                                                    )),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .w(px(150.))
+                                                                    .flex_none()
+                                                                    .child(label(state, p.muted)),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .w(px(156.))
+                                                                    .flex_none()
+                                                                    .text_right()
+                                                                    .font_features(
+                                                                        typography::tabular(),
+                                                                    )
+                                                                    .child(label(
+                                                                        format!(
+                                                                            "{} / {}",
+                                                                            size(row.left_bytes),
+                                                                            size(row.right_bytes)
+                                                                        ),
+                                                                        p.dim,
+                                                                    )),
+                                                            )
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                            },
+                                        ),
+                                    )
+                                    .flex_1()
+                                    .w_full(),
+                                );
                     }
                     body = body.child(results);
                 } else if self.compare_right.is_none() {
@@ -799,7 +810,7 @@ impl Render for Workspace {
         div()
             .size_full()
             .flex()
-            .font_family("sans-serif")
+            .font(typography::ui(self.bundled_fonts))
             .bg(rgb(p.bg))
             .text_color(rgb(p.text))
             .child(nav)

@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+mod typography;
 mod view;
 mod workspace;
 fn main() {
