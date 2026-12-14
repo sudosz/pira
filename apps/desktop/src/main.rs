@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 mod appearance;
+mod brand;
 mod typography;
 mod view;
 mod workspace;

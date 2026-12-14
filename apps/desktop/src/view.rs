@@ -4,7 +4,7 @@ use crate::{
 };
 use gpui::{
     Animation, AnimationExt, App, Context, Div, FontWeight, KeyBinding, Window, div, ease_in_out,
-    prelude::*, px, relative, rgb, transparent_black, uniform_list,
+    prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
 use pira_core::{compare::Difference, human_bytes};
 use std::{
@@ -33,34 +33,37 @@ struct Palette {
     active: u32,
     button: u32,
     button_text: u32,
+    focus: u32,
 }
 impl Palette {
     fn new(dark: bool) -> Self {
         if dark {
             Self {
-                bg: 0x101010,
-                side: 0x161616,
-                panel: 0x1a1a1a,
-                border: 0x303030,
+                bg: 0x111110,
+                side: 0x171716,
+                panel: 0x1b1b19,
+                border: 0x343431,
                 text: 0xf2f2f2,
                 muted: 0xb0b0b0,
                 dim: 0x8c8c8c,
                 active: 0x2a2a2a,
                 button: 0xe8e8e8,
-                button_text: 0x141414,
+                button_text: 0x151515,
+                focus: 0xa8a8a0,
             }
         } else {
             Self {
-                bg: 0xf7f7f5,
-                side: 0xefefed,
-                panel: 0xffffff,
-                border: 0xdcdcd9,
+                bg: 0xf1f0ec,
+                side: 0xe9e8e3,
+                panel: 0xfaf9f6,
+                border: 0xd7d6cf,
                 text: 0x191919,
                 muted: 0x565656,
                 dim: 0x6d6d6d,
                 active: 0xe3e3df,
                 button: 0x222222,
-                button_text: 0xffffff,
+                button_text: 0xf7f6f2,
+                focus: 0x575754,
             }
         }
     }
@@ -80,7 +83,7 @@ fn panel(p: Palette) -> Div {
         .bg(rgb(p.panel))
         .border_1()
         .border_color(rgb(p.border))
-        .rounded(px(7.))
+        .rounded(px(11.))
 }
 fn heading(text: impl Into<gpui::SharedString>, p: Palette) -> Div {
     div()
@@ -102,9 +105,9 @@ fn action(
         .tab_index(0)
         .border_1()
         .border_color(transparent_black())
-        .focus_visible(move |style| style.border_color(rgb(p.muted)))
+        .focus_visible(move |style| style.border_color(rgb(p.focus)))
         .cursor_pointer()
-        .rounded(px(5.))
+        .rounded(px(7.))
         .px_4()
         .py_2()
         .text_size(px(13.))
@@ -408,36 +411,43 @@ fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
+        let compact = window.viewport_size().height < px(650.);
         let mut nav = div()
-            .w(px(210.))
+            .id("sidebar")
+            .overflow_y_scroll()
+            .w(px(if compact { 185. } else { 208. }))
             .flex_none()
             .flex()
             .flex_col()
             .bg(rgb(p.side))
             .border_r_1()
             .border_color(rgb(p.border))
-            .p_4()
-            .gap_2()
+            .p(px(if compact { 12. } else { 16. }))
+            .gap_1()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_3()
-                    .h(px(48.))
+                    .h(px(if compact { 42. } else { 50. }))
                     .child(
                         div()
-                            .size(px(34.))
+                            .size(px(38.))
+                            .flex_none()
                             .bg(rgb(p.button))
                             .text_color(rgb(p.button_text))
-                            .rounded(px(6.))
+                            .rounded(px(9.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(23.))
-                            .child("P"),
+                            .child(
+                                svg()
+                                    .path(crate::brand::MARK)
+                                    .size(px(28.))
+                                    .text_color(rgb(p.button_text)),
+                            ),
                     )
                     .child(
                         div()
@@ -452,7 +462,7 @@ impl Render for Workspace {
                             .child(label("STORAGE WORKSPACE", p.dim)),
                     ),
             )
-            .child(div().h(px(22.)))
+            .child(div().h(px(if compact { 8. } else { 18. })))
             .child(label("WORKSPACE", p.dim));
         for (index, page, mark) in [
             (0, Page::Overview, "01"),
@@ -468,7 +478,7 @@ impl Render for Workspace {
                     .tab_index(0)
                     .border_1()
                     .border_color(transparent_black())
-                    .focus_visible(move |style| style.border_color(rgb(p.muted)))
+                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -500,6 +510,7 @@ impl Render for Workspace {
         }
         nav = nav.child(div().flex_1()).child(
             div()
+                .flex_none()
                 .border_t_1()
                 .border_color(rgb(p.border))
                 .pt_4()
@@ -532,7 +543,7 @@ impl Render for Workspace {
                     |this, _, _, cx| this.change_appearance(false, cx),
                     cx,
                 ))
-                .child(label("Pira 0.1.0-alpha.1", p.dim)),
+                .child(label(concat!("Pira ", env!("CARGO_PKG_VERSION")), p.dim)),
         );
         let mut body = div()
             .flex_1()
@@ -540,7 +551,7 @@ impl Render for Workspace {
             .flex()
             .flex_col()
             .gap_4()
-            .p(px(28.))
+            .p(px(if compact { 20. } else { 28. }))
             .child(
                 div()
                     .flex()
@@ -891,13 +902,13 @@ impl Render for Workspace {
                 );
             }
         }
-        let body = if self.motion {
+        let body = if self.motion && !cx.reduce_motion() {
             body.with_animation(
                 ("page-transition", self.motion_epoch),
-                Animation::new(std::time::Duration::from_millis(150))
+                Animation::new(std::time::Duration::from_millis(160))
                     .with_easing(ease_in_out)
                     .with_max_fps(45.0),
-                |body, progress| body.opacity(0.78 + 0.22 * progress),
+                |body, progress| body.opacity(0.90 + 0.10 * progress),
             )
             .into_any_element()
         } else {
@@ -946,7 +957,7 @@ impl Render for Workspace {
                                     .truncate()
                                     .child(label(self.message.clone(), p.muted)),
                             )
-                            .child(label("NO CHANGES MADE", p.dim)),
+                            .child(label("LOCAL PREVIEW", p.dim)),
                     ),
             )
     }

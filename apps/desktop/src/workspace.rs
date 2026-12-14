@@ -345,41 +345,43 @@ pub fn run() {
     } else {
         (first.map(PathBuf::from), None)
     };
-    gpui_platform::application().run(move |cx: &mut App| {
-        crate::view::bind(cx);
-        let bundled_fonts = crate::typography::load(cx);
-        let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(850.), px(550.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Pira".into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
-                }),
-                app_id: Some("io.github.sudosz.pira".into()),
-                ..Default::default()
-            },
-            move |window, cx| {
-                cx.new(|cx| {
-                    let focus = cx.focus_handle();
-                    window.focus(&focus, cx);
-                    let mut app = Workspace::new(bundled_fonts, focus);
-                    match (root, compare) {
-                        (Some(left), Some(right)) => {
-                            app.page = Page::Compare;
-                            app.root = Some(left.clone());
-                            app.compare_folders(left, right, cx);
+    gpui_platform::application()
+        .with_assets(crate::brand::BrandAssets)
+        .run(move |cx: &mut App| {
+            crate::view::bind(cx);
+            let bundled_fonts = crate::typography::load(cx);
+            let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(850.), px(550.))),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("Pira".into()),
+                        appears_transparent: false,
+                        traffic_light_position: None,
+                    }),
+                    app_id: Some("io.github.sudosz.pira".into()),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| {
+                        let focus = cx.focus_handle();
+                        window.focus(&focus, cx);
+                        let mut app = Workspace::new(bundled_fonts, focus);
+                        match (root, compare) {
+                            (Some(left), Some(right)) => {
+                                app.page = Page::Compare;
+                                app.root = Some(left.clone());
+                                app.compare_folders(left, right, cx);
+                            }
+                            (Some(path), None) => app.scan_root(path, cx),
+                            _ => {}
                         }
-                        (Some(path), None) => app.scan_root(path, cx),
-                        _ => {}
-                    }
-                    app
-                })
-            },
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+                        app
+                    })
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

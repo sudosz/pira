@@ -10,6 +10,9 @@
 - Optional local encrypted restic backup, integrity checks and verified restore to a fresh destination.
 - Optional read-only rclone browsing for direct SFTP with a pinned host key.
 - Embedded Inter and non-Latin Vazirmatn with font license notices.
+- New Pira app mark, keyboard navigation and persistent theme and motion preferences.
+- Folder comparison refresh preserves both selected locations; file tables align and reveal shortened paths.
+- Duplicate results show incomplete scans and cancellation accurately, with all groups and paths scrollable.
 - Linux copy-new synchronization with a reviewed preview and no replacement.
 - Reversible quarantine/restore of one generated Cargo debug dep-info file.
 - Read-only dpkg and pacman package inventory.
