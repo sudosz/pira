@@ -313,6 +313,100 @@ fn compare_results(count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div
     base.h(px(360.)).child(compare_header(p)).child(list)
 }
 
+fn duplicate_row(this: &Workspace, index: usize, p: Palette) -> Option<Div> {
+    let result = this.duplicates.as_ref()?;
+    let group_number = this
+        .duplicate_offsets
+        .partition_point(|offset| *offset <= index)
+        .checked_sub(1)?;
+    let group = result.groups.get(group_number)?;
+    let within = index - this.duplicate_offsets[group_number];
+    let row = div()
+        .w_full()
+        .h(px(37.))
+        .flex()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .border_b_1()
+        .border_color(rgb(p.border));
+    Some(if within == 0 {
+        row.bg(rgb(p.active))
+            .child(heading(format!("Group {:02}", group_number + 1), p))
+            .child(label(
+                format!(
+                    "{} copies · {} each",
+                    group.paths.len(),
+                    human_bytes(group.bytes_per_file)
+                ),
+                p.muted,
+            ))
+    } else {
+        let path = group.paths.get(within - 1)?;
+        let relative = this
+            .scan
+            .as_ref()
+            .and_then(|scan| path.strip_prefix(&scan.root).ok())
+            .unwrap_or(path);
+        row.child(
+            div()
+                .w(px(28.))
+                .flex_none()
+                .child(label(format!("{:02}", within), p.dim)),
+        )
+        .child(path_cell(relative, p))
+    })
+}
+
+fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) -> Option<Div> {
+    let data = this.duplicates.as_ref()?;
+    if data.cancelled {
+        return Some(empty("Search cancelled. No partial results shown.", p));
+    }
+    let partial = !data.scan_complete || !data.errors.is_empty();
+    let heading_text = if partial {
+        "Partial results"
+    } else {
+        "Matching groups"
+    };
+    let mut section = panel(p).child(heading(
+        format!("{} · {}", heading_text, data.groups.len()),
+        p,
+    ));
+    if partial {
+        section = section.child(label(
+            "Some files could not be checked. These results do not rule out more duplicates.",
+            p.text,
+        ));
+    } else {
+        section = section.child(label(
+            "Read-only matches. No files are selected or removed.",
+            p.dim,
+        ));
+    }
+    if data.groups.is_empty() {
+        let detail = if partial {
+            "No match found in files checked so far."
+        } else {
+            "No matching files found."
+        };
+        return Some(section.child(label(detail, p.muted)));
+    }
+    let count = this.duplicate_offsets.last().copied().unwrap_or(0);
+    let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+        range
+            .filter_map(|index| duplicate_row(this, index, p))
+            .collect::<Vec<_>>()
+    });
+    Some(
+        section.h(px(385.)).child(
+            uniform_list("duplicate-results", count, rows)
+                .flex_1()
+                .w_full(),
+        ),
+    )
+}
+
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
@@ -699,7 +793,7 @@ impl Render for Workspace {
                 }
             }
             Page::Duplicates => {
-                if self.scan.is_some() {
+                if self.scan.is_some() && self.cancel.is_none() {
                     body = body.child(action(
                         "find-dupes",
                         "Compare file content",
@@ -709,39 +803,20 @@ impl Render for Workspace {
                         cx,
                     ));
                 }
-                if let Some(d) = &self.duplicates {
-                    let mut list = panel(p)
-                        .child(heading(format!("{} matching groups", d.groups.len()), p))
-                        .child(label(
-                            "Hash-equal candidates only. No files will be removed.",
-                            p.dim,
-                        ));
-                    for g in d.groups.iter().take(30) {
-                        list = list.child(
-                            div()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(rgb(p.border))
-                                .child(heading(
-                                    format!(
-                                        "{} copies · {} each",
-                                        g.paths.len(),
-                                        human_bytes(g.bytes_per_file)
-                                    ),
-                                    p,
-                                ))
-                                .children(g.paths.iter().take(10).map(|path| {
-                                    label(path.to_string_lossy().into_owned(), p.muted)
-                                })),
-                        );
-                    }
-                    body = body.child(list);
-                } else {
-                    body = body.child(empty(
-                        "Choose a scanned folder, then compare file content.",
+                body = body.child(duplicate_results(self, p, cx).unwrap_or_else(|| {
+                    empty(
+                        if self.scan.is_some() {
+                            if self.cancel.is_some() {
+                                "Checking file content…"
+                            } else {
+                                "Start the read-only duplicate search."
+                            }
+                        } else {
+                            "Scan a folder before looking for duplicates."
+                        },
                         p,
-                    ));
-                }
+                    )
+                }));
             }
             Page::Compare => {
                 if self.root.is_some() {

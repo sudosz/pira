@@ -57,6 +57,7 @@ pub struct Workspace {
     pub scan: Option<Arc<Scan>>,
     pub cleanup: Option<plan::CleanupPlan>,
     pub duplicates: Option<duplicate::Duplicates>,
+    pub duplicate_offsets: Vec<usize>,
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Vec<compare::Entry>>,
     pub tools: Vec<providers::Provider>,
@@ -77,6 +78,7 @@ impl Workspace {
             scan: None,
             cleanup: None,
             duplicates: None,
+            duplicate_offsets: Vec::new(),
             compare_right: None,
             comparison: None,
             tools: providers::discover(),
@@ -92,6 +94,7 @@ impl Workspace {
         self.scan = None;
         self.cleanup = None;
         self.duplicates = None;
+        self.duplicate_offsets.clear();
         self.compare_right = None;
         self.comparison = None;
         self.message = "Scanning selected location…".into();
@@ -171,22 +174,37 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         self.message = "Comparing file content…".into();
-        let job = cx.background_spawn(async move { duplicate::find_duplicates(&s, &cancel) });
+        self.duplicates = None;
+        self.duplicate_offsets.clear();
+        let job = cx.background_spawn(async move {
+            let outcome = duplicate::find_duplicates(&s, &cancel);
+            let mut offsets = Vec::with_capacity(outcome.groups.len() + 1);
+            offsets.push(0);
+            for group in &outcome.groups {
+                offsets.push(offsets.last().copied().unwrap_or(0) + 1 + group.paths.len());
+            }
+            (outcome, offsets)
+        });
         cx.spawn(async move |this, cx| {
-            let result = job.await;
+            let (result, offsets) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.cancel = None;
-                this.message = format!(
-                    "{} matching groups · {} errors{}",
-                    result.groups.len(),
-                    result.errors.len(),
-                    if result.cancelled {
-                        " · cancelled"
-                    } else {
-                        ""
-                    }
-                );
+                this.message = if result.cancelled {
+                    "Duplicate search cancelled. No partial results shown.".into()
+                } else if !result.scan_complete || !result.errors.is_empty() {
+                    format!(
+                        "Partial duplicate search · {} groups · {} hash errors",
+                        result.groups.len(),
+                        result.errors.len()
+                    )
+                } else {
+                    format!(
+                        "Duplicate search complete · {} matching groups",
+                        result.groups.len()
+                    )
+                };
                 this.duplicates = Some(result);
+                this.duplicate_offsets = offsets;
                 cx.notify();
             });
         })
