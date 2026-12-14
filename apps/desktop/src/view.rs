@@ -608,21 +608,41 @@ impl Render for Workspace {
                 }
             }
             Page::Compare => {
-                if self.root.is_some() && self.cancel.is_none() {
-                    body = body.child(action(
-                        "compare-folder",
-                        "Choose second folder",
-                        p,
-                        true,
-                        |this, _, _, cx| this.choose_compare_folder(cx),
-                        cx,
-                    ));
-                }
-                if let Some(right) = &self.compare_right {
+                if self.root.is_some() {
+                    let right = self
+                        .compare_right
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "No folder selected".into());
                     body = body.child(
                         panel(p)
-                            .child(label("SECOND FOLDER", p.dim))
-                            .child(div().truncate().child(right.to_string_lossy().into_owned())),
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(label("SECOND FOLDER", p.dim))
+                                    .child(div().truncate().child(right)),
+                            )
+                            .when(self.cancel.is_none(), |panel| {
+                                panel.child(action(
+                                    "compare-folder",
+                                    if self.compare_right.is_some() {
+                                        "Change folder"
+                                    } else {
+                                        "Choose second folder"
+                                    },
+                                    p,
+                                    false,
+                                    |this, _, _, cx| this.choose_compare_folder(cx),
+                                    cx,
+                                ))
+                            }),
                     );
                 }
                 if let Some(rows) = &self.comparison {
@@ -636,60 +656,104 @@ impl Render for Workspace {
                         results = results
                             .child(label("Neither folder contains comparable files.", p.dim));
                     } else {
-                        results = results.h(px(360.)).child(
-                            uniform_list(
-                                "compare-rows",
-                                rows.len(),
-                                cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
-                                    let Some(rows) = &this.comparison else {
-                                        return Vec::new();
-                                    };
-                                    range
-                                        .filter_map(|i| rows.get(i))
-                                        .map(|row| {
-                                            let state = match row.difference {
-                                                Difference::LeftOnly => "First only",
-                                                Difference::RightOnly => "Second only",
-                                                Difference::SizeChanged => "Size differs",
-                                                Difference::SameSizeUnverified => {
-                                                    "Same size, unverified"
-                                                }
-                                            };
-                                            let size = |bytes: Option<u64>| {
-                                                bytes.map(human_bytes).unwrap_or_else(|| "—".into())
-                                            };
-                                            div()
-                                                .h(px(38.))
-                                                .flex()
-                                                .items_center()
-                                                .gap_3()
-                                                .border_b_1()
-                                                .border_color(rgb(p.border))
-                                                .child(
-                                                    div().flex_1().min_w_0().truncate().child(
-                                                        row.relative_path
-                                                            .to_string_lossy()
-                                                            .into_owned(),
-                                                    ),
-                                                )
-                                                .child(
-                                                    div().w(px(150.)).child(label(state, p.muted)),
-                                                )
-                                                .child(div().w(px(156.)).text_right().child(label(
-                                                    format!(
-                                                        "{} / {}",
-                                                        size(row.left_bytes),
-                                                        size(row.right_bytes)
-                                                    ),
-                                                    p.dim,
-                                                )))
-                                        })
-                                        .collect::<Vec<_>>()
-                                }),
+                        results = results
+                            .h(px(360.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(rgb(p.border))
+                                    .pb_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(label("RELATIVE PATH", p.dim)),
+                                    )
+                                    .child(
+                                        div().w(px(150.)).flex_none().child(label("STATUS", p.dim)),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(156.))
+                                            .flex_none()
+                                            .text_right()
+                                            .child(label("FIRST / SECOND", p.dim)),
+                                    ),
                             )
-                            .flex_1()
-                            .w_full(),
-                        );
+                            .child(
+                                uniform_list(
+                                    "compare-rows",
+                                    rows.len(),
+                                    cx.processor(
+                                        move |this, range: std::ops::Range<usize>, _, _| {
+                                            let Some(rows) = &this.comparison else {
+                                                return Vec::new();
+                                            };
+                                            range
+                                                .filter_map(|i| rows.get(i))
+                                                .map(|row| {
+                                                    let state = match row.difference {
+                                                        Difference::LeftOnly => "First only",
+                                                        Difference::RightOnly => "Second only",
+                                                        Difference::SizeChanged => "Size differs",
+                                                        Difference::SameSizeUnverified => {
+                                                            "Same size, unverified"
+                                                        }
+                                                    };
+                                                    let size = |bytes: Option<u64>| {
+                                                        bytes
+                                                            .map(human_bytes)
+                                                            .unwrap_or_else(|| "—".into())
+                                                    };
+                                                    div()
+                                                        .w_full()
+                                                        .h(px(38.))
+                                                        .flex()
+                                                        .items_center()
+                                                        .gap_3()
+                                                        .border_b_1()
+                                                        .border_color(rgb(p.border))
+                                                        .child(
+                                                            div()
+                                                                .flex_1()
+                                                                .min_w_0()
+                                                                .truncate()
+                                                                .child(
+                                                                    row.relative_path
+                                                                        .to_string_lossy()
+                                                                        .into_owned(),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(150.))
+                                                                .flex_none()
+                                                                .child(label(state, p.muted)),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .w(px(156.))
+                                                                .flex_none()
+                                                                .text_right()
+                                                                .child(label(
+                                                                    format!(
+                                                                        "{} / {}",
+                                                                        size(row.left_bytes),
+                                                                        size(row.right_bytes)
+                                                                    ),
+                                                                    p.dim,
+                                                                )),
+                                                        )
+                                                })
+                                                .collect::<Vec<_>>()
+                                        },
+                                    ),
+                                )
+                                .flex_1()
+                                .w_full(),
+                            );
                     }
                     body = body.child(results);
                 } else if self.compare_right.is_none() {
