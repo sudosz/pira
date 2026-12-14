@@ -168,6 +168,80 @@ fn table_header(p: Palette) -> Div {
                 .child(label("LOGICAL SIZE", p.dim)),
         )
 }
+
+fn compare_header(p: Palette) -> Div {
+    let column = |name, width| div().w(px(width)).flex_none().child(label(name, p.dim));
+    div()
+        .flex()
+        .gap_3()
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .pb_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(label("RELATIVE PATH", p.dim)),
+        )
+        .child(column("STATUS", 150.))
+        .child(column("FIRST / SECOND", 156.).text_right())
+}
+
+fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
+    let state = match row.difference {
+        Difference::LeftOnly => "First only",
+        Difference::RightOnly => "Second only",
+        Difference::SizeChanged => "Size differs",
+        Difference::SameSizeUnverified => "Same size, unverified",
+    };
+    let size = |bytes: Option<u64>| bytes.map(human_bytes).unwrap_or_else(|| "—".into());
+    let sizes = format!("{} / {}", size(row.left_bytes), size(row.right_bytes));
+    let filename = typography::path_label(&row.relative_path);
+    div()
+        .w_full()
+        .h(px(38.))
+        .flex()
+        .items_center()
+        .gap_3()
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .child(div().flex_1().min_w_0().truncate().child(filename))
+        .child(div().w(px(150.)).flex_none().child(label(state, p.muted)))
+        .child(
+            div()
+                .w(px(156.))
+                .flex_none()
+                .text_right()
+                .font_features(typography::tabular())
+                .child(label(sizes, p.dim)),
+        )
+}
+
+fn compare_results(count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div {
+    let base = panel(p)
+        .child(heading(format!("{count} file paths"), p))
+        .child(label(
+            "Metadata only. Equal size does not prove equal contents.",
+            p.muted,
+        ));
+    if count == 0 {
+        return base.child(label("Neither folder contains comparable files.", p.dim));
+    }
+    let render_rows = cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+        let Some(rows) = &this.comparison else {
+            return Vec::new();
+        };
+        range
+            .filter_map(|i| rows.get(i))
+            .map(|row| compare_row(row, p))
+            .collect()
+    });
+    let list = uniform_list("compare-rows", count, render_rows)
+        .flex_1()
+        .w_full();
+    base.h(px(360.)).child(compare_header(p)).child(list)
+}
+
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
@@ -650,123 +724,7 @@ impl Render for Workspace {
                     );
                 }
                 if let Some(rows) = &self.comparison {
-                    let mut results = panel(p)
-                        .child(heading(format!("{} file paths", rows.len()), p))
-                        .child(label(
-                            "Metadata only. Equal size does not prove equal contents.",
-                            p.muted,
-                        ));
-                    if rows.is_empty() {
-                        results = results
-                            .child(label("Neither folder contains comparable files.", p.dim));
-                    } else {
-                        results =
-                            results
-                                .h(px(360.))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .gap_3()
-                                        .border_b_1()
-                                        .border_color(rgb(p.border))
-                                        .pb_2()
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(label("RELATIVE PATH", p.dim)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(150.))
-                                                .flex_none()
-                                                .child(label("STATUS", p.dim)),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(156.))
-                                                .flex_none()
-                                                .text_right()
-                                                .child(label("FIRST / SECOND", p.dim)),
-                                        ),
-                                )
-                                .child(
-                                    uniform_list(
-                                        "compare-rows",
-                                        rows.len(),
-                                        cx.processor(
-                                            move |this, range: std::ops::Range<usize>, _, _| {
-                                                let Some(rows) = &this.comparison else {
-                                                    return Vec::new();
-                                                };
-                                                range
-                                                    .filter_map(|i| rows.get(i))
-                                                    .map(|row| {
-                                                        let state = match row.difference {
-                                                            Difference::LeftOnly => "First only",
-                                                            Difference::RightOnly => "Second only",
-                                                            Difference::SizeChanged => {
-                                                                "Size differs"
-                                                            }
-                                                            Difference::SameSizeUnverified => {
-                                                                "Same size, unverified"
-                                                            }
-                                                        };
-                                                        let size = |bytes: Option<u64>| {
-                                                            bytes
-                                                                .map(human_bytes)
-                                                                .unwrap_or_else(|| "—".into())
-                                                        };
-                                                        div()
-                                                            .w_full()
-                                                            .h(px(38.))
-                                                            .flex()
-                                                            .items_center()
-                                                            .gap_3()
-                                                            .border_b_1()
-                                                            .border_color(rgb(p.border))
-                                                            .child(
-                                                                div()
-                                                                    .flex_1()
-                                                                    .min_w_0()
-                                                                    .truncate()
-                                                                    .child(typography::path_label(
-                                                                        &row.relative_path,
-                                                                    )),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .w(px(150.))
-                                                                    .flex_none()
-                                                                    .child(label(state, p.muted)),
-                                                            )
-                                                            .child(
-                                                                div()
-                                                                    .w(px(156.))
-                                                                    .flex_none()
-                                                                    .text_right()
-                                                                    .font_features(
-                                                                        typography::tabular(),
-                                                                    )
-                                                                    .child(label(
-                                                                        format!(
-                                                                            "{} / {}",
-                                                                            size(row.left_bytes),
-                                                                            size(row.right_bytes)
-                                                                        ),
-                                                                        p.dim,
-                                                                    )),
-                                                            )
-                                                    })
-                                                    .collect::<Vec<_>>()
-                                            },
-                                        ),
-                                    )
-                                    .flex_1()
-                                    .w_full(),
-                                );
-                    }
-                    body = body.child(results);
+                    body = body.child(compare_results(rows.len(), p, cx));
                 } else if self.compare_right.is_none() {
                     body = body.child(empty(
                         "Choose the first folder, then select a second folder to compare.",
