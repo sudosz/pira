@@ -2,6 +2,8 @@ name: Supply chain
 on:
   workflow_call:
   workflow_dispatch:
+  schedule:
+    - cron: '37 9 * * 1'
 permissions:
   contents: read
 jobs:
@@ -28,6 +30,7 @@ jobs:
         env:
           BEFORE: ${{ github.event.before }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
           set -euo pipefail
           tmp="$RUNNER_TEMP/pira-gitleaks"
@@ -36,15 +39,20 @@ jobs:
           curl -fsSL --retry 3 -o "$tmp/$archive" "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/$archive"
           printf '%s  %s\n' 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb "$tmp/$archive" | sha256sum --check
           tar -xzf "$tmp/$archive" -C "$tmp" gitleaks
-          base=""
-          for candidate in "$PR_BASE" "$BEFORE"; do
-            if [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] && git merge-base --is-ancestor "$candidate" HEAD; then
-              base="$candidate"
-              break
+          # Full history on standalone audit, or if no safe exclusion point exists.
+          range=HEAD
+          if [[ "$GITHUB_EVENT_NAME" != schedule && "$GITHUB_EVENT_NAME" != workflow_dispatch ]]; then
+            base=""
+            for candidate in "$MERGE_BASE" "$PR_BASE" "$BEFORE"; do
+              if [[ "$candidate" =~ ^[a-f0-9]{40}$ ]] && git merge-base --is-ancestor "$candidate" HEAD; then
+                base="$candidate"
+                break
+              fi
+            done
+            if [[ -z "$base" ]]; then
+              base=$(git merge-base refs/remotes/origin/main HEAD 2>/dev/null || true)
+              if [[ "$base" == "$(git rev-parse HEAD)" ]]; then base=""; fi
             fi
-          done
-          if [[ -z "$base" ]]; then
-            base=$(git merge-base refs/remotes/origin/main HEAD)
-            if [[ "$base" == "$(git rev-parse HEAD)" ]]; then base=$(git rev-parse HEAD^); fi
+            if [[ -n "$base" ]]; then range="$base..HEAD"; fi
           fi
-          "$tmp/gitleaks" git . --log-opts="$base..HEAD" --redact=100 --no-banner --exit-code 1
+          "$tmp/gitleaks" git . --log-opts="$range" --redact=100 --no-banner --exit-code 1
