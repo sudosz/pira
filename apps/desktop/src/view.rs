@@ -7,6 +7,10 @@ use gpui::{
     prelude::*, px, relative, rgb, transparent_black, uniform_list,
 };
 use pira_core::{compare::Difference, human_bytes};
+use std::{
+    hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
+};
 
 gpui::actions!(pira, [NextControl, PreviousControl]);
 
@@ -132,25 +136,73 @@ fn empty(message: &str, p: Palette) -> Div {
         .items_center()
         .child(label(message.to_owned(), p.muted))
 }
-fn file_row(name: String, kind: String, bytes: u64, p: Palette) -> Div {
+struct FullPathTip {
+    value: String,
+    palette: Palette,
+}
+
+impl Render for FullPathTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        panel(self.palette)
+            .max_w(px(420.))
+            .text_size(px(13.))
+            .text_color(rgb(self.palette.text))
+            .child(self.value.clone())
+    }
+}
+
+fn compact_path(path: &Path) -> String {
+    let value = path.to_string_lossy();
+    if value.chars().count() <= 39 {
+        return typography::path_label(path);
+    }
+    let head = value.chars().take(22).collect::<String>();
+    let tail: String = value
+        .chars()
+        .rev()
+        .take(14)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    typography::path_label(Path::new(&format!("{head}…{tail}")))
+}
+
+fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    let item = hash.finish() as usize;
+    let full = typography::path_label(path);
     div()
+        .id(("path-cell", item))
+        .flex_1()
+        .min_w_0()
+        .text_size(px(13.))
+        .truncate()
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: full.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .child(compact_path(path))
+}
+
+fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {
+    div()
+        .w_full()
         .flex()
         .items_center()
         .gap_3()
         .h(px(38.))
         .border_b_1()
         .border_color(rgb(p.border))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(13.))
-                .truncate()
-                .child(name),
-        )
+        .child(path_cell(path, p))
         .child(
             div()
                 .w(px(105.))
+                .flex_none()
                 .text_size(px(12.))
                 .text_color(rgb(p.dim))
                 .truncate()
@@ -159,6 +211,7 @@ fn file_row(name: String, kind: String, bytes: u64, p: Palette) -> Div {
         .child(
             div()
                 .w(px(104.))
+                .flex_none()
                 .text_size(px(13.))
                 .text_right()
                 .font_features(typography::tabular())
@@ -172,11 +225,17 @@ fn table_header(p: Palette) -> Div {
         .pb_2()
         .border_b_1()
         .border_color(rgb(p.border))
-        .child(div().flex_1().child(label("NAME / PATH", p.dim)))
-        .child(div().w(px(105.)).child(label("CATEGORY", p.dim)))
+        .child(div().flex_1().min_w_0().child(label("NAME / PATH", p.dim)))
+        .child(
+            div()
+                .w(px(105.))
+                .flex_none()
+                .child(label("CATEGORY", p.dim)),
+        )
         .child(
             div()
                 .w(px(104.))
+                .flex_none()
                 .text_right()
                 .child(label("LOGICAL SIZE", p.dim)),
         )
@@ -209,7 +268,6 @@ fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
     };
     let size = |bytes: Option<u64>| bytes.map(human_bytes).unwrap_or_else(|| "—".into());
     let sizes = format!("{} / {}", size(row.left_bytes), size(row.right_bytes));
-    let filename = typography::path_label(&row.relative_path);
     div()
         .w_full()
         .h(px(38.))
@@ -218,7 +276,7 @@ fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
         .gap_3()
         .border_b_1()
         .border_color(rgb(p.border))
-        .child(div().flex_1().min_w_0().truncate().child(filename))
+        .child(path_cell(&row.relative_path, p))
         .child(div().w(px(150.)).flex_none().child(label(state, p.muted)))
         .child(
             div()
@@ -463,7 +521,7 @@ impl Render for Workspace {
                             .child(
                                 self.root
                                     .as_ref()
-                                    .map(|r| r.to_string_lossy().into_owned())
+                                    .map(|r| typography::path_label(r))
                                     .unwrap_or_else(|| "No folder selected".into()),
                             ),
                     ),
@@ -542,11 +600,7 @@ impl Render for Workspace {
                         .child(table_header(p));
                     for e in s.files.iter().take(5) {
                         largest = largest.child(file_row(
-                            e.path
-                                .strip_prefix(&s.root)
-                                .unwrap_or(&e.path)
-                                .to_string_lossy()
-                                .into_owned(),
+                            e.path.strip_prefix(&s.root).unwrap_or(&e.path),
                             format!("{:?}", e.category),
                             e.bytes,
                             p,
@@ -582,9 +636,7 @@ impl Render for Workspace {
                                                     file_row(
                                                         e.path
                                                             .strip_prefix(&s.root)
-                                                            .unwrap_or(&e.path)
-                                                            .to_string_lossy()
-                                                            .into_owned(),
+                                                            .unwrap_or(&e.path),
                                                         format!("{:?}", e.category),
                                                         e.bytes,
                                                         p,
@@ -627,11 +679,7 @@ impl Render for Workspace {
                                 .border_b_1()
                                 .border_color(rgb(p.border))
                                 .child(file_row(
-                                    c.path
-                                        .strip_prefix(&plan.root)
-                                        .unwrap_or(&c.path)
-                                        .to_string_lossy()
-                                        .into_owned(),
+                                    c.path.strip_prefix(&plan.root).unwrap_or(&c.path),
                                     "Unverified".into(),
                                     c.logical_bytes,
                                     p,
@@ -700,7 +748,7 @@ impl Render for Workspace {
                     let right = self
                         .compare_right
                         .as_ref()
-                        .map(|path| path.to_string_lossy().into_owned())
+                        .map(|path| typography::path_label(path))
                         .unwrap_or_else(|| "No folder selected".into());
                     body = body.child(
                         panel(p)
@@ -756,7 +804,7 @@ impl Render for Workspace {
                                 .border_color(rgb(p.border))
                                 .child(div().w(px(120.)).child(tool.name))
                                 .child(div().flex_1().min_w_0().truncate().child(label(
-                                    tool.executable.to_string_lossy().into_owned(),
+                                    typography::path_label(&tool.executable),
                                     p.muted,
                                 )))
                         })),
