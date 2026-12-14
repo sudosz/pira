@@ -421,14 +421,14 @@ impl Render for Workspace {
                     .when(self.cancel.is_none() && self.root.is_some(), |d| {
                         d.child(action(
                             "rescan",
-                            "Rescan",
+                            if self.page == Page::Compare && self.compare_right.is_some() {
+                                "Refresh compare"
+                            } else {
+                                "Rescan"
+                            },
                             p,
                             false,
-                            |this, _, _, cx| {
-                                if let Some(root) = this.root.clone() {
-                                    this.scan_root(root, cx);
-                                }
-                            },
+                            |this, _, _, cx| this.rescan(cx),
                             cx,
                         ))
                     }),

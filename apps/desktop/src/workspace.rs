@@ -254,6 +254,22 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn rescan(&mut self, cx: &mut Context<Self>) {
+        if self.cancel.is_some() {
+            return;
+        }
+        let Some(left) = self.root.clone() else {
+            return;
+        };
+        if self.page == Page::Compare
+            && let Some(right) = self.compare_right.clone()
+        {
+            self.compare_folders(left, right, cx);
+        } else {
+            self.scan_root(left, cx);
+        }
+    }
+
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
