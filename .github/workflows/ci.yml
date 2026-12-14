@@ -1,42 +1,137 @@
-name: CI
+name: Pira CI
 on:
   push:
     branches: [main, "feat/**"]
   pull_request:
+  merge_group:
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: pira-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/feat/') }}
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: short
 jobs:
+  quality:
+    name: Source and workflow policy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check pinned toolchain and Rust formatting
+        run: |
+          rustup show
+          cargo fmt --all -- --check
+      - name: Check shell and public project policy
+        run: |
+          find scripts -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
+          python3 scripts/ci/verify-tree.py
+      - name: Lint Actions workflows
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          printf '%s  %s\n' 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -color
   core:
-    name: Core and CLI / ${{ matrix.os }}
+    name: Core and CLI tests / ${{ matrix.os }}
+    needs: quality
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: core-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Test core and CLI
+        run: cargo test --locked -p pira-core -p pira-cli
+      - name: Lint core and CLI
+        run: cargo clippy --locked -p pira-core -p pira-cli --all-targets -- -D warnings
+      - name: Test real restic on a disposable fixture
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends restic
+          cargo test --locked -p pira-cli --test cli cli_restic_round_trip -- --ignored
+      - name: Test real rclone and pinned loopback SFTP
+        if: runner.os == 'Linux'
+        run: |
+          archive="$RUNNER_TEMP/rclone-v1.76.0-linux-amd64.zip"
+          curl -fsSL --retry 3 -o "$archive" https://downloads.rclone.org/v1.76.0/rclone-v1.76.0-linux-amd64.zip
+          printf '%s  %s\n' b00f00b3266c3764413afe599d3ec316f6f43b3e0ea8a0bc1d186d2133e46df7 "$archive" | sha256sum --check
+          python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extract("rclone-v1.76.0-linux-amd64/rclone", sys.argv[2])' "$archive" "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/rclone-v1.76.0-linux-amd64/rclone"
+          export PATH="$RUNNER_TEMP/rclone-v1.76.0-linux-amd64:$PATH"
+          cargo test --locked -p pira-cli --test cli cli_rclone_browses -- --ignored
+          cargo build --locked -p pira-cli
+          bash scripts/ci/smoke-sftp.sh target/debug/pira
+  native:
+    name: Native desktop / ${{ matrix.os }}
+    needs: quality
     runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
-      - run: cargo fmt --all -- --check
-      - run: cargo test --locked --workspace --exclude pira-desktop
-      - run: cargo clippy --locked --workspace --exclude pira-desktop --all-targets -- -D warnings
-  native-linux:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libvulkan-dev libssl-dev libxkbcommon-x11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth xdotool mesa-vulkan-drivers
-      - run: cargo build --locked -p pira-desktop
-      - run: bash scripts/smoke-linux-desktop.sh target/debug/pira-desktop
-  native-macos-windows:
-    name: Native desktop build / ${{ matrix.os }}
+    timeout-minutes: 32
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2025]
-    runs-on: ${{ matrix.os }}
+        os: [ubuntu-24.04, macos-15, windows-2025]
     steps:
-      - uses: actions/checkout@v4
-      - run: cargo build --locked -p pira-desktop
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: native-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Install native Linux dependencies
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/linux-deps.sh
+      - name: Test desktop
+        run: cargo test --locked -p pira-desktop
+      - name: Lint desktop
+        run: cargo clippy --locked -p pira-desktop --all-targets -- -D warnings
+      - name: Build native desktop
+        run: cargo build --locked -p pira-desktop
+      - name: Launch native Linux window
+        if: runner.os == 'Linux'
+        run: bash scripts/smoke-linux-desktop.sh target/debug/pira-desktop
+  dependency-policy:
+    name: Dependency and secret policy
+    needs: quality
+    uses: ./.github/workflows/supply-chain.yml
+  core-gate:
+    name: Required cross-platform checks
+    if: ${{ always() }}
+    needs: [quality, core, native, dependency-policy]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every platform and policy check
+        env:
+          QUALITY: ${{ needs.quality.result }}
+          CORE: ${{ needs.core.result }}
+          NATIVE: ${{ needs.native.result }}
+          DEPENDENCIES: ${{ needs.dependency-policy.result }}
+        run: |
+          printf '## Required checks\n\n| Check | Result |\n|---|---|\n| Source policy | %s |\n| Core and CLI | %s |\n| Native desktop | %s |\n| Dependency and secret policy | %s |\n' "$QUALITY" "$CORE" "$NATIVE" "$DEPENDENCIES" >> "$GITHUB_STEP_SUMMARY"
+          [[ "$QUALITY" == success && "$CORE" == success && "$NATIVE" == success && "$DEPENDENCIES" == success ]]
+  linux-artifacts:
+    name: Alpha package dry-run
+    needs: core-gate
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare'))
+    uses: ./.github/workflows/alpha-linux.yml
