@@ -3,7 +3,7 @@ use gpui::{
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
-    duplicate, plan, providers,
+    compare, duplicate, plan, providers,
     scan::{self, Scan, ScanOptions},
 };
 use std::{
@@ -20,6 +20,7 @@ pub enum Page {
     Files,
     Cleanup,
     Duplicates,
+    Compare,
     Tools,
 }
 impl Page {
@@ -29,6 +30,7 @@ impl Page {
             Self::Files => "Files",
             Self::Cleanup => "Cleanup",
             Self::Duplicates => "Duplicates",
+            Self::Compare => "Compare",
             Self::Tools => "Tools",
         }
     }
@@ -38,6 +40,7 @@ impl Page {
             Self::Files => "Browse your indexed files, largest first.",
             Self::Cleanup => "Review potential caches and build artifacts.",
             Self::Duplicates => "Compare full-content fingerprints.",
+            Self::Compare => "See how two folders differ without changing either.",
             Self::Tools => "Discover optional tools without running them.",
         }
     }
@@ -45,10 +48,14 @@ impl Page {
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
+    pub motion: bool,
+    pub motion_epoch: u64,
     pub root: Option<PathBuf>,
     pub scan: Option<Arc<Scan>>,
     pub cleanup: Option<plan::CleanupPlan>,
     pub duplicates: Option<duplicate::Duplicates>,
+    pub compare_right: Option<PathBuf>,
+    pub comparison: Option<Vec<compare::Entry>>,
     pub tools: Vec<providers::Provider>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
@@ -58,10 +65,14 @@ impl Workspace {
         Self {
             page: Page::Overview,
             dark: true,
+            motion: true,
+            motion_epoch: 0,
             root: None,
             scan: None,
             cleanup: None,
             duplicates: None,
+            compare_right: None,
+            comparison: None,
             tools: providers::discover(),
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),
@@ -75,6 +86,8 @@ impl Workspace {
         self.scan = None;
         self.cleanup = None;
         self.duplicates = None;
+        self.compare_right = None;
+        self.comparison = None;
         self.message = "Scanning selected location…".into();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -174,6 +187,71 @@ impl Workspace {
         .detach();
         cx.notify();
     }
+    pub fn choose_compare_folder(&mut self, cx: &mut Context<Self>) {
+        if self.cancel.is_some() {
+            return;
+        }
+        let Some(left) = self.root.clone() else {
+            return;
+        };
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Select the folder to compare".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(Ok(Some(paths))) if this.root.as_ref() == Some(&left) => {
+                    if let Some(right) = paths.into_iter().next() {
+                        this.compare_folders(left, right, cx);
+                    }
+                }
+                Ok(Ok(_)) => {}
+                _ => {
+                    this.message = "Could not open the folder picker.".into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn compare_folders(&mut self, left: PathBuf, right: PathBuf, cx: &mut Context<Self>) {
+        if self.cancel.is_some() {
+            return;
+        }
+        self.comparison = None;
+        self.compare_right = Some(right.clone());
+        self.message = "Comparing folder inventories…".into();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Some(cancel.clone());
+        let job_cancel = cancel.clone();
+        let job = cx.background_spawn(async move { compare::compare(&left, &right, &job_cancel) });
+        cx.spawn(async move |this, cx| {
+            let result = job.await;
+            let _ = this.update(cx, |this, cx| {
+                this.cancel = None;
+                if cancel.load(Ordering::Relaxed) {
+                    this.message = "Comparison cancelled.".into();
+                } else {
+                    match result {
+                        Ok(entries) => {
+                            this.message =
+                                format!("Compared {} file paths · no changes made", entries.len());
+                            this.comparison = Some(entries);
+                        }
+                        Err(error) => this.message = format!("Comparison failed: {error}"),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
@@ -183,7 +261,21 @@ impl Workspace {
     }
 }
 pub fn run() {
-    let root = std::env::args_os().nth(1).map(PathBuf::from);
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    let (root, compare) = if first.as_deref().is_some_and(|s| s == "--compare") {
+        match (args.next(), args.next(), args.next()) {
+            (Some(left), Some(right), None) => {
+                (Some(PathBuf::from(left)), Some(PathBuf::from(right)))
+            }
+            _ => {
+                eprintln!("Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT");
+                std::process::exit(2);
+            }
+        }
+    } else {
+        (first.map(PathBuf::from), None)
+    };
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
         cx.open_window(
@@ -201,8 +293,14 @@ pub fn run() {
             move |_, cx| {
                 cx.new(|cx| {
                     let mut app = Workspace::new();
-                    if let Some(path) = root {
-                        app.scan_root(path, cx);
+                    match (root, compare) {
+                        (Some(left), Some(right)) => {
+                            app.page = Page::Compare;
+                            app.root = Some(left.clone());
+                            app.compare_folders(left, right, cx);
+                        }
+                        (Some(path), None) => app.scan_root(path, cx),
+                        _ => {}
                     }
                     app
                 })

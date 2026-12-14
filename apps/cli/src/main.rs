@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
 use pira_core::{
-    duplicate, plan, providers,
+    backup, compare, duplicate, plan, providers, remote,
     scan::{self, ScanOptions},
     snapshot::{self, Snapshot},
     transfer,
@@ -43,8 +43,49 @@ enum Command {
         source: PathBuf,
         destination: PathBuf,
     },
+    /// Compare directory inventories without writing either side.
+    Compare { left: PathBuf, right: PathBuf },
+    /// Manage an explicitly selected encrypted local restic repository.
+    Backup {
+        #[arg(long)]
+        repository: PathBuf,
+        #[arg(long)]
+        password_file: PathBuf,
+        #[command(subcommand)]
+        action: BackupAction,
+    },
+    /// List configured remotes or browse a direct SFTP remote.
+    Remote {
+        #[arg(long)]
+        config: PathBuf,
+        #[command(subcommand)]
+        action: RemoteAction,
+    },
     /// Detect available optional tools without executing them.
     Doctor,
+}
+#[derive(Subcommand)]
+enum BackupAction {
+    Init,
+    Create {
+        source: PathBuf,
+    },
+    List,
+    Check,
+    Restore {
+        snapshot: String,
+        destination: PathBuf,
+    },
+}
+#[derive(Subcommand)]
+enum RemoteAction {
+    List,
+    Browse {
+        name: String,
+        path: String,
+        #[arg(long)]
+        known_hosts: Option<PathBuf>,
+    },
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
@@ -90,6 +131,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } => {
             serde_json::json!({"copied_bytes":transfer::verified_copy(&source,&destination,&cancel)?,"verified":true})
         }
+        Command::Compare { left, right } => {
+            serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
+        }
+        Command::Backup {
+            repository,
+            password_file,
+            action,
+        } => {
+            let operation = match &action {
+                BackupAction::Init => backup::Operation::Init,
+                BackupAction::Create { source } => backup::Operation::Create(source),
+                BackupAction::List => backup::Operation::List,
+                BackupAction::Check => backup::Operation::Check,
+                BackupAction::Restore {
+                    snapshot,
+                    destination,
+                } => backup::Operation::Restore {
+                    snapshot,
+                    destination,
+                },
+            };
+            backup::run(&repository, &password_file, operation)?
+        }
+        Command::Remote { config, action } => match action {
+            RemoteAction::List => remote::list(&config)?,
+            RemoteAction::Browse {
+                name,
+                path,
+                known_hosts,
+            } => remote::browse(&config, &name, &path, known_hosts.as_deref())?,
+        },
         Command::Doctor => serde_json::to_value(providers::discover())?,
     };
     serde_json::to_writer_pretty(std::io::stdout().lock(), &value)?;

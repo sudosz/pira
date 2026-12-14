@@ -1,9 +1,12 @@
 //! Read-only storage intelligence. Destructive actions are not exposed.
 #![forbid(unsafe_code)]
+pub mod backup;
 pub mod classify;
+pub mod compare;
 pub mod duplicate;
 pub mod plan;
 pub mod providers;
+pub mod remote;
 pub mod scan;
 pub mod snapshot;
 pub mod transfer;

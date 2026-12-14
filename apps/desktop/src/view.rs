@@ -1,6 +1,9 @@
 use crate::workspace::{Page, Workspace};
-use gpui::{Context, Div, FontWeight, Window, div, prelude::*, px, relative, rgb, uniform_list};
-use pira_core::human_bytes;
+use gpui::{
+    Animation, AnimationExt, Context, Div, FontWeight, Window, div, ease_in_out, prelude::*, px,
+    relative, rgb, uniform_list,
+};
+use pira_core::{compare::Difference, human_bytes};
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -88,7 +91,8 @@ fn action(
         .font_weight(FontWeight::MEDIUM)
         .bg(rgb(if primary { p.button } else { p.active }))
         .text_color(rgb(if primary { p.button_text } else { p.text }))
-        .hover(|s| s.opacity(0.8))
+        .hover(|s| s.opacity(0.88))
+        .active(|s| s.opacity(0.72))
         .on_click(cx.listener(handler))
         .child(text)
 }
@@ -212,7 +216,8 @@ impl Render for Workspace {
             (1, Page::Files, "02"),
             (2, Page::Cleanup, "03"),
             (3, Page::Duplicates, "04"),
-            (4, Page::Tools, "05"),
+            (4, Page::Compare, "05"),
+            (5, Page::Tools, "06"),
         ] {
             nav = nav.child(
                 div()
@@ -238,8 +243,11 @@ impl Render for Workspace {
                             .child(page.title()),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.page = page;
-                        cx.notify();
+                        if this.page != page {
+                            this.page = page;
+                            this.motion_epoch = this.motion_epoch.wrapping_add(1);
+                            cx.notify();
+                        }
                     })),
             );
         }
@@ -264,6 +272,22 @@ impl Render for Workspace {
                     false,
                     |this, _, _, cx| {
                         this.dark = !this.dark;
+                        this.motion_epoch = this.motion_epoch.wrapping_add(1);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(action(
+                    "motion",
+                    if self.motion {
+                        "Reduce motion"
+                    } else {
+                        "Enable motion"
+                    },
+                    p,
+                    false,
+                    |this, _, _, cx| {
+                        this.motion = !this.motion;
                         cx.notify();
                     },
                     cx,
@@ -583,6 +607,98 @@ impl Render for Workspace {
                     ));
                 }
             }
+            Page::Compare => {
+                if self.root.is_some() && self.cancel.is_none() {
+                    body = body.child(action(
+                        "compare-folder",
+                        "Choose second folder",
+                        p,
+                        true,
+                        |this, _, _, cx| this.choose_compare_folder(cx),
+                        cx,
+                    ));
+                }
+                if let Some(right) = &self.compare_right {
+                    body = body.child(
+                        panel(p)
+                            .child(label("SECOND FOLDER", p.dim))
+                            .child(div().truncate().child(right.to_string_lossy().into_owned())),
+                    );
+                }
+                if let Some(rows) = &self.comparison {
+                    let mut results = panel(p)
+                        .child(heading(format!("{} file paths", rows.len()), p))
+                        .child(label(
+                            "Metadata only. Equal size does not prove equal contents.",
+                            p.muted,
+                        ));
+                    if rows.is_empty() {
+                        results = results
+                            .child(label("Neither folder contains comparable files.", p.dim));
+                    } else {
+                        results = results.h(px(360.)).child(
+                            uniform_list(
+                                "compare-rows",
+                                rows.len(),
+                                cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
+                                    let Some(rows) = &this.comparison else {
+                                        return Vec::new();
+                                    };
+                                    range
+                                        .filter_map(|i| rows.get(i))
+                                        .map(|row| {
+                                            let state = match row.difference {
+                                                Difference::LeftOnly => "First only",
+                                                Difference::RightOnly => "Second only",
+                                                Difference::SizeChanged => "Size differs",
+                                                Difference::SameSizeUnverified => {
+                                                    "Same size, unverified"
+                                                }
+                                            };
+                                            let size = |bytes: Option<u64>| {
+                                                bytes.map(human_bytes).unwrap_or_else(|| "—".into())
+                                            };
+                                            div()
+                                                .h(px(38.))
+                                                .flex()
+                                                .items_center()
+                                                .gap_3()
+                                                .border_b_1()
+                                                .border_color(rgb(p.border))
+                                                .child(
+                                                    div().flex_1().min_w_0().truncate().child(
+                                                        row.relative_path
+                                                            .to_string_lossy()
+                                                            .into_owned(),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div().w(px(150.)).child(label(state, p.muted)),
+                                                )
+                                                .child(div().w(px(156.)).text_right().child(label(
+                                                    format!(
+                                                        "{} / {}",
+                                                        size(row.left_bytes),
+                                                        size(row.right_bytes)
+                                                    ),
+                                                    p.dim,
+                                                )))
+                                        })
+                                        .collect::<Vec<_>>()
+                                }),
+                            )
+                            .flex_1()
+                            .w_full(),
+                        );
+                    }
+                    body = body.child(results);
+                } else if self.compare_right.is_none() {
+                    body = body.child(empty(
+                        "Choose the first folder, then select a second folder to compare.",
+                        p,
+                    ));
+                }
+            }
             Page::Tools => {
                 body = body.child(
                     panel(p)
@@ -604,6 +720,18 @@ impl Render for Workspace {
                 );
             }
         }
+        let body = if self.motion {
+            body.with_animation(
+                ("page-transition", self.motion_epoch),
+                Animation::new(std::time::Duration::from_millis(150))
+                    .with_easing(ease_in_out)
+                    .with_max_fps(45.0),
+                |body, progress| body.opacity(0.78 + 0.22 * progress),
+            )
+            .into_any_element()
+        } else {
+            body.into_any_element()
+        };
         div()
             .size_full()
             .flex()
