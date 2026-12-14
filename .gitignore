@@ -1,0 +1,6 @@
+/target/
+/.incoming/
+/dist/
+*.log
+.env
+.DS_Store

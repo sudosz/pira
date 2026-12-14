@@ -1,0 +1,26 @@
+//! Read-only storage intelligence. Destructive actions are not exposed.
+#![forbid(unsafe_code)]
+pub mod classify;
+pub mod duplicate;
+pub mod plan;
+pub mod providers;
+pub mod scan;
+pub mod snapshot;
+pub mod transfer;
+
+pub fn human_bytes(bytes: u64) -> String {
+    let mut amount = bytes as f64;
+    let mut unit = "B";
+    for next in ["KiB", "MiB", "GiB", "TiB", "PiB"] {
+        if amount < 1024.0 {
+            break;
+        }
+        amount /= 1024.0;
+        unit = next;
+    }
+    if unit == "B" {
+        format!("{bytes} B")
+    } else {
+        format!("{amount:.1} {unit}")
+    }
+}

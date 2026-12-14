@@ -1,0 +1,16 @@
+[package]
+name = "pira-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "pira"
+path = "src/main.rs"
+
+[dependencies]
+pira-core.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
