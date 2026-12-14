@@ -9,6 +9,11 @@
 - Read-only folder comparison in the desktop app and CLI.
 - Optional local encrypted restic backup, integrity checks and verified restore to a fresh destination.
 - Optional read-only rclone browsing for direct SFTP with a pinned host key.
+- Embedded Inter and non-Latin Vazirmatn with font license notices.
+- Linux copy-new synchronization with a reviewed preview and no replacement.
+- Reversible quarantine/restore of one generated Cargo debug dep-info file.
+- Read-only dpkg and pacman package inventory.
+- Linux alpha packaging with checksums and native startup smoke test.
 - Linux core, CLI, and optional provider integration tests.
 
 No production release or installer has been published.

@@ -31,6 +31,7 @@ pira snapshot /path/to/folder inventory.json
 pira diff before.json after.json
 pira copy source.zip destination.zip
 pira compare /path/to/first /path/to/second
+pira packages
 pira doctor
 ```
 
@@ -38,7 +39,25 @@ The scanner does not follow symbolic links by default. Logical size is not recla
 
 In the desktop app, choose the first folder, open **Compare**, then choose the second folder. You can also launch directly with `cargo run --locked -p pira-desktop -- --compare FIRST SECOND`. Comparison checks file paths and sizes; it does not change either folder or treat matching sizes as proof of equal contents. Links and other excluded entries are not compared. The sidebar can turn off decorative transitions.
 
-The CLI also supports local encrypted backup and verified restore through **restic**, and read-only listing of direct SFTP remotes through **rclone** with a pinned `known_hosts` file. These tools are optional; run `pira backup --help` or `pira remote --help` for their interfaces. The backup repository and password file must be outside the source folder. Use a fresh restore destination; inspect it before using it if restore reports an error. Synchronization and remote writes are not enabled.
+The CLI also supports local encrypted backup and verified restore through **restic**, and read-only listing of direct SFTP remotes through **rclone** with a pinned `known_hosts` file. These tools are optional; run `pira backup --help` or `pira remote --help` for their interfaces. The backup repository and password file must be outside the source folder. Use a fresh restore destination; inspect it before using it if restore reports an error. Remote writes are not enabled.
+
+## Optional Linux alpha tools
+
+- `pira sync SRC DST` is a read-only preview. After reviewing paths and sizes, repeat the same command with `--approve TOKEN` to copy only missing, non-hidden regular files directly inside the source. It does not recurse, overwrite, mirror or delete, and refuses a changed plan. Requires kernel and filesystem support for scoped file opening and anonymous temporary files.
+- `pira quarantine-cargo PROJECT file.d` previews one generated dep-info file directly under a conventional Cargo `target/debug`. To move it after review, repeat with `--approve TOKEN`. `pira restore-cargo PROJECT RECEIPT` restores it if the name is still free. Quarantine is reversible, not a space-reclamation claim. It refuses an active Cargo build and is not a general cache cleaner.
+- `pira packages` lists installed packages through dpkg or pacman. The pacman provider can show orphan candidates with `--orphans`; Pira does not remove or update packages.
+
+## Linux alpha packaging
+
+On Debian/Ubuntu with the native build prerequisites, run:
+
+```sh
+cargo build --release --locked -p pira-cli -p pira-desktop
+bash scripts/package-linux.sh /path/to/empty/output
+(cd /path/to/empty/output && sha256sum -c SHA256SUMS)
+```
+
+The script creates an unsigned local Debian package and tar archive, with application launcher, icon and license notices. The Linux alpha workflow builds and smoke-tests CI artifacts on the alpha development branch, without creating a public release. The artifacts are alpha builds, not stable installers for Windows or macOS.
 
 ## Development
 
@@ -51,7 +70,7 @@ cargo check --locked -p pira-desktop
 cargo test --locked -p pira-cli --test cli -- --ignored
 ```
 
-The CLI and core can build without GPUI. Native package installers and releases are not yet available.
+The CLI and core can build without GPUI. Signed release packages are not yet available.
 
 ## License
 

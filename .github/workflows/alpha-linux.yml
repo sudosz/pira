@@ -1,0 +1,41 @@
+name: Linux alpha artifacts
+on:
+  push:
+    branches: [feat/pira-alpha-compare]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libfontconfig-dev libwayland-dev libxkbcommon-dev libxcb1-dev libvulkan-dev libssl-dev libxkbcommon-x11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev xvfb xauth xdotool mesa-vulkan-drivers
+      - name: Verify and build
+        run: |
+          cargo fmt --all -- --check
+          cargo test --locked --workspace
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo build --release --locked -p pira-cli -p pira-desktop
+      - name: Package and smoke-test
+        run: |
+          bash scripts/package-linux.sh "$RUNNER_TEMP/pira-dist"
+          cd "$RUNNER_TEMP/pira-dist"
+          sha256sum -c SHA256SUMS
+          dpkg-deb --extract ./*.deb extracted
+          extracted/usr/bin/pira --version
+          bash "$GITHUB_WORKSPACE/scripts/smoke-linux-desktop.sh" extracted/usr/bin/pira-desktop
+          mkdir fixture
+          printf fixture > fixture/test.txt
+          extracted/usr/bin/pira scan fixture > scan.json
+          python3 -c 'import json; assert json.load(open("scan.json"))["logical_bytes"] == 7'
+          rm -rf extracted fixture scan.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pira-linux-alpha
+          path: |
+            ${{ runner.temp }}/pira-dist/*.deb
+            ${{ runner.temp }}/pira-dist/*.tar.gz
+            ${{ runner.temp }}/pira-dist/SHA256SUMS
+          if-no-files-found: error

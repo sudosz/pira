@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Pira
+Comment=Inspect local storage before making changes
+Exec=pira-desktop
+Icon=io.github.sudosz.pira
+Terminal=false
+Categories=Utility;FileTools;
+StartupNotify=true
