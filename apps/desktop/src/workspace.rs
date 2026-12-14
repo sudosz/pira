@@ -65,12 +65,13 @@ pub struct Workspace {
 }
 impl Workspace {
     fn new(bundled_fonts: bool, focus: FocusHandle) -> Self {
+        let appearance = crate::appearance::load();
         Self {
             page: Page::Overview,
-            dark: true,
+            dark: appearance.dark,
             focus,
             bundled_fonts,
-            motion: true,
+            motion: appearance.motion,
             motion_epoch: 0,
             root: None,
             scan: None,
@@ -271,6 +272,23 @@ impl Workspace {
         } else {
             self.scan_root(left, cx);
         }
+    }
+
+    pub fn change_appearance(&mut self, toggle_theme: bool, cx: &mut Context<Self>) {
+        if toggle_theme {
+            self.dark = !self.dark;
+            self.motion_epoch = self.motion_epoch.wrapping_add(1);
+        } else {
+            self.motion = !self.motion;
+        }
+        let value = crate::appearance::Appearance {
+            dark: self.dark,
+            motion: self.motion,
+        };
+        if crate::appearance::save(value).is_err() {
+            self.message = "Appearance changed for this session; could not save it.".into();
+        }
+        cx.notify();
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {

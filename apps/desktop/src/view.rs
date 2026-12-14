@@ -365,11 +365,7 @@ impl Render for Workspace {
                     },
                     p,
                     false,
-                    |this, _, _, cx| {
-                        this.dark = !this.dark;
-                        this.motion_epoch = this.motion_epoch.wrapping_add(1);
-                        cx.notify();
-                    },
+                    |this, _, _, cx| this.change_appearance(true, cx),
                     cx,
                 ))
                 .child(action(
@@ -381,10 +377,7 @@ impl Render for Workspace {
                     },
                     p,
                     false,
-                    |this, _, _, cx| {
-                        this.motion = !this.motion;
-                        cx.notify();
-                    },
+                    |this, _, _, cx| this.change_appearance(false, cx),
                     cx,
                 ))
                 .child(label("Pira 0.1.0-alpha.1", p.dim)),
