@@ -3840,6 +3840,7 @@ name = "pira-core"
 version = "0.1.0-alpha.1"
 dependencies = [
  "blake3",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

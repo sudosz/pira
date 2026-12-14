@@ -1,10 +1,10 @@
 #![forbid(unsafe_code)]
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
-    backup, compare, duplicate, plan, providers, remote,
+    backup, cargo_cleanup, compare, duplicate, packages, plan, providers, remote,
     scan::{self, ScanOptions},
     snapshot::{self, Snapshot},
-    transfer,
+    sync, transfer,
 };
 use std::{fs, io::Write, path::PathBuf, sync::atomic::AtomicBool};
 
@@ -34,6 +34,16 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Preview or quarantine one Cargo debug .d file without deleting it (Linux).
+    QuarantineCargo {
+        project: PathBuf,
+        name: String,
+        /// A token from the exact reviewed preview.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Restore one quarantined Cargo file without replacing a newer file (Linux).
+    RestoreCargo { project: PathBuf, receipt: String },
     /// Save a storage inventory, not file contents.
     Snapshot { root: PathBuf, output: PathBuf },
     /// Compare complete inventories of the same root.
@@ -45,6 +55,14 @@ enum Command {
     },
     /// Compare directory inventories without writing either side.
     Compare { left: PathBuf, right: PathBuf },
+    /// Preview or copy missing top-level local files (Linux only).
+    Sync {
+        source: PathBuf,
+        destination: PathBuf,
+        /// Copy only the files in a freshly reviewed preview. No overwrite or deletion.
+        #[arg(long)]
+        approve: Option<String>,
+    },
     /// Manage an explicitly selected encrypted local restic repository.
     Backup {
         #[arg(long)]
@@ -61,9 +79,23 @@ enum Command {
         #[command(subcommand)]
         action: RemoteAction,
     },
+    /// Query native installed packages without making changes.
+    Packages {
+        #[arg(long, value_enum)]
+        provider: Option<PackageProvider>,
+        /// Show pacman orphan candidates; never remove packages.
+        #[arg(long)]
+        orphans: bool,
+    },
     /// Detect available optional tools without executing them.
     Doctor,
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum PackageProvider {
+    Dpkg,
+    Pacman,
+}
+
 #[derive(Subcommand)]
 enum BackupAction {
     Init,
@@ -89,6 +121,7 @@ enum RemoteAction {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
+    let mut complete = true;
     let value = match Cli::parse().command {
         Command::Scan { root, max_entries } => serde_json::to_value(scan::scan(
             &root,
@@ -107,6 +140,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &ScanOptions::default(),
             &cancel,
         )?))?,
+        Command::QuarantineCargo {
+            project,
+            name,
+            approve,
+        } => cargo_cleanup::quarantine(&project, &name, approve.as_deref())?,
+        Command::RestoreCargo { project, receipt } => cargo_cleanup::restore(&project, &receipt)?,
         Command::Snapshot { root, output } => {
             let data = Snapshot::from(&scan::scan(&root, &ScanOptions::default(), &cancel)?);
             let parent = output
@@ -133,6 +172,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Compare { left, right } => {
             serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
+        }
+        Command::Sync {
+            source,
+            destination,
+            approve,
+        } => {
+            let (report, success) = sync::run(&source, &destination, approve.as_deref())?;
+            complete = success;
+            report
         }
         Command::Backup {
             repository,
@@ -162,9 +210,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 known_hosts,
             } => remote::browse(&config, &name, &path, known_hosts.as_deref())?,
         },
+        Command::Packages { provider, orphans } => {
+            let selected = provider.map(|manager| match manager {
+                PackageProvider::Dpkg => packages::Manager::Dpkg,
+                PackageProvider::Pacman => packages::Manager::Pacman,
+            });
+            serde_json::to_value(packages::inventory(selected, orphans)?)?
+        }
         Command::Doctor => serde_json::to_value(providers::discover())?,
     };
     serde_json::to_writer_pretty(std::io::stdout().lock(), &value)?;
     println!();
+    if !complete {
+        return Err(std::io::Error::other("operation stopped; inspect the JSON report").into());
+    }
     Ok(())
 }

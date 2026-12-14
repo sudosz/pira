@@ -1,14 +1,17 @@
-//! Read-only storage intelligence. Destructive actions are not exposed.
+//! Storage intelligence with read-only defaults and explicit, scoped file operations.
 #![forbid(unsafe_code)]
 pub mod backup;
+pub mod cargo_cleanup;
 pub mod classify;
 pub mod compare;
 pub mod duplicate;
+pub mod packages;
 pub mod plan;
 pub mod providers;
 pub mod remote;
 pub mod scan;
 pub mod snapshot;
+pub mod sync;
 pub mod transfer;
 
 pub fn human_bytes(bytes: u64) -> String {

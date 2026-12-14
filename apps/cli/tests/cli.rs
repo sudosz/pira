@@ -178,6 +178,127 @@ fn cli_rclone_browses_local_fixture_and_rejects_bad_paths_and_unpinned_sftp() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("known_hosts"));
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_sync_reviews_fresh_plan_and_never_overwrites_or_follows_links() {
+    use std::os::unix::fs::symlink;
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("source");
+    let destination = area.path().join("destination");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&destination).unwrap();
+    fs::write(source.join("fresh"), b"original").unwrap();
+    fs::write(source.join("exists"), b"do not copy over").unwrap();
+    fs::write(destination.join("exists"), b"keep").unwrap();
+    fs::write(destination.join("destination-only"), b"keep this too").unwrap();
+    fs::write(source.join(".secret"), b"not part of the default scope").unwrap();
+    fs::create_dir(source.join("nested")).unwrap();
+    symlink(destination.join("destination-only"), source.join("linked")).unwrap();
+    let preview = || json(run(&["sync", path(&source), path(&destination)]));
+    let first = preview();
+    assert_eq!(first["plan"]["copy"][0]["name"], "fresh");
+    assert_eq!(first["plan"]["copy"].as_array().unwrap().len(), 1);
+    assert_eq!(first["plan"]["skipped"], 3);
+    assert!(!destination.join("fresh").exists());
+    let apply = |token: &str| {
+        run(&[
+            "sync",
+            path(&source),
+            path(&destination),
+            "--approve",
+            token,
+        ])
+    };
+    fs::write(source.join("fresh"), b"changed!").unwrap();
+    assert!(!apply(first["approval"].as_str().unwrap()).status.success());
+    assert!(!destination.join("fresh").exists());
+    let second = preview();
+    symlink(area.path().join("outside"), destination.join("fresh")).unwrap();
+    assert!(!apply(second["approval"].as_str().unwrap()).status.success());
+    assert!(!area.path().join("outside").exists());
+    fs::remove_file(destination.join("fresh")).unwrap();
+    let third = preview();
+    let result = json(apply(third["approval"].as_str().unwrap()));
+    assert_eq!(result["complete"], true);
+    assert_eq!(result["copied"][0], "fresh");
+    assert_eq!(fs::read(destination.join("fresh")).unwrap(), b"changed!");
+    assert_eq!(fs::read(destination.join("exists")).unwrap(), b"keep");
+    assert!(destination.join("destination-only").exists());
+    assert!(source.join("fresh").exists());
+    assert!(!destination.join("linked").exists());
+    assert!(!destination.join(".secret").exists());
+
+    let alias = area.path().join("alias");
+    symlink(&source, &alias).unwrap();
+    assert!(
+        !run(&["sync", path(&alias), path(&destination)])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["sync", path(&source), path(&source.join("nested"))])
+            .status
+            .success()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_cargo_quarantine_requires_review_and_restores_without_clobbering() {
+    use std::os::unix::fs::symlink;
+    let area = tempfile::tempdir().unwrap();
+    let profile = area.path().join("target/debug");
+    fs::create_dir_all(&profile).unwrap();
+    fs::write(area.path().join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(
+        area.path().join("target/CACHEDIR.TAG"),
+        "Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    fs::write(profile.join(".cargo-lock"), "").unwrap();
+    let selected = profile.join("proof.d");
+    fs::write(&selected, "first version").unwrap();
+    let project = path(area.path());
+    let preview = || json(run(&["quarantine-cargo", project, "proof.d"]));
+    let first = preview();
+    assert_eq!(first["permanent_deletion"], false);
+    assert_eq!(first["reclaimed_bytes"], 0);
+    assert!(!profile.join(".pira-quarantine").exists());
+    assert!(selected.exists());
+    let apply = |id: &str| run(&["quarantine-cargo", project, "proof.d", "--approve", id]);
+    fs::write(&selected, "second version").unwrap();
+    assert!(!apply(first["approval"].as_str().unwrap()).status.success());
+    assert!(selected.exists());
+    assert!(!profile.join(".pira-quarantine").exists());
+    fs::write(area.path().join("outside.d"), "outside").unwrap();
+    symlink(area.path().join("outside.d"), profile.join("link.d")).unwrap();
+    assert!(
+        !run(&["quarantine-cargo", project, "link.d"])
+            .status
+            .success()
+    );
+    assert!(
+        !run(&["quarantine-cargo", project, "../outside.d"])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(area.path().join("outside.d")).unwrap(), b"outside");
+    let reviewed = preview();
+    let id = reviewed["approval"].as_str().unwrap();
+    let result = json(apply(id));
+    assert_eq!(result["receipt"], id);
+    assert_eq!(result["reclaimed_bytes"], 0);
+    assert!(!selected.exists());
+    let restore = || run(&["restore-cargo", project, id]);
+    fs::write(&selected, "rebuilt").unwrap();
+    assert!(!restore().status.success());
+    assert_eq!(fs::read(&selected).unwrap(), b"rebuilt");
+    fs::remove_file(&selected).unwrap();
+    assert_eq!(json(restore())["mode"], "restored");
+    assert_eq!(fs::read(&selected).unwrap(), b"second version");
+    assert!(!restore().status.success());
+}
+
 #[test]
 fn cli_scan_clean_and_copy() {
     let d = tempfile::tempdir().unwrap();
