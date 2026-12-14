@@ -57,7 +57,7 @@ bash scripts/package-linux.sh /path/to/empty/output
 (cd /path/to/empty/output && sha256sum -c SHA256SUMS)
 ```
 
-The script creates an unsigned local Debian package and tar archive, with application launcher, icon and license notices. Pira CI builds and smoke-tests these artifacts after its required checks pass. See [CI and release dry-runs](docs/ci.md). The workflow does not create a public release. The artifacts are alpha builds, not stable installers for Windows or macOS.
+The script creates an unsigned local Debian package and tar archive, with application launcher, icon and license notices. Pira CI builds and smoke-tests these unsigned Linux artifacts after source, dependency and Linux checks pass. The separate cross-platform merge gate still requires Windows and macOS. See [CI and release dry-runs](docs/ci.md). The workflow does not create a public release. The artifacts are alpha builds, not stable installers for Windows or macOS.
 
 ## Development
 
