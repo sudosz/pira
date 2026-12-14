@@ -8,7 +8,7 @@ Pira is a native, local-first storage workspace written in Rust and GPUI. It is 
 
 ![Pira overview in dark mode, using synthetic sparse-file fixtures](docs/screenshots/overview-dark.png)
 
-[Light appearance](docs/screenshots/overview-light.png) · [File view](docs/screenshots/files.png) · [Product specification](KNOWLEDGE_BASE.md) · [Implementation status](docs/STATUS.md)
+[Light appearance](docs/screenshots/overview-light.png) · [File view](docs/screenshots/files.png)
 
 ## Try the development build
 

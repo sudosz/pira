@@ -4,3 +4,7 @@
 *.log
 .env
 .DS_Store
+
+# Internal planning and implementation notes
+/KNOWLEDGE_BASE.md
+/docs/STATUS.md
