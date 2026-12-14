@@ -3,10 +3,19 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{
-    Animation, AnimationExt, Context, Div, FontWeight, Window, div, ease_in_out, prelude::*, px,
-    relative, rgb, uniform_list,
+    Animation, AnimationExt, App, Context, Div, FontWeight, KeyBinding, Window, div, ease_in_out,
+    prelude::*, px, relative, rgb, transparent_black, uniform_list,
 };
 use pira_core::{compare::Difference, human_bytes};
+
+gpui::actions!(pira, [NextControl, PreviousControl]);
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", NextControl, Some("Pira")),
+        KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
+    ]);
+}
 
 #[derive(Clone, Copy)]
 struct Palette {
@@ -86,6 +95,10 @@ fn action(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |style| style.border_color(rgb(p.muted)))
         .cursor_pointer()
         .rounded(px(5.))
         .px_4()
@@ -300,6 +313,10 @@ impl Render for Workspace {
             nav = nav.child(
                 div()
                     .id(("nav", index as usize))
+                    .tab_index(0)
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus_visible(move |style| style.border_color(rgb(p.muted)))
                     .flex()
                     .items_center()
                     .gap_3()
@@ -766,6 +783,13 @@ impl Render for Workspace {
             body.into_any_element()
         };
         div()
+            .id("pira")
+            .key_context("Pira")
+            .track_focus(&self.focus)
+            .tab_group()
+            .tab_stop(false)
+            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
             .size_full()
             .flex()
             .font(typography::ui(self.bundled_fonts))

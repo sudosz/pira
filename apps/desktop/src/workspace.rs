@@ -1,5 +1,6 @@
 use gpui::{
-    App, Bounds, Context, PathPromptOptions, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+    App, Bounds, Context, FocusHandle, PathPromptOptions, TitlebarOptions, WindowBounds,
+    WindowOptions, px, size,
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
@@ -48,6 +49,7 @@ impl Page {
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
+    pub focus: FocusHandle,
     pub bundled_fonts: bool,
     pub motion: bool,
     pub motion_epoch: u64,
@@ -62,10 +64,11 @@ pub struct Workspace {
     pub message: String,
 }
 impl Workspace {
-    fn new(bundled_fonts: bool) -> Self {
+    fn new(bundled_fonts: bool, focus: FocusHandle) -> Self {
         Self {
             page: Page::Overview,
             dark: true,
+            focus,
             bundled_fonts,
             motion: true,
             motion_epoch: 0,
@@ -295,6 +298,7 @@ pub fn run() {
         (first.map(PathBuf::from), None)
     };
     gpui_platform::application().run(move |cx: &mut App| {
+        crate::view::bind(cx);
         let bundled_fonts = crate::typography::load(cx);
         let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
         cx.open_window(
@@ -309,9 +313,11 @@ pub fn run() {
                 app_id: Some("io.github.sudosz.pira".into()),
                 ..Default::default()
             },
-            move |_, cx| {
+            move |window, cx| {
                 cx.new(|cx| {
-                    let mut app = Workspace::new(bundled_fonts);
+                    let focus = cx.focus_handle();
+                    window.focus(&focus, cx);
+                    let mut app = Workspace::new(bundled_fonts, focus);
                     match (root, compare) {
                         (Some(left), Some(right)) => {
                             app.page = Page::Compare;
