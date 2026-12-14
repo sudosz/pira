@@ -58,6 +58,7 @@ pub struct Workspace {
     pub cleanup: Option<plan::CleanupPlan>,
     pub duplicates: Option<duplicate::Duplicates>,
     pub duplicate_offsets: Vec<usize>,
+    pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Vec<compare::Entry>>,
     pub tools: Vec<providers::Provider>,
@@ -79,6 +80,7 @@ impl Workspace {
             cleanup: None,
             duplicates: None,
             duplicate_offsets: Vec::new(),
+            picker_open: false,
             compare_right: None,
             comparison: None,
             tools: providers::discover(),
@@ -137,9 +139,11 @@ impl Workspace {
         cx.notify();
     }
     pub fn choose(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() {
+        if self.cancel.is_some() || self.picker_open {
             return;
         }
+        self.picker_open = true;
+        cx.notify();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -148,17 +152,20 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) => {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.scan_root(path, cx);
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                cx.notify();
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.scan_root(path, cx);
+                        }
                     }
-                }
-                Ok(Ok(None)) => {}
-                _ => {
-                    this.message =
-                        "Folder picker unavailable. Launch Pira with a folder path.".into();
-                    cx.notify();
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        this.message =
+                            "Folder picker unavailable. Launch Pira with a folder path.".into();
+                    }
                 }
             });
         })
@@ -212,12 +219,14 @@ impl Workspace {
         cx.notify();
     }
     pub fn choose_compare_folder(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() {
+        if self.cancel.is_some() || self.picker_open {
             return;
         }
         let Some(left) = self.root.clone() else {
             return;
         };
+        self.picker_open = true;
+        cx.notify();
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -226,16 +235,19 @@ impl Workspace {
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(Ok(Some(paths))) if this.root.as_ref() == Some(&left) => {
-                    if let Some(right) = paths.into_iter().next() {
-                        this.compare_folders(left, right, cx);
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                cx.notify();
+                match result {
+                    Ok(Ok(Some(paths))) if this.root.as_ref() == Some(&left) => {
+                        if let Some(right) = paths.into_iter().next() {
+                            this.compare_folders(left, right, cx);
+                        }
                     }
-                }
-                Ok(Ok(_)) => {}
-                _ => {
-                    this.message = "Could not open the folder picker.".into();
-                    cx.notify();
+                    Ok(Ok(_)) => {}
+                    _ => {
+                        this.message = "Could not open the folder picker.".into();
+                    }
                 }
             });
         })
@@ -277,7 +289,7 @@ impl Workspace {
     }
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() {
+        if self.cancel.is_some() || self.picker_open {
             return;
         }
         let Some(left) = self.root.clone() else {

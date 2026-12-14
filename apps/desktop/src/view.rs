@@ -562,14 +562,16 @@ impl Render for Workspace {
                             )
                             .child(label(self.page.description(), p.muted)),
                     )
-                    .child(action(
-                        "choose",
-                        "Choose folder",
-                        p,
-                        true,
-                        |this, _, _, cx| this.choose(cx),
-                        cx,
-                    ))
+                    .when(self.cancel.is_none() && !self.picker_open, |header| {
+                        header.child(action(
+                            "choose",
+                            "Choose folder",
+                            p,
+                            true,
+                            |this, _, _, cx| this.choose(cx),
+                            cx,
+                        ))
+                    })
                     .when(self.cancel.is_some(), |d| {
                         d.child(action(
                             "cancel",
@@ -580,20 +582,23 @@ impl Render for Workspace {
                             cx,
                         ))
                     })
-                    .when(self.cancel.is_none() && self.root.is_some(), |d| {
-                        d.child(action(
-                            "rescan",
-                            if self.page == Page::Compare && self.compare_right.is_some() {
-                                "Refresh compare"
-                            } else {
-                                "Rescan"
-                            },
-                            p,
-                            false,
-                            |this, _, _, cx| this.rescan(cx),
-                            cx,
-                        ))
-                    }),
+                    .when(
+                        self.cancel.is_none() && !self.picker_open && self.root.is_some(),
+                        |d| {
+                            d.child(action(
+                                "rescan",
+                                if self.page == Page::Compare && self.compare_right.is_some() {
+                                    "Refresh compare"
+                                } else {
+                                    "Rescan"
+                                },
+                                p,
+                                false,
+                                |this, _, _, cx| this.rescan(cx),
+                                cx,
+                            ))
+                        },
+                    ),
             )
             .child(
                 div()
@@ -793,7 +798,7 @@ impl Render for Workspace {
                 }
             }
             Page::Duplicates => {
-                if self.scan.is_some() && self.cancel.is_none() {
+                if self.scan.is_some() && self.cancel.is_none() && !self.picker_open {
                     body = body.child(action(
                         "find-dupes",
                         "Compare file content",
@@ -840,7 +845,7 @@ impl Render for Workspace {
                                     .child(label("SECOND FOLDER", p.dim))
                                     .child(div().truncate().child(right)),
                             )
-                            .when(self.cancel.is_none(), |panel| {
+                            .when(self.cancel.is_none() && !self.picker_open, |panel| {
                                 panel.child(action(
                                     "compare-folder",
                                     if self.compare_right.is_some() {
