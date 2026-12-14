@@ -34,6 +34,10 @@ fn duplicates_not_same_size_only() {
     assert_eq!(r.groups.len(), 1);
     assert_eq!(r.groups[0].paths.len(), 2);
     assert!(r.errors.is_empty());
+    assert!(r.scan_complete);
+    let mut partial = scan_dir(d.path());
+    partial.truncated = true;
+    assert!(!duplicate::find_duplicates(&partial, &AtomicBool::new(false)).scan_complete);
 }
 #[test]
 fn proposals_never_select_or_execute() {

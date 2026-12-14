@@ -19,6 +19,7 @@ pub struct Duplicates {
     pub groups: Vec<Group>,
     pub errors: Vec<String>,
     pub cancelled: bool,
+    pub scan_complete: bool,
 }
 
 fn fingerprint(path: &Path, expected: u64, cancel: &AtomicBool) -> io::Result<String> {
@@ -59,9 +60,23 @@ fn fingerprint(path: &Path, expected: u64, cancel: &AtomicBool) -> io::Result<St
 
 /// Hash-equal candidates, not authorization to remove a file.
 pub fn find_duplicates(scan: &Scan, cancel: &AtomicBool) -> Duplicates {
-    let mut result = Duplicates::default();
+    find_duplicates_with(scan, cancel, fingerprint)
+}
+fn find_duplicates_with(
+    scan: &Scan,
+    cancel: &AtomicBool,
+    mut hash_file: impl FnMut(&Path, u64, &AtomicBool) -> io::Result<String>,
+) -> Duplicates {
+    let mut result = Duplicates {
+        scan_complete: !scan.cancelled && !scan.truncated && scan.error_count == 0,
+        ..Duplicates::default()
+    };
     let mut by_size = BTreeMap::<u64, Vec<&Path>>::new();
     for entry in &scan.files {
+        if cancel.load(Ordering::Relaxed) {
+            result.cancelled = true;
+            return result;
+        }
         if entry.bytes > 0 {
             by_size.entry(entry.bytes).or_default().push(&entry.path);
         }
@@ -91,8 +106,15 @@ pub fn find_duplicates(scan: &Scan, cancel: &AtomicBool) -> Duplicates {
                     continue;
                 }
             }
-            match fingerprint(p, bytes, cancel) {
+            match hash_file(p, bytes, cancel) {
                 Ok(hash) => hashes.entry(hash).or_default().push(p.to_path_buf()),
+                Err(err)
+                    if err.kind() == io::ErrorKind::Interrupted
+                        && cancel.load(Ordering::Relaxed) =>
+                {
+                    result.cancelled = true;
+                    break;
+                }
                 Err(err) => result.errors.push(format!("{}: {err}", p.display())),
             }
         }
@@ -106,8 +128,39 @@ pub fn find_duplicates(scan: &Scan, cancel: &AtomicBool) -> Duplicates {
             }
         }
     }
+    result.cancelled |= cancel.load(Ordering::Relaxed);
+    if result.cancelled {
+        result.groups.clear();
+    }
     result.groups.sort_by_key(|g| {
         std::cmp::Reverse(g.bytes_per_file.saturating_mul(g.paths.len() as u64 - 1))
     });
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scan::{self, ScanOptions};
+
+    #[test]
+    fn cancellation_during_final_hash_is_not_a_file_error() {
+        let fixture = tempfile::tempdir().unwrap();
+        fs::write(fixture.path().join("a"), b"same").unwrap();
+        fs::write(fixture.path().join("b"), b"same").unwrap();
+        let cancel = AtomicBool::new(false);
+        let scan = scan::scan(fixture.path(), &ScanOptions::default(), &cancel).unwrap();
+        let mut calls = 0;
+        let outcome = find_duplicates_with(&scan, &cancel, |path, size, flag| {
+            calls += 1;
+            if calls == 2 {
+                flag.store(true, Ordering::Relaxed);
+            }
+            fingerprint(path, size, flag)
+        });
+        assert_eq!(calls, 2);
+        assert!(outcome.cancelled);
+        assert!(outcome.errors.is_empty());
+        assert!(outcome.groups.is_empty());
+    }
 }
