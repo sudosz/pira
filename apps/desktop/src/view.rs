@@ -487,6 +487,8 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
     use crate::space_history::{Location, completeness, difference, timestamp};
     let model = &this.space_history;
     let ready = !this.picker_open && !model.pending;
+    #[cfg(target_os = "linux")]
+    let ready = ready && model.reviewed_record().is_none();
     let mut selectors = div().flex().gap_3().flex_wrap();
     for (id, title, path, button, location) in [
         (
@@ -527,14 +529,37 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         );
     }
     let mut body = div().flex().flex_col().gap_4().child(selectors);
+
+    #[cfg(target_os = "linux")]
+    if let Some(notice) = model.record_notice {
+        body = body.child(panel(p).child(label(notice, p.text)));
+    }
+    #[cfg(target_os = "linux")]
+    if let Some((sample, review)) = model.reviewed_record() {
+        return body.child(panel(p)
+            .child(heading("Review saved sample", p))
+            .child(label(format!("{} logical · {} files · {}", human_bytes(sample.logical_bytes), sample.files, timestamp(sample.sampled_unix_ns)), p.text))
+            .child(label("SAMPLED FOLDER", p.dim))
+            .child(label(typography::path_label(review.scope()), p.text))
+            .child(label("PRIVATE STORE", p.dim))
+            .child(label(typography::path_label(review.store()), p.text))
+            .child(label("Write one aggregate from the existing completed scan, at its original capture time. No files are rescanned.", p.muted))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("history-record-confirm", "Save sample", p, true, |this, _, _, cx| this.record_reviewed_history(cx), cx))
+                .child(action("history-record-dismiss", "Cancel", p, false, |this, _, _, cx| this.dismiss_history_record(cx), cx))));
+    }
     if model.pending {
-        return body.child(panel(p).child(label("Reading saved samples…", p.muted)));
+        #[cfg(target_os = "linux")]
+        let notice = model.record_busy.unwrap_or("Reading saved samples…");
+        #[cfg(not(target_os = "linux"))]
+        let notice = "Reading saved samples…";
+        return body.child(panel(p).child(label(notice, p.muted)));
     }
     if model.store.is_some() && model.scope.is_some() {
         body = body.child(
             panel(p)
                 .child(label(
-                    "Saved totals only. Nothing here starts a scan or records file names.",
+                    "Reading saved totals does not scan folders or record file names.",
                     p.muted,
                 ))
                 .when(ready, |section| {
@@ -553,6 +578,21 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             "Choose both the original sampled folder and the private store holding its aggregate samples.",
             p.muted,
         )));
+    }
+
+    #[cfg(target_os = "linux")]
+    if model.store.is_some() && model.scope.is_some() && ready {
+        body = body.child(panel(p)
+            .child(heading("Save an existing scan", p))
+            .child(label("Choose a private store outside the scanned folder. Saving requires a reviewed, complete scan.", p.muted))
+            .when_some(this.history_capture.as_ref(), |row, capture| {
+                row.child(label(format!("Last completed scan: {}", typography::path_label(capture.root())), p.text))
+                    .child(action("history-record-review", "Review completed scan", p, false,
+                        |this, _, _, cx| this.prepare_history_record(cx), cx))
+            })
+            .when(this.history_capture.is_none(), |row| row.child(label("No eligible completed scan yet.", p.text)))
+            .when(this.cancel.is_none(), |row| row.child(action("history-open-overview", "Scan scope in Overview", p, false,
+                |this, _, _, cx| this.scan_history_scope_in_overview(cx), cx))));
     }
     if let Some(result) = &model.result {
         body = match result {

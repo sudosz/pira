@@ -9,7 +9,7 @@ use pira_core::{
     catalog,
     classify::Category,
     compare, duplicate, health, plan, providers,
-    scan::{self, Entry, Scan, ScanOptions},
+    scan::{Entry, Scan, ScanOptions},
     smart,
 };
 use std::{
@@ -209,6 +209,8 @@ pub struct Workspace {
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
     pub space_history: crate::space_history::SpaceHistory,
+    #[cfg(target_os = "linux")]
+    pub history_capture: Option<Arc<pira_core::history::CompleteCapture>>,
     pub saved_catalog: SavedCatalog,
     pub saved_backup: crate::saved_backup::SavedBackup,
     pub cargo_name: Entity<SearchInput>,
@@ -295,6 +297,8 @@ impl Workspace {
             remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
             organizer: crate::organizer::Organizer::new(appearance.dark, cx),
             space_history: Default::default(),
+            #[cfg(target_os = "linux")]
+            history_capture: None,
             saved_catalog: SavedCatalog {
                 root: None,
                 store: None,
@@ -680,6 +684,10 @@ impl Workspace {
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);
         self.scan = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.history_capture = None;
+        }
         self.folders = None;
         self.folder_path = None;
         self.folder_scroll = UniformListScrollHandle::new();
@@ -700,10 +708,15 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let job = cx.background_spawn(async move {
-            scan::scan(&root, &ScanOptions::default(), &cancel).map(|s| {
+            #[cfg(target_os = "linux")]
+            let scanned = pira_core::history::scan_for_history(&root, &cancel);
+            #[cfg(not(target_os = "linux"))]
+            let scanned =
+                pira_core::scan::scan(&root, &ScanOptions::default(), &cancel).map(|s| (s, ()));
+            scanned.map(|(s, capture)| {
                 let p = plan::propose(&s);
                 let folders = Arc::new(Folders::from_scan(&s));
-                (Arc::new(s), p, folders)
+                (Arc::new(s), p, folders, capture)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -711,7 +724,13 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.cancel = None;
                 match result {
-                    Ok((s, p, folders)) => {
+                    Ok((s, p, folders, capture)) => {
+                        #[cfg(target_os = "linux")]
+                        {
+                            this.history_capture = capture.map(Arc::new);
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        let () = capture;
                         this.message = if s.cancelled || s.truncated || s.error_count > 0 {
                             format!(
                                 "Partial scan · {} errors · {} files",

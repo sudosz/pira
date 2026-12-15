@@ -158,7 +158,11 @@ In the desktop **Space history** view, choose that exact sampled folder and the
 existing private history store, then select **Read saved history**. The 20 latest
 samples show logical and allocated bytes separately and label incomplete totals.
 Logical change is shown only between neighboring complete, comparable samples.
-The desktop view only reads saved history; recording still uses the CLI above.
+On Linux, desktop can also save a completed Overview scan already in memory.
+Choose its same scope and a private store outside that scope, review the
+captured totals and original time, then select **Save sample**. The save does
+not run a new scan. Partial scans and duplicate saves are refused. CLI recording
+remains available, including when the selected store is inside the scan scope.
 
 ### Search a local file catalog
 

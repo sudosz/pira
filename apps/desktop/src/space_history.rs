@@ -33,12 +33,32 @@ pub struct SpaceHistory {
     pub pending: bool,
     pub result: Option<Result<Recent, &'static str>>,
     generation: u64,
+    #[cfg(target_os = "linux")]
+    record: Option<(
+        std::sync::Arc<history::CompleteCapture>,
+        history::RecordReview,
+    )>,
+    #[cfg(target_os = "linux")]
+    pub record_notice: Option<&'static str>,
+    #[cfg(target_os = "linux")]
+    pub record_busy: Option<&'static str>,
 }
 
 impl SpaceHistory {
     pub fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.result = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.record = None;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn reviewed_record(&self) -> Option<(&history::Sample, &history::RecordReview)> {
+        self.record
+            .as_ref()
+            .map(|(capture, plan)| (capture.sample(), plan))
     }
 }
 
@@ -119,6 +139,10 @@ impl Workspace {
         if self.page != Page::History || self.picker_open || self.space_history.pending {
             return;
         }
+        #[cfg(target_os = "linux")]
+        if self.space_history.record.is_some() {
+            return;
+        }
         self.picker_open = true;
         let generation = self.space_history.generation;
         let picker = cx.prompt_for_paths(PathPromptOptions {
@@ -141,6 +165,10 @@ impl Workspace {
                     match result {
                         Ok(Ok(Some(paths))) => if let Some(path) = paths.into_iter().next() {
                             this.space_history.invalidate();
+                            #[cfg(target_os = "linux")]
+                            {
+                                this.space_history.record_notice = None;
+                            }
                             match location {
                                 Location::Scope => this.space_history.scope = Some(path),
                                 Location::Store => this.space_history.store = Some(path),
@@ -159,6 +187,10 @@ impl Workspace {
     pub fn load_space_history(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.space_history;
         if self.page != Page::History || self.picker_open || model.pending {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if model.record.is_some() {
             return;
         }
         let (Some(scope), Some(store)) = (model.scope.clone(), model.store.clone()) else {
@@ -183,6 +215,115 @@ impl Workspace {
             });
         })
         .detach();
+        cx.notify();
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Workspace {
+    pub fn scan_history_scope_in_overview(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::History
+            || self.picker_open
+            || self.space_history.pending
+            || self.space_history.record.is_some()
+            || self.cancel.is_some()
+        {
+            return;
+        }
+        let Some(scope) = self.space_history.scope.clone() else {
+            return;
+        };
+        self.space_history.invalidate();
+        self.page = Page::Overview;
+        self.motion_epoch = self.motion_epoch.wrapping_add(1);
+        self.scan_root(scope, cx);
+    }
+
+    pub fn prepare_history_record(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.space_history;
+        if self.page != Page::History || self.picker_open || model.pending || model.record.is_some()
+        {
+            return;
+        }
+        let (Some(scope), Some(store), Some(capture)) = (
+            model.scope.clone(),
+            model.store.clone(),
+            self.history_capture.clone(),
+        ) else {
+            return;
+        };
+        model.record_notice = None;
+        model.pending = true;
+        model.record_busy = Some("Checking the completed scan and private store…");
+        let generation = model.generation;
+        let work = cx.background_spawn(async move {
+            let review = capture.prepare(&scope, &store)?;
+            Ok::<_, io::Error>((capture, review))
+        });
+        cx.spawn(async move |weak, cx| {
+            let outcome = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.space_history;
+                model.pending = false;
+                model.record_busy = None;
+                if this.page == Page::History && model.generation == generation {
+                    match outcome {
+                        Ok(review) => model.record = Some(review),
+                        Err(_) => model.record_notice = Some("Choose the original completed scan folder and an existing private history store outside it. Links are not supported for recording."),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn record_reviewed_history(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.space_history;
+        if self.page != Page::History || self.picker_open || model.pending {
+            return;
+        }
+        let Some((capture, review)) = model.record.take() else {
+            return;
+        };
+        if !self
+            .history_capture
+            .as_ref()
+            .is_some_and(|current| std::sync::Arc::ptr_eq(current, &capture))
+        {
+            model.record_notice =
+                Some("The completed scan changed. Review the current capture again.");
+            cx.notify();
+            return;
+        }
+        model.pending = true;
+        model.record_busy = Some("Saving one aggregate sample…");
+        model.record_notice = None;
+        let work = cx.background_spawn(async move { capture.save(review).map(|_| ()) });
+        cx.spawn(async move |weak, cx| {
+            let outcome = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.space_history;
+                model.pending = false;
+                model.record_busy = None;
+                model.record_notice = Some(match outcome {
+                    Ok(()) => {
+                        model.result = None;
+                        "Saved the completed scan at its original capture time. No new scan was run. Read saved history to see it."
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists =>
+                        "This capture already has a sample in the store. The existing record was not changed.",
+                    Err(_) =>
+                        "Could not confirm the save. Check the reviewed locations and read saved history before retrying.",
+                });
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn dismiss_history_record(&mut self, cx: &mut Context<Self>) {
+        self.space_history.record = None;
         cx.notify();
     }
 }

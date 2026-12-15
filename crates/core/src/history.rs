@@ -93,12 +93,33 @@ pub fn record(store: &Path, root: &Path, cancel: &AtomicBool) -> io::Result<Samp
         ..ScanOptions::default()
     };
     let scan = scan::scan(root, &options, cancel)?;
-    let sampled_unix_ns = SystemTime::now()
+    let sample = sample_from_scan(
+        &scan,
+        sampled_time()?,
+        excluded.map(|path| {
+            blake3::hash(path.as_os_str().as_encoded_bytes())
+                .to_hex()
+                .to_string()
+        }),
+    );
+    save_sample(store, &scan.root, &sample)?;
+    Ok(sample)
+}
+
+fn sampled_time() -> io::Result<u64> {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|d| u64::try_from(d.as_nanos()).ok())
-        .ok_or_else(|| io::Error::other("system clock is outside the supported range"))?;
-    let sample = Sample {
+        .ok_or_else(|| io::Error::other("system clock is outside the supported range"))
+}
+
+fn sample_from_scan(
+    scan: &scan::Scan,
+    sampled_unix_ns: u64,
+    excluded_store: Option<String>,
+) -> Sample {
+    Sample {
         schema: SCHEMA,
         sampled_unix_ns,
         logical_bytes: scan.logical_bytes,
@@ -109,21 +130,25 @@ pub fn record(store: &Path, root: &Path, cancel: &AtomicBool) -> io::Result<Samp
         error_count: scan.error_count,
         truncated: scan.truncated,
         cancelled: scan.cancelled,
-        excluded_store: excluded.map(|path| {
-            blake3::hash(path.as_os_str().as_encoded_bytes())
-                .to_hex()
-                .to_string()
-        }),
-    };
+        excluded_store,
+    }
+}
+
+fn save_sample(store: &Path, root: &Path, sample: &Sample) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(store)?;
-    serde_json::to_writer(&mut temp, &sample)?;
+    serde_json::to_writer(&mut temp, sample)?;
     temp.write_all(b"\n")?;
     temp.as_file().sync_all()?;
-    temp.persist_noclobber(point_path(store, &scan.root, &sample))?;
+    temp.persist_noclobber(point_path(store, root, sample))?;
     #[cfg(target_os = "linux")]
     File::open(store)?.sync_all()?;
-    Ok(sample)
+    Ok(())
 }
+
+#[cfg(target_os = "linux")]
+mod completed;
+#[cfg(target_os = "linux")]
+pub use completed::{CompleteCapture, RecordReview, scan_for_history};
 
 pub fn list(store: &Path, root: &Path) -> io::Result<Vec<Point>> {
     check_store(store)?;
