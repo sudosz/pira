@@ -73,6 +73,19 @@ impl SearchInput {
         self.content.as_ref()
     }
 
+    pub fn set_exact_line(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        if bounded_line(text, 0) != text {
+            return false;
+        }
+        self.content = text.to_owned().into();
+        self.selected_range = text.len()..text.len();
+        self.selection_reversed = false;
+        self.marked_range = None;
+        self.scroll_x = px(0.0);
+        cx.notify();
+        true
+    }
+
     fn left(&mut self, _: &Left, window: &mut Window, cx: &mut Context<Self>) {
         if self.selected_range.is_empty() {
             self.move_to(self.previous_boundary(self.cursor_offset()), window, cx);

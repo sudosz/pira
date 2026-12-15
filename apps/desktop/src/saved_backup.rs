@@ -4,7 +4,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{AppContext, Context, Entity, PathPromptOptions};
-use pira_core::backup::{self, Operation};
+use pira_core::backup::{self, BackupFailure, Operation};
 use serde_json::Value;
 use std::{
     io,
@@ -65,10 +65,16 @@ fn destination(raw: &str) -> Option<PathBuf> {
     .then(|| path.to_owned())
 }
 
+fn source_folder(raw: &str) -> Option<PathBuf> {
+    let path = Path::new(raw);
+    (path.is_absolute() && !raw.chars().any(char::is_control)).then(|| path.to_owned())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Location {
     Repository,
     Password,
+    Source,
 }
 
 struct Review {
@@ -78,10 +84,19 @@ struct Review {
     target: PathBuf,
 }
 
+struct CreateReview {
+    repository: PathBuf,
+    password: PathBuf,
+    source: PathBuf,
+}
+
 pub struct SavedBackup {
     pub repository: Option<PathBuf>,
     pub password: Option<PathBuf>,
     pub target: Entity<SearchInput>,
+    pub source: Entity<SearchInput>,
+    pub creating: bool,
+    create_review: Option<CreateReview>,
     pub results: Option<Vec<Snapshot>>,
     pub selected: Option<String>,
     pub page: usize,
@@ -95,11 +110,17 @@ impl SavedBackup {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
         let target =
             cx.new(|cx| SearchInput::with_placeholder(dark, "Full path to a new folder", cx));
+        let source =
+            cx.new(|cx| SearchInput::with_placeholder(dark, "Full path to an existing folder", cx));
         cx.observe(&target, |_, _, cx| cx.notify()).detach();
+        cx.observe(&source, |_, _, cx| cx.notify()).detach();
         Self {
             repository: None,
             password: None,
             target,
+            source,
+            creating: false,
+            create_review: None,
             results: None,
             selected: None,
             page: 0,
@@ -112,8 +133,17 @@ impl SavedBackup {
     pub fn review_target(&self) -> Option<&Path> {
         self.review.as_ref().map(|review| review.target.as_path())
     }
+    pub fn create_details(&self) -> Option<(&Path, &Path)> {
+        self.create_review
+            .as_ref()
+            .map(|review| (review.source.as_path(), review.repository.as_path()))
+    }
     pub fn dismiss_review(&mut self) {
         self.review = None;
+        self.create_review = None;
+    }
+    pub fn possible_source(&self, cx: &Context<Workspace>) -> bool {
+        source_folder(self.source.read(cx).query()).is_some()
     }
     pub fn possible_target(&self, cx: &Context<Workspace>) -> bool {
         destination(self.target.read(cx).query()).is_some()
@@ -138,23 +168,55 @@ fn hint(error: &io::Error, restore: bool) -> &'static str {
     }
 }
 
+fn create_notice(result: io::Result<Value>) -> &'static str {
+    match result {
+        Ok(_) => {
+            "Backup saved. Restore has not been tested for this snapshot. Use List snapshots to find it."
+        }
+        Err(error)
+            if matches!(
+                error
+                    .get_ref()
+                    .and_then(|cause| cause.downcast_ref::<BackupFailure>()),
+                Some(BackupFailure::IncompleteSnapshot)
+            ) =>
+        {
+            "Incomplete snapshot saved. Some source items could not be read. Check permissions and run a new backup; do not rely on this snapshot as a full copy."
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            "Backup not started. Choose a real source folder separate from the repository and password file, and keep the password file private."
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            "Backup not completed. A selected path or the restic executable was not found."
+        }
+        Err(_) => {
+            "Backup not completed. Check the repository, password file, available space and restic installation."
+        }
+    }
+}
+
 impl Workspace {
     pub fn choose_backup_location(&mut self, location: Location, cx: &mut Context<Self>) {
-        if self.picker_open || self.saved_backup.busy.is_some() {
+        if self.picker_open
+            || self.saved_backup.busy.is_some()
+            || self.saved_backup.review.is_some()
+            || self.saved_backup.create_review.is_some()
+            || (location == Location::Source) != self.saved_backup.creating
+        {
             return;
         }
         self.picker_open = true;
         self.saved_backup.dismiss_review();
-        let repository = location == Location::Repository;
+        let directory = location != Location::Password;
         let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: !repository,
-            directories: repository,
+            files: !directory,
+            directories: directory,
             multiple: false,
             prompt: Some(
-                if repository {
-                    "Choose an existing restic repository"
-                } else {
-                    "Choose a private restic password file"
+                match location {
+                    Location::Repository => "Choose an existing restic repository",
+                    Location::Password => "Choose a private restic password file",
+                    Location::Source => "Choose the source folder to back up",
                 }
                 .into(),
             ),
@@ -166,7 +228,17 @@ impl Workspace {
                 let model = &mut this.saved_backup;
                 match result {
                     Ok(Ok(Some(paths))) => if let Some(path) = paths.into_iter().next() {
-                        if repository { model.repository = Some(path); } else { model.password = Some(path); }
+                        if location == Location::Source {
+                            model.notice = None;
+                            let applied = path.to_str().is_some_and(|text| model.source.update(cx, |field, cx| field.set_exact_line(text, cx)));
+                            if !applied {
+                                model.source.update(cx, |field, cx| field.set_exact_line("", cx));
+                                model.notice = Some("This path cannot be represented in the source field. Choose another path or use the CLI.");
+                            }
+                            cx.notify();
+                            return;
+                        }
+                        if location == Location::Repository { model.repository = Some(path); } else { model.password = Some(path); }
                         model.results = None;
                         model.selected = None;
                         model.notice = None;
@@ -174,7 +246,11 @@ impl Workspace {
                         model.page = 0;
                     },
                     Ok(Ok(None)) => {},
-                    _ => model.notice = Some("Picker unavailable. Launch with --backup REPOSITORY PASSWORD_FILE, or try again."),
+                    _ => model.notice = Some(if location == Location::Source {
+                        "Picker unavailable. Enter the full path to the source folder."
+                    } else {
+                        "Picker unavailable. Launch with --backup REPOSITORY PASSWORD_FILE, or try again."
+                    }),
                 }
                 cx.notify();
             });
@@ -184,7 +260,7 @@ impl Workspace {
 
     pub fn list_backup_snapshots(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
-        if self.picker_open || model.busy.is_some() || model.review.is_some() {
+        if self.picker_open || model.busy.is_some() || model.review.is_some() || model.creating {
             return;
         }
         let (Some(repository), Some(password)) = (model.repository.clone(), model.password.clone())
@@ -216,12 +292,92 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn open_backup_create(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.repository.is_none()
+            || model.password.is_none()
+        {
+            return;
+        }
+        model.creating = true;
+        model.notice = None;
+        model.verified = None;
+        cx.notify();
+    }
+
+    pub fn review_backup_create(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || !model.creating
+            || model.create_review.is_some()
+        {
+            return;
+        }
+        let (Some(repository), Some(password), Some(source)) = (
+            model.repository.clone(),
+            model.password.clone(),
+            source_folder(model.source.read(cx).query()),
+        ) else {
+            return;
+        };
+        model.notice = None;
+        model.create_review = Some(CreateReview {
+            repository,
+            password,
+            source,
+        });
+        cx.notify();
+    }
+
+    pub fn run_backup_create(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups || self.picker_open || model.busy.is_some() || !model.creating
+        {
+            return;
+        }
+        let Some(CreateReview {
+            repository,
+            password,
+            source,
+        }) = model.create_review.take()
+        else {
+            return;
+        };
+        model.busy = Some("Creating a snapshot…");
+        // A failed backup can nevertheless publish an incomplete snapshot.
+        model.results = None;
+        model.selected = None;
+        model.page = 0;
+        let work = cx.background_spawn(async move {
+            backup::run(&repository, &password, Operation::Create(&source))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                model.busy = None;
+                model.creating = false;
+                model.notice = Some(create_notice(result));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn review_backup_restore(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
             || model.review.is_some()
+            || model.creating
         {
             return;
         }
@@ -300,6 +456,17 @@ impl Workspace {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn partial_and_generic_errors_never_use_the_success_notice() {
+        let partial = create_notice(Err(io::Error::other(BackupFailure::IncompleteSnapshot)));
+        assert!(partial.starts_with("Incomplete snapshot saved."));
+        assert!(partial.contains("do not rely"));
+        let generic = create_notice(Err(io::Error::other("/private/sensitive-file")));
+        assert!(generic.starts_with("Backup not completed."));
+        assert!(!generic.contains("/private"));
+        assert!(create_notice(Ok(json!({}))).starts_with("Backup saved."));
+    }
 
     #[test]
     fn listings_require_full_ids_and_preserve_provider_timestamps() {

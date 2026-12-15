@@ -41,7 +41,7 @@ On Linux, **Health** can report the total, free and available capacity of the se
 
 Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows a two-ring map for the largest indexed folders and their subfolders. Select a named segment or use the ranked list to open its Files view. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
-### Restore from a local backup
+### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password
 file, then select **List snapshots**. Select a snapshot, enter the full path to a new
@@ -49,11 +49,17 @@ folder, and review the full snapshot ID and destination before restoring. Pira n
 a trusted restic executable on your PATH. It does not save the password-file path in
 settings or start background backups.
 
+To save a snapshot, select **New backup**, choose a source folder and review the
+source and repository before confirming. It stays on the source filesystem.
+If restic saves a partial snapshot because it could not read some items, Pira
+reports it as incomplete. Fix the access issue and make a new backup before
+relying on it as a full copy.
+
 Listing a snapshot does not verify its contents. **Restore verified** means restic
 checked the restored files against that snapshot; it does not mean the original
 backup included unreadable source files. If a restore fails after writing begins,
 inspect the unverified folder and use a new destination for a retry. Repository
-initialization, backup creation and full repository checks remain CLI operations.
+initialization and full repository checks remain CLI operations.
 
 ### CLI quick start
 

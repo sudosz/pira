@@ -485,7 +485,7 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     use crate::saved_backup::{Location, PAGE_SIZE};
     let model = &this.saved_backup;
     let ready = !this.picker_open && model.busy.is_none();
-    let editable = ready && model.review_target().is_none();
+    let editable = ready && model.review_target().is_none() && !model.creating;
     let overview = panel(p)
         .child(heading("Local restic repository", p))
         .child(
@@ -540,6 +540,14 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                                 |this, _, _, cx| this.list_backup_snapshots(cx),
                                 cx,
                             ))
+                            .child(action(
+                                "backup-create-open",
+                                "New backup",
+                                p,
+                                false,
+                                |this, _, _, cx| this.open_backup_create(cx),
+                                cx,
+                            ))
                         },
                     ),
             )
@@ -547,6 +555,36 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let mut body = div().flex().flex_col().gap_4().child(overview);
     if let Some(status) = model.busy.or(model.notice) {
         body = body.child(panel(p).child(label(status, p.text)));
+    }
+    if let Some((source, repository)) = model.create_details() {
+        return body.child(panel(p)
+            .child(heading("Review backup", p))
+            .child(label("SOURCE FOLDER", p.dim))
+            .child(label(typography::path_label(source), p.text))
+            .child(label("EXISTING REPOSITORY", p.dim))
+            .child(label(typography::path_label(repository), p.text))
+            .child(label("Save one snapshot with the selected private password file. Mounted filesystems beneath the source are skipped.", p.muted))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("backup-create-confirm", "Save snapshot", p, true, |this, _, _, cx| this.run_backup_create(cx), cx))
+                .child(action("backup-create-edit", "Back to source", p, false, |this, _, _, cx| { this.saved_backup.dismiss_review(); cx.notify(); }, cx))));
+    }
+    if model.creating {
+        if !ready {
+            return body;
+        }
+        return body.child(panel(p)
+            .child(heading("Choose what to back up", p))
+            .child(label("Select a folder on this device, or enter its full path. The folder must not contain the repository or the password file.", p.muted))
+            .child(model.source.clone())
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("backup-create-picker", "Choose source", p, false,
+                    |this, _, _, cx| this.choose_backup_location(Location::Source, cx), cx))
+                .when(model.possible_source(cx), |row| row.child(action(
+                    "backup-create-review", "Review backup", p, true, |this, _, _, cx| this.review_backup_create(cx), cx)))
+                .child(action("backup-create-back", "Back to snapshots", p, false, |this, _, _, cx| {
+                    this.saved_backup.creating = false;
+                    cx.notify();
+                }, cx))));
     }
     if let Some(target) = &model.verified {
         body = body.child(panel(p)

@@ -939,6 +939,7 @@ impl Workspace {
                 &self.cargo_receipt,
                 &self.saved_catalog.query,
                 &self.saved_backup.target,
+                &self.saved_backup.source,
             ] {
                 input.update(cx, |field, cx| {
                     field.dark = self.dark;
