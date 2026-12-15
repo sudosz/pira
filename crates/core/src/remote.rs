@@ -106,14 +106,14 @@ pub fn list(config: &Path) -> io::Result<Value> {
     ))
 }
 
-/// Only safe-to-display names, and no connection or credential inspection.
+/// Lists profiles with supported settings, without opening identity files or connecting.
+/// Preparing a selection additionally checks local file paths and the chosen host pins.
 pub fn list_sftp(config: &Path) -> io::Result<Vec<String>> {
     Ok(profiles(config)?
         .into_iter()
-        .filter(|(name, profile)| {
-            safe_name(name) && profile.get("type").is_some_and(|kind| kind == "sftp")
+        .filter_map(|(name, profile)| {
+            (safe_name(&name) && checked_sftp(profile, false).is_ok()).then_some(name)
         })
-        .map(|(name, _)| name)
         .collect())
 }
 
@@ -141,11 +141,10 @@ fn identity_file(configured: &str) -> io::Result<PathBuf> {
     if !path.is_absolute() {
         return Err(invalid("SFTP identity file must have an absolute path"));
     }
-    regular(&path)?;
-    fs::canonicalize(path)
+    Ok(path)
 }
 
-fn checked_sftp(mut profile: Profile) -> io::Result<Profile> {
+fn checked_sftp(mut profile: Profile, resolve_identity: bool) -> io::Result<Profile> {
     const ALLOWED: &[&str] = &[
         "type",
         "host",
@@ -197,7 +196,11 @@ fn checked_sftp(mut profile: Profile) -> io::Result<Profile> {
         _ => return Err(invalid("invalid SSH agent setting")),
     };
     if let Some(configured) = profile.get("key_file").filter(|value| !value.is_empty()) {
-        let key = identity_file(configured)?;
+        let mut key = identity_file(configured)?;
+        if resolve_identity {
+            regular(&key)?;
+            key = fs::canonicalize(key)?;
+        }
         profile.insert("key_file".into(), provider_path(&key)?.to_owned());
     } else if !agent && profile.get("pass").is_none_or(String::is_empty) {
         return Err(invalid(
@@ -259,7 +262,7 @@ pub fn prepare_sftp(config: &Path, name: &str, known_hosts: &Path) -> io::Result
 }
 
 fn prepare_profile(name: &str, profile: Profile, known_hosts: &Path) -> io::Result<PreparedSftp> {
-    let profile = checked_sftp(profile)?;
+    let profile = checked_sftp(profile, true)?;
     let pins = read_bounded(known_hosts)?;
     if pins.is_empty() {
         return Err(invalid("known_hosts file must contain a verified host key"));
@@ -343,6 +346,28 @@ fn run(mut command: Command, timeout: Duration) -> io::Result<Value> {
     })
 }
 
+fn isolate_provider_env(command: &mut Command, profile: &Profile) {
+    // With password/key profiles rclone does not select the Windows Pageant
+    // fallback. Also remove inherited Unix agent handles unless opted in.
+    if profile
+        .get("key_use_agent")
+        .is_none_or(|value| value != "true")
+    {
+        command
+            .env_remove("SSH_AUTH_SOCK")
+            .env_remove("SSH_AGENT_PID");
+    }
+    for (key, _) in std::env::vars_os() {
+        if key
+            .to_string_lossy()
+            .to_ascii_uppercase()
+            .starts_with("RCLONE_")
+        {
+            command.env_remove(key);
+        }
+    }
+}
+
 fn browse_prepared(
     name: &str,
     path: &str,
@@ -364,15 +389,7 @@ fn browse_prepared(
     }
     file.persist(&config)?;
     let mut command = Command::new("rclone");
-    for (key, _) in std::env::vars_os() {
-        if key
-            .to_string_lossy()
-            .to_ascii_uppercase()
-            .starts_with("RCLONE_")
-        {
-            command.env_remove(key);
-        }
-    }
+    isolate_provider_env(&mut command, profile);
     command.arg("--config").arg(&config).args([
         "--contimeout",
         "10s",
@@ -478,6 +495,9 @@ mod tests {
             "pass",
         ] {
             fs::write(&config, format!("{SIMPLE}{option} = not_for_diagnostics\n")).unwrap();
+            if option != "pass" {
+                assert!(list_sftp(&config).unwrap().is_empty());
+            }
             let error = prepare_sftp(&config, "demo", &pins)
                 .err()
                 .expect("option refused");
@@ -488,6 +508,34 @@ mod tests {
         assert!(prepare_sftp(&config, "demo", &pins).is_err());
         fs::write(&config, "[demo]\ntype = local\n").unwrap();
         assert!(prepare_sftp(&config, "demo", &pins).is_err());
+
+        let missing_key = dir.path().join("not-present");
+        let key_setting = format!("key_file = {}\n", missing_key.display());
+        fs::write(
+            &config,
+            SIMPLE.replace("pass = fixture_encoded\n", &key_setting),
+        )
+        .unwrap();
+        assert_eq!(list_sftp(&config).unwrap(), ["demo"]);
+        assert_eq!(
+            prepare_sftp(&config, "demo", &pins).err().unwrap().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn provider_environment_only_keeps_explicit_ssh_agent() {
+        let mut command = Command::new("rclone");
+        isolate_provider_env(&mut command, &Profile::new());
+        assert!(
+            command
+                .get_envs()
+                .any(|(name, value)| name == "SSH_AUTH_SOCK" && value.is_none())
+        );
+        let mut opted_in = Command::new("rclone");
+        let profile = Profile::from([("key_use_agent".to_owned(), "true".to_owned())]);
+        isolate_provider_env(&mut opted_in, &profile);
+        assert!(!opted_in.get_envs().any(|(name, _)| name == "SSH_AUTH_SOCK"));
     }
 
     #[cfg(unix)]
