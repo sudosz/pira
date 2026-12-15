@@ -1,0 +1,37 @@
+name: Windows portable artifact dry-run
+on:
+  workflow_call:
+    inputs:
+      producer_artifact_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  consumer:
+    name: Verify downloaded Windows x64 portable ZIP
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - name: Require a successful Windows rehearsal upload
+        shell: pwsh
+        env:
+          PRODUCER_ARTIFACT_ID: ${{ inputs.producer_artifact_id }}
+        run: |
+          if ($env:PRODUCER_ARTIFACT_ID -notmatch '^[0-9]+$') {
+            throw 'No artifact from Windows packaging. Check the staging and upload steps in the Windows x64 job.'
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download unsigned package and corresponding source from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.producer_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pira-windows-downloaded
+      - name: Verify exact commit, architecture, vendor source and extracted executables
+        shell: pwsh
+        run: |
+          ./scripts/ci/windows-portable.ps1 -Mode Verify -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-downloaded') -Commit $env:GITHUB_SHA
+          'Verified Windows x64 unsigned debug ZIP and corresponding source, extracted CLI, and desktop argument handling. No GUI, installer, signing or release was tested.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

@@ -41,7 +41,7 @@ jobs:
           docs_only="$(python3 scripts/ci/classify-push.py "$PUSH_BEFORE" "$PUSH_AFTER")"
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           if [[ "$docs_only" == true ]]; then
-            echo 'Documentation-only alpha push: native builds and Linux packaging omitted.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Documentation-only alpha push: native builds and package rehearsals omitted.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Check pinned toolchain and Rust formatting
         run: |
@@ -69,12 +69,14 @@ jobs:
       arch: x86_64
   windows-checks:
     name: Windows x64
-    needs: quality
+    # The producer can upload a public artifact on trusted runs.
+    needs: [quality, dependency-policy]
     if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: windows-2025
       arch: x86_64
+      stage_windows_portable: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')) }}
   macos-intel-checks:
     name: macOS Intel
     needs: quality
@@ -124,3 +126,10 @@ jobs:
     needs: [quality, linux-checks, dependency-policy]
     if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
     uses: ./.github/workflows/alpha-linux.yml
+  windows-artifacts:
+    name: Windows portable package dry-run
+    needs: [quality, windows-checks, dependency-policy]
+    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
+    uses: ./.github/workflows/alpha-windows.yml
+    with:
+      producer_artifact_id: ${{ needs.windows-checks.outputs.windows_portable_artifact_id }}

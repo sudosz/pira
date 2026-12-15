@@ -8,6 +8,12 @@ on:
       arch:
         required: true
         type: string
+      stage_windows_portable:
+        type: boolean
+        default: false
+    outputs:
+      windows_portable_artifact_id:
+        value: ${{ jobs.verify.outputs.windows_portable_artifact_id }}
 
 permissions:
   contents: read
@@ -22,6 +28,8 @@ jobs:
     name: Core, CLI and native desktop
     runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 32
+    outputs:
+      windows_portable_artifact_id: ${{ steps.windows_upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,3 +118,23 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ inputs.arch }}
         run: lipo target/debug/pira-desktop -verify_arch "$EXPECTED_ARCH"
+      - name: Stage Windows x64 debug ZIP and corresponding source
+        id: windows_package
+        if: runner.os == 'Windows' && inputs.stage_windows_portable
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          cargo build --locked -p pira-cli
+          if ($LASTEXITCODE -ne 0) { throw "Windows CLI build failed" }
+          ./scripts/ci/windows-portable.ps1 -Mode Pack -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-portable') -Commit $env:GITHUB_SHA
+      - name: Upload unsigned Windows package rehearsal
+        id: windows_upload
+        if: runner.os == 'Windows' && inputs.stage_windows_portable && steps.windows_package.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pira-windows-x64-debug-unsigned-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pira-windows-portable/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
