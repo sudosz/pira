@@ -259,9 +259,22 @@ fn tooltip(segment: &Segment, root: &Path, style: TipStyle) -> impl IntoElement 
         .shadow_md()
         .child(
             div()
-                .text_size(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .size(px(9.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(rgb(segment.color)),
+                )
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title),
+                ),
         )
         .child(div().text_size(px(12.)).child(wrap_path(&path, 25, 3)))
         .child(

@@ -431,17 +431,17 @@ fn folder_usage(
     root_path: &Path,
     root: &crate::folders::Folder,
     folders: &crate::folders::Folders,
-    nav: &crate::folder_rings::Navigation,
-    dark: bool,
+    this: &Workspace,
     p: Palette,
+    wide: bool,
     cx: &Context<Workspace>,
 ) -> Div {
-    let shades = if dark {
+    let shades = if this.dark {
         [0xd2d8df, 0xa8b8c6, 0x879fb2, 0x6e8498, 0x556977, 0x43545d]
     } else {
         [0x2b3845, 0x3e5164, 0x536c81, 0x6e879a, 0x8ca0ad, 0xa8b6c0]
     };
-    let mut block = panel(p).child(heading("Space by folder", p)).child(label(
+    let block = panel(p).child(heading("Space by folder", p)).child(label(
         "Indexed logical size · open a folder to inspect its files",
         p.muted,
     ));
@@ -452,7 +452,18 @@ fn folder_usage(
             sum.saturating_add(size.bytes)
         });
     let other = root.total.bytes.saturating_sub(listed_size);
-    let mut list = div().flex().flex_col();
+    if root.total.files == 0 {
+        return block.child(label(
+            "No indexed files to chart in this snapshot.",
+            p.muted,
+        ));
+    }
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(label("TOP FOLDERS", p.dim).px_2().pb_1());
     for (index, (path, size)) in root.largest.iter().enumerate() {
         let color = shades[index];
         let caption = typography::path_label(path);
@@ -515,24 +526,40 @@ fn folder_usage(
             );
         }
     }
-    if root.total.bytes > 0 {
-        let colors = crate::folder_rings::ChartColors {
-            shades,
-            direct: p.dim,
-            other: p.border,
-            dark,
-        };
-        block = block.child(crate::folder_rings::chart(root_path, root, folders, colors, nav, cx))
-            .child(label("Inner ring: scanned folder. Outer ring: subfolders. Hover a segment, or Tab to the chart and use the arrow keys.", p.muted));
+    if root.total.bytes == 0 {
+        return block.child(list);
     }
-    if root.total.files == 0 {
-        block.child(label(
-            "No indexed files to chart in this snapshot.",
+    let colors = crate::folder_rings::ChartColors {
+        shades,
+        direct: p.dim,
+        other: p.border,
+        dark: this.dark,
+    };
+    let chart = div()
+        .flex_none()
+        .min_w_0()
+        .w(relative(if wide { 0.47 } else { 1.0 }))
+        .child(crate::folder_rings::chart(
+            root_path,
+            root,
+            folders,
+            colors,
+            &this.ring_navigation,
+            cx,
+        ));
+    block
+        .child(
+            div()
+                .flex()
+                .when_else(wide, |layout| layout.items_center(), |layout| layout.flex_col())
+                .gap_4()
+                .child(chart)
+                .child(list),
+        )
+        .child(label(
+            "Inner ring: scanned folder. Outer ring: subfolders. Hover a segment, or Tab to the chart and use the arrow keys.",
             p.muted,
         ))
-    } else {
-        block.child(list)
-    }
 }
 
 fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -2774,6 +2801,19 @@ impl Render for Workspace {
                                 p,
                             )),
                     );
+                    if let Some(index) = self.folders.as_ref()
+                        && let Some(root) = index.get(Path::new(""))
+                    {
+                        body = body.child(folder_usage(
+                            &s.root,
+                            root,
+                            index,
+                            self,
+                            p,
+                            viewport.width >= px(1080.),
+                            cx,
+                        ));
+                    }
                     let mut categories: Vec<_> = s.category_bytes.iter().collect();
                     categories.sort_by_key(|(_, bytes)| std::cmp::Reverse(**bytes));
                     let shades = if self.dark {
@@ -2810,19 +2850,6 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
-                    if let Some(index) = self.folders.as_ref()
-                        && let Some(root) = index.get(Path::new(""))
-                    {
-                        body = body.child(folder_usage(
-                            &s.root,
-                            root,
-                            index,
-                            &self.ring_navigation,
-                            self.dark,
-                            p,
-                            cx,
-                        ));
-                    }
                     let mut largest = panel(p)
                         .child(heading("Largest files", p))
                         .child(table_header(p));
