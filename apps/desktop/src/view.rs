@@ -8,7 +8,11 @@ use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
     Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
-use pira_core::{classify::Category, human_bytes, scan::Entry};
+use pira_core::{
+    classify::Category,
+    human_bytes,
+    scan::{Entry, Scan},
+};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
@@ -64,7 +68,7 @@ impl Palette {
                 border: 0x343431,
                 text: 0xf2f2f2,
                 muted: 0xb0b0b0,
-                dim: 0x8c8c8c,
+                dim: 0x969696,
                 active: 0x2a2a2a,
                 button: 0xe8e8e8,
                 button_text: 0x151515,
@@ -78,7 +82,7 @@ impl Palette {
                 border: 0xd7d6cf,
                 text: 0x191919,
                 muted: 0x565656,
-                dim: 0x6d6d6d,
+                dim: 0x646464,
                 active: 0xe3e3df,
                 button: 0x222222,
                 button_text: 0xf7f6f2,
@@ -364,6 +368,29 @@ fn category_chip(
         } else {
             name.to_owned()
         })
+}
+
+fn partial_snapshot(scan: &Scan, p: Palette) -> Option<Div> {
+    let mut reasons = Vec::new();
+    if scan.cancelled {
+        reasons.push("scan stopped".to_owned());
+    }
+    if scan.truncated {
+        reasons.push("file limit reached".to_owned());
+    }
+    if scan.error_count > 0 {
+        reasons.push(format!("{} scan errors", scan.error_count));
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    Some(panel(p).child(heading("Partial scan", p)).child(label(
+        format!(
+            "{} · Files and totals reflect only available data.",
+            reasons.join(" · ")
+        ),
+        p.muted,
+    )))
 }
 
 fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -902,7 +929,8 @@ fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
-        let compact = window.viewport_size().height < px(650.);
+        let viewport = window.viewport_size();
+        let compact = viewport.height < px(650.) || viewport.width < px(1024.);
         let mut nav = div()
             .id("sidebar")
             .overflow_y_scroll()
@@ -1133,6 +1161,9 @@ impl Render for Workspace {
         match self.page {
             Page::Overview => {
                 if let Some(s) = &self.scan {
+                    if let Some(warning) = partial_snapshot(s, p) {
+                        body = body.child(warning);
+                    }
                     let candidates = self
                         .cleanup
                         .as_ref()
@@ -1220,6 +1251,9 @@ impl Render for Workspace {
             }
             Page::Files => {
                 if let Some(s) = &self.scan {
+                    if let Some(warning) = partial_snapshot(s, p) {
+                        body = body.child(warning);
+                    }
                     if let Some(details) = &self.file_inspection {
                         body = body.child(file_details(self, details, p, compact, cx));
                     }
@@ -1275,9 +1309,9 @@ impl Render for Workspace {
                                     } else if available == 0 && self.folder_path.is_some() {
                                         "No indexed files directly in this folder."
                                     } else if s.files.is_empty() {
-                                        "No files in this snapshot."
+                                        "No files were indexed in this snapshot."
                                     } else {
-                                        "No matching files. Try a different name, path or category."
+                                        "No matches among indexed files. Try a different name, path or category."
                                     },
                                     p.muted,
                                 ))
