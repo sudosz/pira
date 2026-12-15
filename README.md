@@ -37,6 +37,8 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
+On Linux, **Health** can report the total, free and available capacity of the selected folder’s filesystem. These are capacity figures, not SMART/NVMe hardware diagnostics.
+
 Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows the largest indexed folders by logical size; select one to view its files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
 ### CLI quick start

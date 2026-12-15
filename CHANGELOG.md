@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 - Local storage scan and file categorization.
+- On-demand Linux filesystem capacity in Health (total, free and available). Hardware diagnostics remain unmeasured.
+- Use Alt+Up, or Command+Up on macOS, to navigate to the parent indexed folder.
 - Overview shows a ranked logical-size map of indexed folders with direct navigation to Files.
 - Browse folders represented in Files without rereading the disk. Overview and Files keep partial-scan warnings visible.
 - Cleanup previews reuse Cargo project checks within a scan; Compare stops on incomplete inventory or cancellation.
