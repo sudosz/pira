@@ -30,6 +30,21 @@ python3 scripts/release/verify-linux-deb.py \
 
 A missing verifier dependency, invalid signature or mismatch exits nonzero.
 
+## Prepare the unsigned manifest
+
+A release reviewer selects one successful trusted Linux package run and an exact commit and version. The newer producer records a SHA-256 for the committed Cargo.lock in BUILD-INFO.txt; the package consumer displays the checksum of the verified SHA256SUMS inventory. Approve the expected inventory hash separately from the downloaded files, after checking the selected run, its workflow identity and results. The summary checksum is an integrity reference, not independent provenance or an authorization to sign.
+
+Use the exact Cargo.lock from that reviewed commit. This command prepares only JSON and writes it to stdout; keep the resulting bytes unchanged if an approved signer later accepts them:
+
+```bash
+python3 scripts/release/prepare-linux-deb.py \
+  --artifact "$deb" --build-info "$build_info" --cargo-lock "$cargo_lock" \
+  --checksums "$sha256sums" --checksums-sha256 "$reviewed_inventory_sha256" \
+  --version "$selected_version" --commit "$selected_commit" > manifest.unsigned.json
+```
+
+The preparer checks that the approved inventory binds both the explicit package and BUILD-INFO.txt, that the lockfile bytes match the recorded digest, and that the build and native package identities agree. It does not read or verify the other listed artifacts, create a signing key, sign, publish, install, or contact GitHub. Older BUILD-INFO.txt files without a lockfile digest still work with the existing CI checks but are ineligible for this signing handoff. Rebuild rather than editing historical evidence.
+
 ## Before a real release
 
 - Approve and protect a release identity and its key distribution, rotation and revocation procedures. Test fixture keys are not production identities.
@@ -37,4 +52,4 @@ A missing verifier dependency, invalid signature or mismatch exits nonzero.
 - Define the corresponding native package identities and checks before adding other targets. A manifest signature does not replace macOS Developer ID/Gatekeeper/notarization or Windows Authenticode. Linux repository distribution, if added, also needs its native signed repository metadata.
 - Test one-command installation and uninstall/upgrade on clean supported platforms after trusted packages exist. Keep prerelease versions opt-in and fail closed on a mismatch or missing signature.
 
-Run the offline test with `python3 scripts/ci/test-verify-release.py`. It packages a synthetic fixture, signs only with temporary throwaway keys, and does not install anything.
+Run the offline test with `python3 scripts/ci/test-verify-release.py`. It prepares a synthetic candidate, signs only with temporary throwaway keys, and checks the exact manifest through the verifier without installing anything.

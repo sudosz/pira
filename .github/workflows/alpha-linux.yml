@@ -26,9 +26,14 @@ jobs:
         run: cargo build --release --locked -p pira-cli -p pira-desktop
       - name: Package and record build inputs
         run: |
+          set -euo pipefail
           dest="$RUNNER_TEMP/pira-dist"
+          committed_lock="$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum)"
+          lock_sha="${committed_lock%% *}"
+          printf '%s  %s\n' "$lock_sha" Cargo.lock | sha256sum --strict --check
           bash scripts/package-linux.sh "$dest"
-          printf 'commit=%s\narchitecture=%s\nprofile=release\nrust=%s\n' "$GITHUB_SHA" "$(dpkg --print-architecture)" "$(rustc --version)" > "$dest/BUILD-INFO.txt"
+          printf 'commit=%s\narchitecture=%s\nprofile=release\nrust=%s\ncargo_lock_sha256=%s\n' \
+            "$GITHUB_SHA" "$(dpkg --print-architecture)" "$(rustc --version)" "$lock_sha" > "$dest/BUILD-INFO.txt"
           cd "$dest"
           sha256sum BUILD-INFO.txt >> SHA256SUMS
           sha256sum --strict --check SHA256SUMS
@@ -85,8 +90,16 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/ci/linux-deps.sh" consumer "$PWD"
       - name: Verify layout, hashes and native smoke test
         run: bash scripts/ci/verify-linux-package.sh "$RUNNER_TEMP/downloaded" "$GITHUB_SHA"
+      - name: Verify committed lockfile binding
+        run: |
+          set -euo pipefail
+          committed_lock="$(git show "$GITHUB_SHA:Cargo.lock" | sha256sum)"
+          recorded_lock="$(sed -n 's/^cargo_lock_sha256=//p' "$RUNNER_TEMP/downloaded/BUILD-INFO.txt")"
+          test "$recorded_lock" = "${committed_lock%% *}"
       - name: Summarize delivery gate
-        run: printf '%s\n' 'Verified the exact commit, Debian package, portable archive, and native Linux startup. These artifacts are unsigned; nothing was released.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          inventory="$(sha256sum "$RUNNER_TEMP/downloaded/SHA256SUMS")"
+          printf 'Verified the exact commit, Debian package, portable archive, and native Linux startup. These artifacts are unsigned; nothing was released.\n\nSHA256SUMS digest: `%s`\n' "${inventory%% *}" >> "$GITHUB_STEP_SUMMARY"
   install-lifecycle:
     name: Test APT install, launch and purge on clean Ubuntu
     needs: consumer
