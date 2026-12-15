@@ -573,3 +573,39 @@ fn cli_organizer_reviews_then_undoes_one_file_without_replacing_an_occupant() {
             .contains("explicitly")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_manual_quarantine_holds_private_bytes_and_restores_without_clobber() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::Builder::new()
+        .prefix("pira-manual-hold-cli-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = folder.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let name = "گزارش.tmp";
+    fs::write(root.join(name), b"fixture hold\0\x80").unwrap();
+    let review = json(run(&["quarantine-file", path(root), name]));
+    let id = review["approval"].as_str().unwrap();
+    assert!(!root.join(".pira-organizer").exists());
+    let held = json(run(&["quarantine-file", path(root), name, "--approve", id]));
+    assert_eq!(held["state"], "quarantined");
+    assert_eq!(held["reclaimed_bytes"], 0);
+    let held_path = root.join(held["held_path"].as_str().unwrap());
+    assert_eq!(fs::read(&held_path).unwrap(), b"fixture hold\0\x80");
+    assert!(!root.join(name).exists());
+    assert!(!run(&["organize-receipt", path(root), id]).status.success());
+    let receipt = json(run(&["quarantine-receipt", path(root), id]));
+    let approval = receipt["undo_approval"].as_str().unwrap();
+    let restore = ["quarantine-receipt", path(root), id, "--restore", approval];
+    fs::write(root.join(name), b"new occupant").unwrap();
+    assert!(!run(&restore).status.success());
+    assert_eq!(fs::read(root.join(name)).unwrap(), b"new occupant");
+    assert_eq!(fs::read(&held_path).unwrap(), b"fixture hold\0\x80");
+    fs::rename(root.join(name), root.join("separate")).unwrap();
+    assert_eq!(json(run(&restore))["state"], "restored");
+    assert_eq!(fs::read(root.join(name)).unwrap(), b"fixture hold\0\x80");
+    assert_eq!(fs::read(root.join("separate")).unwrap(), b"new occupant");
+    assert!(!held_path.exists());
+}

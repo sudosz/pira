@@ -8,6 +8,7 @@ use std::{
 };
 use unicode_normalization::UnicodeNormalization;
 
+pub(crate) const RECOVERY_DIR: &str = ".pira-organizer";
 const MAX_FILES: usize = 256;
 const MAX_FOLDER_ENTRIES: usize = 100_000;
 const MAX_NAME_BYTES: usize = 255;
@@ -347,6 +348,47 @@ pub fn rename_receipt(
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "Organizer undo currently requires Linux",
+        ))
+    }
+}
+
+/// Review or hold one file manually on the same volume. This does not certify
+/// that the file is a cache, is inactive, or can be regenerated.
+pub fn manual_quarantine(
+    folder: &Path,
+    source: &str,
+    approval: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::quarantine(folder, source, approval)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, source, approval);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Manual quarantine currently requires Linux",
+        ))
+    }
+}
+
+/// Inspect or restore a manual hold. Restore refuses a new original-name occupant.
+pub fn quarantine_receipt(
+    folder: &Path,
+    receipt: &str,
+    restore: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::quarantine_receipt(folder, receipt, restore)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, receipt, restore);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Manual quarantine restore currently requires Linux",
         ))
     }
 }

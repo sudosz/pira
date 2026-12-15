@@ -35,6 +35,21 @@ enum Command {
         #[arg(long)]
         cross_filesystems: bool,
     },
+    /// Review or hold one explicitly selected regular file in a private directory (Linux).
+    QuarantineFile {
+        folder: PathBuf,
+        source: String,
+        /// Apply the exact reviewed hold. Omit to review without writing.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Inspect a manual hold, or restore the exact file without overwriting (Linux).
+    QuarantineReceipt {
+        folder: PathBuf,
+        receipt: String,
+        #[arg(long)]
+        restore: Option<String>,
+    },
     /// Identify hash-equal file candidates; never delete.
     Duplicates { root: PathBuf },
     /// Generate an unselected, review-only cleanup proposal.
@@ -258,6 +273,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             &cancel,
         )?)?,
+        Command::QuarantineFile {
+            folder,
+            source,
+            approve,
+        } => organize::manual_quarantine(&folder, &source, approve.as_deref())?,
+        Command::QuarantineReceipt {
+            folder,
+            receipt,
+            restore,
+        } => organize::quarantine_receipt(&folder, &receipt, restore.as_deref())?,
         Command::Duplicates { root } => serde_json::to_value(duplicate::find_duplicates(
             &scan::scan(&root, &ScanOptions::default(), &cancel)?,
             &cancel,

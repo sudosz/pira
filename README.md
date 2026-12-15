@@ -152,6 +152,24 @@ will not replace a new file at the original name. If either name or its
 identity is inconsistent, inspect the receipt; Pira does not guess, delete,
 or automatically roll back. Saved catalogs require a separate explicit refresh.
 
+### Manually hold one reviewed file on Linux
+
+```sh
+pira quarantine-file /path/to/private-folder selected-file.tmp
+pira quarantine-file /path/to/private-folder selected-file.tmp --approve REVIEW_FINGERPRINT
+pira quarantine-receipt /path/to/private-folder HOLD_RECEIPT
+pira quarantine-receipt /path/to/private-folder HOLD_RECEIPT --restore UNDO_FINGERPRINT
+```
+
+This is a manual hold, not a recommendation that the file is disposable or safe
+to interrupt. Select exactly one regular file you recognize and close apps using
+it first. The same private-directory, supported-local-filesystem and 16 MiB
+limits as Organizer apply; hidden folders, `target` directories and Python
+bytecode are excluded. The file moves into the private journal on the same
+filesystem, reclaiming **0 bytes**. Inspect the saved receipt to see its actual
+state and the held path. Restoration requires a fresh review and never replaces
+another item. Pira performs no purge or permanent deletion.
+
 ### Review one Python cache on Linux
 
 ```sh

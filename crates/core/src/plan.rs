@@ -1,4 +1,4 @@
-use crate::{cargo_cleanup::QUARANTINE_DIR, scan::Scan};
+use crate::{cargo_cleanup::QUARANTINE_DIR, organize::RECOVERY_DIR, scan::Scan};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -41,7 +41,7 @@ fn propose_with_probe(scan: &Scan, mut is_file: impl FnMut(&Path) -> bool) -> Cl
         let (mut target, mut cache) = (false, false);
         for component in relative.components() {
             let name = component.as_os_str();
-            if name == QUARANTINE_DIR {
+            if name == QUARANTINE_DIR || name == RECOVERY_DIR {
                 // Recovery files still occupy disk, but are never cleanup suggestions.
                 continue 'entries;
             }
@@ -94,7 +94,7 @@ mod tests {
             "project/target/nested/target",
             "project/target/debug/.pira-quarantine/receipt-id",
             "other/target",
-            "project/.cache",
+            "project/.cache/.pira-organizer",
         ] {
             fs::create_dir_all(dir.path().join(path)).unwrap();
         }
@@ -108,6 +108,7 @@ mod tests {
             "other/target/a",
             "other/target/b",
             "project/.cache/item",
+            "project/.cache/.pira-organizer/hold-payload",
         ] {
             fs::write(dir.path().join(path), b"one").unwrap();
         }
@@ -124,11 +125,17 @@ mod tests {
                 .iter()
                 .any(|entry| entry.path.ends_with("payload"))
         );
+        assert!(
+            inventory
+                .files
+                .iter()
+                .any(|entry| entry.path.ends_with("hold-payload"))
+        );
         assert!(plan.candidates.iter().all(|candidate| {
             !candidate
                 .path
                 .components()
-                .any(|part| part.as_os_str() == QUARANTINE_DIR)
+                .any(|part| part.as_os_str() == QUARANTINE_DIR || part.as_os_str() == RECOVERY_DIR)
         }));
         calls.sort();
         calls.dedup();

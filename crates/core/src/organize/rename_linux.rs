@@ -1,4 +1,4 @@
-//! One-file rename/undo with a durable intent and exact no-clobber operations.
+//! One-file rename or manual hold/restore with durable no-clobber intent.
 use super::{Options, Status, chosen_folder, invalid, portable, preview_at};
 use rustix::fs::{self as nix, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const JOURNAL: &str = ".pira-organizer";
+const JOURNAL: &str = super::RECOVERY_DIR;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_JOURNAL: u64 = 4096;
 
@@ -63,6 +63,20 @@ impl Payload {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Operation {
+    #[default]
+    Rename,
+    Quarantine,
+}
+
+impl Operation {
+    fn is_rename(&self) -> bool {
+        *self == Self::Rename
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
@@ -71,6 +85,9 @@ struct Plan {
     original: String,
     proposed: String,
     payload: Payload,
+    // Omit the default so legacy rename JSON, receipt ID and undo tokens stay identical.
+    #[serde(default, skip_serializing_if = "Operation::is_rename")]
+    operation: Operation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +103,15 @@ enum State {
 }
 
 impl State {
-    fn name(self) -> &'static str {
+    fn name(self, operation: Operation) -> &'static str {
+        if operation == Operation::Quarantine {
+            match self {
+                Self::PendingRename => return "pending_quarantine",
+                Self::Renamed => return "quarantined",
+                Self::RenamedRecovered => return "quarantined_recovered",
+                _ => {}
+            }
+        }
         match self {
             Self::PendingRename => "pending_rename",
             Self::Renamed => "renamed",
@@ -203,7 +228,7 @@ impl Folder {
             ));
         }
         nix::flock(&dir, FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| invalid("another Pira rename operation may be using this folder"))?;
+            .map_err(|_| invalid("another Pira file operation may be using this folder"))?;
         Ok(Self {
             path,
             dir,
@@ -403,8 +428,8 @@ fn phases(journal: &File, id: &str) -> io::Result<Phases> {
     })
 }
 
-fn move_no_clobber(folder: &Folder, from: &str, to: &str) -> io::Result<()> {
-    nix::renameat_with(&folder.dir, from, &folder.dir, to, RenameFlags::NOREPLACE)?;
+fn move_no_clobber(from_dir: &File, from: &str, to_dir: &File, to: &str) -> io::Result<()> {
+    nix::renameat_with(from_dir, from, to_dir, to, RenameFlags::NOREPLACE)?;
     Ok(())
 }
 
@@ -427,47 +452,143 @@ fn plan(folder: &Folder, source: &str, options: &Options<'_>) -> io::Result<Plan
         original: row.source.clone(),
         proposed: row.proposed_name.clone(),
         payload: payload(&folder.dir, source)?,
+        operation: Operation::Rename,
     })
 }
 
-fn verify_plan(folder: &Folder, plan: &Plan, id: &str) -> io::Result<()> {
+fn hold_name(folder: (u64, u64), source: &str, payload: &Payload) -> io::Result<String> {
+    fingerprint(&("pira-manual-hold-v1", folder, source, payload))
+        .map(|value| format!("hold-{value}.payload"))
+}
+
+fn manual_source_allowed(folder: &Folder, source: &str) -> bool {
+    portable(source)
+        && !folder.path.components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .is_some_and(|value| super::key(value) == "target")
+        })
+        && !matches!(
+            Path::new(source)
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(super::key)
+                .as_deref(),
+            Some("pyc" | "pyo")
+        )
+}
+
+fn manual_plan(folder: &Folder, source: &str) -> io::Result<Plan> {
+    if !manual_source_allowed(folder, source) || equivalent_names(folder, source)? != [source] {
+        return Err(invalid(
+            "choose one exact, eligible filename in this folder",
+        ));
+    }
+    let payload = payload(&folder.dir, source)?;
+    let proposed = hold_name(folder.id, source, &payload)?;
+    match folder.journal(false) {
+        Ok(journal) => match relative(&journal, &proposed, OFlags::PATH) {
+            Ok(_) => return Err(invalid("the reviewed hold name is already occupied")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        },
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    Ok(Plan {
+        schema: 1,
+        folder: folder.id,
+        original: source.into(),
+        proposed,
+        payload,
+        operation: Operation::Quarantine,
+    })
+}
+
+fn verify_plan(folder: &Folder, plan: &Plan, id: &str, expected: Operation) -> io::Result<()> {
     if plan.schema != 1
         || plan.folder != folder.id
         || fingerprint(plan)? != id
         || !portable(&plan.original)
         || !portable(&plan.proposed)
-        || super::key(&plan.original) == super::key(&plan.proposed)
-        || plan.proposed.contains('~')
-        || Path::new(&plan.proposed).extension() != Path::new(&plan.original).extension()
+        || plan.operation != expected
     {
         return Err(invalid(
-            "receipt does not match this directory or portable rename policy",
+            "receipt does not match this directory or operation",
         ));
+    }
+    let valid = match plan.operation {
+        Operation::Rename => {
+            super::key(&plan.original) != super::key(&plan.proposed)
+                && !plan.proposed.contains('~')
+                && Path::new(&plan.proposed).extension() == Path::new(&plan.original).extension()
+        }
+        Operation::Quarantine => {
+            manual_source_allowed(folder, &plan.original)
+                && hold_name(plan.folder, &plan.original, &plan.payload)? == plan.proposed
+        }
+    };
+    if !valid {
+        return Err(invalid("receipt contains an invalid destination"));
     }
     Ok(())
 }
 
-fn equivalent_occupant(folder: &Folder, name: &str) -> io::Result<bool> {
+fn equivalent_names(folder: &Folder, name: &str) -> io::Result<Vec<String>> {
     let wanted = super::key(name);
+    let mut names = Vec::new();
     for (i, entry) in fs::read_dir(fd_path(&folder.dir))?.enumerate() {
         if i >= super::MAX_FOLDER_ENTRIES {
-            return Err(invalid("too many folder entries to review undo safely"));
+            return Err(invalid("too many folder entries to review safely"));
         }
         let entry = entry?
             .file_name()
             .into_string()
             .map_err(|_| invalid("folder contains an unscreenable name"))?;
         if super::key(&entry) == wanted {
-            return Ok(true);
+            names.push(entry);
+            if names.len() == 2 {
+                // One exact name is eligible; two equivalent names already block it.
+                break;
+            }
         }
     }
-    Ok(false)
+    Ok(names)
+}
+
+fn proposed_dir<'a>(folder: &'a Folder, journal: &'a File, plan: &Plan) -> &'a File {
+    match plan.operation {
+        Operation::Rename => &folder.dir,
+        Operation::Quarantine => journal,
+    }
+}
+
+fn sync_move_parents(
+    folder: &Folder,
+    journal: &File,
+    plan: &Plan,
+    restoring: bool,
+) -> io::Result<()> {
+    // When two directory entries change, sync the destination first and both
+    // parents before a completion marker. A failed sync is never success.
+    if plan.operation == Operation::Quarantine && !restoring {
+        journal.sync_all()?;
+    }
+    folder.dir.sync_all()?;
+    if plan.operation == Operation::Quarantine && restoring {
+        journal.sync_all()?;
+    }
+    Ok(())
 }
 
 fn observe(folder: &Folder, journal: &File, plan: &Plan, id: &str) -> io::Result<Observation> {
     let markers = phases(journal, id)?;
     let original = presence(&folder.dir, &plan.original, &plan.payload)?;
-    let proposed = presence(&folder.dir, &plan.proposed, &plan.payload)?;
+    let proposed = presence(
+        proposed_dir(folder, journal, plan),
+        &plan.proposed,
+        &plan.payload,
+    )?;
     let mut undo_approval = None;
     let state = match (original, proposed) {
         (Presence::Match(_), Presence::Missing) if markers.undo.is_some() => {
@@ -484,7 +605,7 @@ fn observe(folder: &Folder, journal: &File, plan: &Plan, id: &str) -> io::Result
         }
         (Presence::Other, Presence::Match(_)) if !markers.restored => State::UndoCollision,
         (Presence::Missing, Presence::Match(value)) if !markers.restored => {
-            if equivalent_occupant(folder, &plan.original)? {
+            if !equivalent_names(folder, &plan.original)?.is_empty() {
                 return Ok(Observation {
                     state: State::UndoCollision,
                     undo_approval: None,
@@ -513,18 +634,31 @@ fn observe(folder: &Folder, journal: &File, plan: &Plan, id: &str) -> io::Result
     })
 }
 
+fn with_quarantine_fields(mut reply: Value, plan: &Plan) -> Value {
+    if plan.operation == Operation::Quarantine {
+        reply["operation"] = json!("manual_quarantine");
+        reply["held_path"] = json!(format!("{JOURNAL}/{}", plan.proposed));
+        reply["reclaimed_bytes"] = json!(0);
+        reply["cache_safe"] = json!(false);
+    }
+    reply
+}
+
 fn result(folder: &Folder, plan: &Plan, id: &str, observed: Observation) -> Value {
-    json!({
-        "state": observed.state.name(),
-        "receipt": id,
-        "folder": folder.path,
-        "original": plan.original,
-        "proposed": plan.proposed,
-        "undo_approval": observed.undo_approval,
-        "saved_catalogs": "Refresh saved catalogs explicitly; no index was updated.",
-        "overwrite": false,
-        "permanent_deletion": false,
-    })
+    with_quarantine_fields(
+        json!({
+            "state": observed.state.name(plan.operation),
+            "receipt": id,
+            "folder": folder.path,
+            "original": plan.original,
+            "proposed": plan.proposed,
+            "undo_approval": observed.undo_approval,
+            "saved_catalogs": "Refresh saved catalogs explicitly; no index was updated.",
+            "overwrite": false,
+            "permanent_deletion": false,
+        }),
+        plan,
+    )
 }
 
 fn operation_error(
@@ -536,7 +670,7 @@ fn operation_error(
 ) -> io::Error {
     let observation = observe(folder, journal, plan, id)
         .ok()
-        .map_or("unknown", |seen| seen.state.name());
+        .map_or("unknown", |seen| seen.state.name(plan.operation));
     io::Error::other(format!(
         "{error}; receipt {id}; observed {observation} (durability not confirmed). Inspect the receipt before retrying."
     ))
@@ -548,16 +682,28 @@ pub(super) fn rename_one(
     options: &Options<'_>,
     approval: Option<&str>,
 ) -> io::Result<Value> {
+    apply(path, approval, |folder| plan(folder, source, options))
+}
+
+pub(super) fn quarantine(path: &Path, source: &str, approval: Option<&str>) -> io::Result<Value> {
+    apply(path, approval, |folder| manual_plan(folder, source))
+}
+
+fn apply(
+    path: &Path,
+    approval: Option<&str>,
+    prepare: impl Fn(&Folder) -> io::Result<Plan>,
+) -> io::Result<Value> {
     let folder = Folder::open(path)?;
-    let prepared = plan(&folder, source, options).map_err(|error| match approval {
+    let prepared = prepare(&folder).map_err(|error| match approval {
         Some(id) if valid_id(id) => io::Error::other(format!(
-            "could not revalidate rename ({error}); no new move attempted; inspect receipt {id} if this action was already attempted",
+            "could not revalidate the reviewed file operation ({error}); no new move attempted; inspect receipt {id} if this action was already attempted",
         )),
         _ => error,
     })?;
     let id = fingerprint(&prepared)?;
     let Some(approval) = approval else {
-        return Ok(json!({
+        let mut reply = json!({
             "state": "review_only",
             "receipt": id,
             "approval": id,
@@ -565,14 +711,17 @@ pub(super) fn rename_one(
             "original": prepared.original,
             "proposed": prepared.proposed,
             "logical_bytes": prepared.payload.stamp.size,
-            "keeps": "final extension",
             "overwrite": false,
             "permanent_deletion": false,
-        }));
+        });
+        if prepared.operation == Operation::Rename {
+            reply["keeps"] = json!("final extension");
+        }
+        return Ok(with_quarantine_fields(reply, &prepared));
     };
     if approval != id {
         return Err(invalid(
-            "the exact rename review is stale or does not match; no file moved",
+            "the exact review is stale or does not match; no file moved",
         ));
     }
 
@@ -592,54 +741,82 @@ pub(super) fn rename_one(
     })()
     .map_err(|error| {
         io::Error::other(format!(
-            "could not make rename intent durable ({error}); receipt {id}; no file moved",
+            "could not make the operation intent durable ({error}); receipt {id}; no file moved",
         ))
     })?;
     let execution = (|| {
         let observed = observe(&folder, &journal, &prepared, &id)?;
         if observed.state != State::PendingRename {
-            return Err(invalid("existing receipt is not pending a fresh rename"));
+            return Err(invalid("existing receipt is not pending the reviewed move"));
         }
         folder.verify_scope()?;
         folder.verify_journal(&journal)?;
-        if plan(&folder, source, options)? != prepared
-            || payload(&folder.dir, &prepared.original)? != prepared.payload {
-            return Err(invalid("source or destination changed after preparing the intent"));
+        if prepare(&folder)? != prepared
+            || payload(&folder.dir, &prepared.original)? != prepared.payload
+        {
+            return Err(invalid(
+                "source or destination changed after preparing the intent",
+            ));
         }
         sync_payload(&folder.dir, &prepared.original, &prepared.payload)?;
         folder.verify_journal(&journal)?;
-        move_no_clobber(&folder, &prepared.original, &prepared.proposed)?;
+        move_no_clobber(
+            &folder.dir,
+            &prepared.original,
+            proposed_dir(&folder, &journal, &prepared),
+            &prepared.proposed,
+        )?;
         if observe(&folder, &journal, &prepared, &id)?.state != State::RenamedRecovered {
-            return Err(invalid("renamed name does not match the reviewed file; no automatic rollback was attempted"));
+            return Err(invalid(
+                "destination does not match the reviewed file; no automatic rollback was attempted",
+            ));
         }
-        folder.dir.sync_all()?;
+        sync_move_parents(&folder, &journal, &prepared, false)?;
         mark(&journal, &format!("{id}.renamed"), &id)?;
         folder.verify_scope()?;
         folder.verify_journal(&journal)?;
         observe(&folder, &journal, &prepared, &id)
-    })().map_err(|error| operation_error(&folder, &journal, &prepared, &id, error))?;
+    })()
+    .map_err(|error| operation_error(&folder, &journal, &prepared, &id, error))?;
     if execution.state != State::Renamed {
         return Err(operation_error(
             &folder,
             &journal,
             &prepared,
             &id,
-            invalid("rename changed during completion"),
+            invalid("the move changed during completion"),
         ));
     }
     Ok(result(&folder, &prepared, &id, execution))
 }
 
 pub(super) fn receipt(path: &Path, id: &str, undo: Option<&str>) -> io::Result<Value> {
+    inspect_receipt(path, id, undo, Operation::Rename)
+}
+
+pub(super) fn quarantine_receipt(
+    path: &Path,
+    id: &str,
+    restore: Option<&str>,
+) -> io::Result<Value> {
+    inspect_receipt(path, id, restore, Operation::Quarantine)
+}
+
+fn inspect_receipt(
+    path: &Path,
+    id: &str,
+    undo: Option<&str>,
+    operation: Operation,
+) -> io::Result<Value> {
     if !valid_id(id) {
-        return Err(invalid("use the lowercase 64-character rename receipt"));
+        return Err(invalid("use the lowercase 64-character receipt"));
     }
     let folder = Folder::open(path)?;
     let journal = folder.journal(false)?;
     let serialized = read_record(&journal, &format!("{id}.intent.json"))?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "rename intent not found"))?;
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "reviewed intent not found"))?;
     let plan: Plan = serde_json::from_slice(&serialized).map_err(io::Error::other)?;
-    verify_plan(&folder, &plan, id)?;
+    verify_plan(&folder, &plan, id, operation)?;
     let observed = observe(&folder, &journal, &plan, id)?;
     let Some(approval) = undo else {
         return Ok(result(&folder, &plan, id, observed));
@@ -647,7 +824,7 @@ pub(super) fn receipt(path: &Path, id: &str, undo: Option<&str>) -> io::Result<V
     if observed.undo_approval.as_deref() != Some(approval) {
         return Err(invalid(format!(
             "cannot undo with this review ({}); no file moved. Check the receipt for the current state.",
-            observed.state.name(),
+            observed.state.name(plan.operation),
         )));
     }
 
@@ -659,17 +836,18 @@ pub(super) fn receipt(path: &Path, id: &str, undo: Option<&str>) -> io::Result<V
         if before.state != State::UndoPending || before.undo_approval.as_deref() != Some(approval) {
             return Err(invalid("the reviewed undo no longer matches the current names"));
         }
-        let current = payload(&folder.dir, &plan.proposed)?;
+        let held_in = proposed_dir(&folder, &journal, &plan);
+        let current = payload(held_in, &plan.proposed)?;
         if fingerprint(&("pira-organizer-undo-v1", id, &current))? != approval {
             return Err(invalid("the reviewed file changed before undo"));
         }
-        sync_payload(&folder.dir, &plan.proposed, &current)?;
+        sync_payload(held_in, &plan.proposed, &current)?;
         folder.verify_journal(&journal)?;
-        move_no_clobber(&folder, &plan.proposed, &plan.original)?;
+        move_no_clobber(held_in, &plan.proposed, &folder.dir, &plan.original)?;
         if observe(&folder, &journal, &plan, id)?.state != State::RestoredRecovered {
             return Err(invalid("restored name does not match the reviewed file; no automatic rollback was attempted"));
         }
-        folder.dir.sync_all()?;
+        sync_move_parents(&folder, &journal, &plan, true)?;
         mark(&journal, &format!("{id}.restored"), id)?;
         folder.verify_scope()?;
         folder.verify_journal(&journal)?;
@@ -810,7 +988,7 @@ mod tests {
         // Crash after rename/dir sync, before its completion phase marker.
         {
             let folder = Folder::open(root.path()).unwrap();
-            move_no_clobber(&folder, SOURCE, TARGET).unwrap();
+            move_no_clobber(&folder.dir, SOURCE, &folder.dir, TARGET).unwrap();
             folder.dir.sync_all().unwrap();
         }
         let recovered = receipt(root.path(), &id, None).unwrap();
@@ -828,7 +1006,7 @@ mod tests {
         // Crash after undo move, before recording restored phase.
         {
             let folder = Folder::open(root.path()).unwrap();
-            move_no_clobber(&folder, TARGET, SOURCE).unwrap();
+            move_no_clobber(&folder.dir, TARGET, &folder.dir, SOURCE).unwrap();
             folder.dir.sync_all().unwrap();
         }
         let restored = receipt(root.path(), &id, None).unwrap();
@@ -952,5 +1130,217 @@ mod tests {
         );
         assert!(receipt(root.path(), &id, Some(&undo)).is_err());
         assert_eq!(contents(root.path(), &alias), b"alias occupant");
+    }
+}
+
+#[cfg(test)]
+mod quarantine_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn fixture() -> tempfile::TempDir {
+        let dir = tempfile::Builder::new()
+            .prefix("pira-hold-fixture-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap();
+        fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(dir.path().join(SOURCE), BYTES).unwrap();
+        dir
+    }
+
+    const SOURCE: &str = "یادداشت.tmp";
+    const BYTES: &[u8] = b"not proven to be disposable\0\xff";
+
+    #[test]
+    fn private_hold_is_no_clobber_durable_and_never_reports_reclaimed_space() {
+        let root = fixture();
+        let review = quarantine(root.path(), SOURCE, None).unwrap();
+        assert_eq!(review["state"], "review_only");
+        assert_eq!(review["reclaimed_bytes"], 0);
+        assert_eq!(review["cache_safe"], false);
+        assert!(!root.path().join(JOURNAL).exists());
+        let id = review["approval"].as_str().unwrap();
+        let held = root.path().join(review["held_path"].as_str().unwrap());
+        let result = quarantine(root.path(), SOURCE, Some(id)).unwrap();
+        assert_eq!(result["state"], "quarantined");
+        assert_eq!(result["reclaimed_bytes"], 0);
+        assert_eq!(result["permanent_deletion"], false);
+        assert!(!root.path().join(SOURCE).exists());
+        assert_eq!(fs::read(&held).unwrap(), BYTES);
+        assert!(receipt(root.path(), id, None).is_err());
+        let reviewed = quarantine_receipt(root.path(), id, None).unwrap();
+        let restore = reviewed["undo_approval"].as_str().unwrap();
+        fs::write(root.path().join(SOURCE), b"new original-name occupant").unwrap();
+        let blocked = quarantine_receipt(root.path(), id, None).unwrap();
+        assert_eq!(blocked["state"], "undo_blocked_original_occupied");
+        assert!(quarantine_receipt(root.path(), id, Some(restore)).is_err());
+        assert_eq!(fs::read(&held).unwrap(), BYTES);
+        assert_eq!(
+            fs::read(root.path().join(SOURCE)).unwrap(),
+            b"new original-name occupant"
+        );
+        fs::rename(
+            root.path().join(SOURCE),
+            root.path().join("replacement-saved"),
+        )
+        .unwrap();
+        let result = quarantine_receipt(root.path(), id, Some(restore)).unwrap();
+        assert_eq!(result["state"], "restored");
+        assert_eq!(result["reclaimed_bytes"], 0);
+        assert_eq!(fs::read(root.path().join(SOURCE)).unwrap(), BYTES);
+        assert_eq!(
+            fs::read(root.path().join("replacement-saved")).unwrap(),
+            b"new original-name occupant"
+        );
+        assert!(!held.exists());
+    }
+
+    #[test]
+    fn journal_replay_retains_both_cross_directory_move_phases() {
+        let root = fixture();
+        let id;
+        {
+            let folder = Folder::open(root.path()).unwrap();
+            let prepared = manual_plan(&folder, SOURCE).unwrap();
+            id = fingerprint(&prepared).unwrap();
+            let journal = folder.journal(true).unwrap();
+            save_record(
+                &journal,
+                &format!("{id}.intent.json"),
+                &serde_json::to_vec(&prepared).unwrap(),
+            )
+            .unwrap();
+        }
+        assert_eq!(
+            quarantine_receipt(root.path(), &id, None).unwrap()["state"],
+            "pending_quarantine"
+        );
+        assert_eq!(fs::read(root.path().join(SOURCE)).unwrap(), BYTES);
+        let target = {
+            let folder = Folder::open(root.path()).unwrap();
+            let prepared = manual_plan(&folder, SOURCE).unwrap();
+            let journal = folder.journal(false).unwrap();
+            move_no_clobber(&folder.dir, SOURCE, &journal, &prepared.proposed).unwrap();
+            sync_move_parents(&folder, &journal, &prepared, false).unwrap();
+            prepared.proposed
+        };
+        let held = quarantine_receipt(root.path(), &id, None).unwrap();
+        assert_eq!(held["state"], "quarantined_recovered");
+        let undo = held["undo_approval"].as_str().unwrap();
+        {
+            let folder = Folder::open(root.path()).unwrap();
+            let journal = folder.journal(false).unwrap();
+            mark(&journal, &format!("{id}.undo"), undo).unwrap();
+        }
+        assert_eq!(
+            quarantine_receipt(root.path(), &id, None).unwrap()["state"],
+            "undo_pending"
+        );
+        {
+            let folder = Folder::open(root.path()).unwrap();
+            let journal = folder.journal(false).unwrap();
+            move_no_clobber(&journal, &target, &folder.dir, SOURCE).unwrap();
+            folder.dir.sync_all().unwrap();
+            journal.sync_all().unwrap();
+        }
+        assert_eq!(
+            quarantine_receipt(root.path(), &id, None).unwrap()["state"],
+            "restored_recovered"
+        );
+        assert_eq!(fs::read(root.path().join(SOURCE)).unwrap(), BYTES);
+    }
+
+    #[test]
+    fn old_rename_receipt_serialization_and_operation_separation_are_preserved() {
+        #[derive(Serialize)]
+        struct OldPlan<'a> {
+            schema: u8,
+            folder: (u64, u64),
+            original: &'a str,
+            proposed: &'a str,
+            payload: &'a Payload,
+        }
+
+        let root = fixture();
+        let id = {
+            let folder = Folder::open(root.path()).unwrap();
+            let current = plan(
+                &folder,
+                SOURCE,
+                &Options {
+                    prefix: "renamed",
+                    start: 1,
+                    digits: 3,
+                    order: super::super::Order::Selection,
+                },
+            )
+            .unwrap();
+            let old = OldPlan {
+                schema: current.schema,
+                folder: current.folder,
+                original: &current.original,
+                proposed: &current.proposed,
+                payload: &current.payload,
+            };
+            assert_eq!(
+                serde_json::to_vec(&current).unwrap(),
+                serde_json::to_vec(&old).unwrap()
+            );
+            let id = fingerprint(&old).unwrap();
+            assert_eq!(fingerprint(&current).unwrap(), id);
+            let legacy: Plan = serde_json::from_slice(&serde_json::to_vec(&old).unwrap()).unwrap();
+            assert_eq!(legacy.operation, Operation::Rename);
+            let journal = folder.journal(true).unwrap();
+            save_record(
+                &journal,
+                &format!("{id}.intent.json"),
+                &serde_json::to_vec(&old).unwrap(),
+            )
+            .unwrap();
+            id
+        };
+        assert_eq!(
+            receipt(root.path(), &id, None).unwrap()["state"],
+            "pending_rename"
+        );
+        assert!(quarantine_receipt(root.path(), &id, None).is_err());
+    }
+
+    #[test]
+    fn stale_reviews_links_active_provider_scopes_and_occupied_hold_are_refused() {
+        let root = fixture();
+        let review = quarantine(root.path(), SOURCE, None).unwrap();
+        fs::write(root.path().join(SOURCE), b"changed bytes").unwrap();
+        assert!(quarantine(root.path(), SOURCE, review["approval"].as_str()).is_err());
+        assert!(!root.path().join(JOURNAL).exists());
+        fs::write(
+            root.path().join("python.cpython-312.pyc"),
+            b"only review Python caches",
+        )
+        .unwrap();
+        assert!(quarantine(root.path(), "python.cpython-312.pyc", None).is_err());
+        let cargo_target = root.path().join("target");
+        fs::create_dir(&cargo_target).unwrap();
+        fs::set_permissions(&cargo_target, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(
+            cargo_target.join("debug.d"),
+            b"dedicated Cargo lock required",
+        )
+        .unwrap();
+        assert!(quarantine(&cargo_target, "debug.d", None).is_err());
+        let review = quarantine(root.path(), SOURCE, None).unwrap();
+        let occupied = root.path().join(review["held_path"].as_str().unwrap());
+        fs::create_dir(root.path().join(JOURNAL)).unwrap();
+        fs::set_permissions(root.path().join(JOURNAL), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(&occupied, b"hold destination belongs to another file").unwrap();
+        assert!(quarantine(root.path(), SOURCE, review["approval"].as_str()).is_err());
+        assert_eq!(
+            fs::read(occupied).unwrap(),
+            b"hold destination belongs to another file"
+        );
+        assert_eq!(
+            fs::read(root.path().join(SOURCE)).unwrap(),
+            b"changed bytes"
+        );
     }
 }
