@@ -73,6 +73,19 @@ jobs:
       - name: Launch native Linux window
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-desktop.sh target/debug/pira-desktop
+      - name: Exercise interactive Explorer on Linux (experimental)
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          sudo apt-get install -y --no-install-recommends imagemagick tesseract-ocr
+          result="$RUNNER_TEMP/pira-explorer-smoke.log"
+          if xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop 2>&1 | tee "$result"; then
+            echo 'Interactive Explorer smoke: passed' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Interactive Explorer smoke: failed (see the named step)' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'
         env:
