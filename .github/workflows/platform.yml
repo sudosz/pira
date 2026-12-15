@@ -77,4 +77,4 @@ jobs:
         if: runner.os == 'macOS'
         env:
           EXPECTED_ARCH: ${{ inputs.arch }}
-        run: lipo -verify_arch "$EXPECTED_ARCH" target/debug/pira-desktop
+        run: lipo target/debug/pira-desktop -verify_arch "$EXPECTED_ARCH"
