@@ -2041,8 +2041,7 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
                         p,
                         false,
                         |this, _, window, cx| {
-                            this.file_query
-                                .update(cx, |field, cx| field.reset(window, cx));
+                            this.clear_file_search(window, cx);
                             window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
                         },
                         cx,

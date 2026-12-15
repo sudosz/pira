@@ -2,7 +2,7 @@ use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder}
 use crate::{file_filter, folders::Folders, search_input::SearchInput};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
-    TitlebarOptions, UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, px, size,
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
@@ -233,6 +233,7 @@ pub struct Workspace {
     pub matched_files: Option<Vec<usize>>,
     pub filter_pending: bool,
     filter_task: Option<Task<()>>,
+    filter_generation: file_filter::Generation,
     pub compare_order: TableOrder<CompareColumn>,
     pub files_scroll: UniformListScrollHandle,
     pub compare_scroll: UniformListScrollHandle,
@@ -275,7 +276,7 @@ impl Workspace {
             let query = file_filter::normalized_query(field.read(cx).query());
             if query != this.query_value {
                 this.query_value = query;
-                this.filter_files(cx);
+                this.queue_file_filter(file_filter::Trigger::Typing, cx);
             }
         })
         .detach();
@@ -338,6 +339,7 @@ impl Workspace {
             matched_files: None,
             filter_pending: false,
             filter_task: None,
+            filter_generation: Default::default(),
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             files_scroll: UniformListScrollHandle::new(),
             compare_scroll: UniformListScrollHandle::new(),
@@ -692,9 +694,8 @@ impl Workspace {
             self.cleanup = None;
             self.duplicates = None;
             self.duplicate_offsets.clear();
-            self.filter_task = None;
+            self.invalidate_file_filter();
             self.matched_files = None;
-            self.filter_pending = false;
             self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
             self.files_scroll = UniformListScrollHandle::new();
             self.folder_scroll = UniformListScrollHandle::new();
@@ -733,9 +734,8 @@ impl Workspace {
         self.folders = None;
         self.folder_path = None;
         self.folder_scroll = UniformListScrollHandle::new();
-        self.filter_task = None;
+        self.invalidate_file_filter();
         self.matched_files = None;
-        self.filter_pending = false;
         self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
         self.files_scroll = UniformListScrollHandle::new();
         self.file_inspection = None;
@@ -981,8 +981,26 @@ impl Workspace {
     }
 
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
+        self.queue_file_filter(file_filter::Trigger::Action, cx);
+    }
+
+    pub fn clear_file_search(&mut self, window: &Window, cx: &mut Context<Self>) {
+        // Match the next field notification first so Clear cannot enqueue a second,
+        // debounced request that would supersede this immediate action.
+        self.query_value.clear();
+        self.file_query
+            .update(cx, |field, cx| field.reset(window, cx));
+        self.filter_files(cx);
+    }
+
+    fn invalidate_file_filter(&mut self) -> u64 {
         self.filter_task = None;
         self.filter_pending = false;
+        self.filter_generation.next()
+    }
+
+    fn queue_file_filter(&mut self, trigger: file_filter::Trigger, cx: &mut Context<Self>) {
+        let generation = self.invalidate_file_filter();
         let Some(scan) = self.scan.clone() else {
             return;
         };
@@ -1004,11 +1022,13 @@ impl Workspace {
         let query = self.query_value.clone();
         let category = self.file_category;
         let order = self.file_order.indices();
-        let timer = cx
-            .background_executor()
-            .timer(std::time::Duration::from_millis(90));
+        let timer = trigger
+            .debounce()
+            .map(|delay| cx.background_executor().timer(delay));
         let job = cx.background_spawn(async move {
-            timer.await;
+            if let Some(timer) = timer {
+                timer.await;
+            }
             if let Some((path, folders)) = folder {
                 if let Some(folder) = folders.get(&path) {
                     let mut matches =
@@ -1028,6 +1048,11 @@ impl Workspace {
         self.filter_task = Some(cx.spawn(async move |weak, cx| {
             let indices = job.await;
             let _ = weak.update(cx, |this, cx| {
+                // Both new requests and invalidations advance the generation.
+                // A result from a previous scan, folder, category, or query cannot publish.
+                if !this.filter_generation.is_current(generation) {
+                    return;
+                }
                 this.filter_pending = false;
                 this.matched_files = Some(indices);
                 this.files_scroll

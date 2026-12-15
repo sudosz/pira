@@ -1,4 +1,34 @@
 use pira_core::{classify::Category, scan::Scan};
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub enum Trigger {
+    Typing,
+    Action,
+}
+
+impl Trigger {
+    pub fn debounce(self) -> Option<Duration> {
+        match self {
+            Self::Typing => Some(Duration::from_millis(90)),
+            Self::Action => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Generation(u64);
+
+impl Generation {
+    pub fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(1);
+        self.0
+    }
+
+    pub fn is_current(&self, request: u64) -> bool {
+        self.0 == request
+    }
+}
 
 pub const CATEGORIES: [Category; 9] = [
     Category::Archive,
@@ -48,6 +78,20 @@ mod tests {
 
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
+
+    #[test]
+    fn only_text_requests_debounce_and_superseded_scopes_cannot_apply() {
+        assert_eq!(Trigger::Typing.debounce(), Some(Duration::from_millis(90)));
+        assert_eq!(Trigger::Action.debounce(), None);
+        let mut generation = Generation::default();
+        let old_typing = generation.next();
+        let clicked_folder = generation.next();
+        assert!(!generation.is_current(old_typing));
+        assert!(generation.is_current(clicked_folder));
+        let invalidated = generation.next();
+        assert!(!generation.is_current(clicked_folder));
+        assert!(generation.is_current(invalidated));
+    }
 
     #[test]
     fn relative_case_insensitive_path_and_category_keep_supplied_order() {
