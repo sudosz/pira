@@ -83,3 +83,39 @@ jobs:
         run: bash scripts/ci/verify-linux-package.sh "$RUNNER_TEMP/downloaded" "$GITHUB_SHA"
       - name: Summarize delivery gate
         run: printf '%s\n' 'Verified the exact commit, Debian package, portable archive, and native Linux startup. These artifacts are unsigned; nothing was released.' >> "$GITHUB_STEP_SUMMARY"
+  install-lifecycle:
+    name: Test APT install, launch and purge on clean Ubuntu
+    needs: consumer
+    runs-on: ubuntu-24.04
+    container:
+      # Official docker.io/library/ubuntu:24.04 image, amd64 manifest digest.
+      image: ubuntu:24.04@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+    timeout-minutes: 20
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      PIRA_TEST_DISPOSABLE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the independently verified package and source bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pira-linux-amd64-unsigned-${{ github.sha }}
+          path: pira-lifecycle-download
+      - name: Test installation, launcher and preservation of synthetic preferences
+        shell: bash
+        run: |
+          set -euo pipefail
+          script="$GITHUB_WORKSPACE/scripts/ci/verify-linux-install.sh"
+          fixture="$(mktemp -d)"
+          trap 'rm -rf -- "$fixture"' EXIT
+          chown nobody:nogroup "$fixture"
+          runuser -u nobody -- bash "$script" prepare "$fixture"
+          bash "$script" install "$GITHUB_WORKSPACE/pira-lifecycle-download" "$GITHUB_SHA"
+          runuser -u nobody -- bash "$script" cli "$fixture"
+          apt-get install -y --no-install-recommends xvfb xauth xdotool desktop-file-utils libglib2.0-bin
+          runuser -u nobody -- bash "$script" desktop "$fixture"
+          bash "$script" purge
+          runuser -u nobody -- bash "$script" retained "$fixture"
+          printf '%s\n' 'Unsigned .deb installed with APT, launched through its installed desktop entry, and was purged without changing synthetic preferences.' >> "$GITHUB_STEP_SUMMARY"
