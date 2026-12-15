@@ -508,3 +508,68 @@ fn cli_catalog_search_uses_last_snapshot_and_keeps_incomplete_refresh_opt_in() {
     assert_eq!(search()["summary"]["entries"], 4);
     assert_eq!(search()["matches"][0]["relative_path"], "Overview.TXT");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_organizer_reviews_then_undoes_one_file_without_replacing_an_occupant() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // A system temporary directory may be tmpfs; this disposable fixture uses
+    // the checkout volume so the durable, local-filesystem path can be tested.
+    let folder = tempfile::Builder::new()
+        .prefix("pira-organizer-cli-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = folder.path();
+    fs::set_permissions(root, fs::Permissions::from_mode(0o700)).unwrap();
+    let source = "گزارش.tar.gz";
+    let target = "مرتب-007.gz";
+    let original = b"fixture bytes\0\xff";
+    fs::write(root.join(source), original).unwrap();
+    let command = [
+        "organize-rename",
+        path(root),
+        source,
+        "--prefix",
+        "مرتب",
+        "--start",
+        "7",
+    ];
+    let review = json(run(&command));
+    assert_eq!(review["state"], "review_only");
+    assert_eq!(review["proposed"], target);
+    assert!(!root.join(".pira-organizer").exists());
+    let id = review["approval"].as_str().unwrap();
+    let mut apply = command.to_vec();
+    apply.extend(["--approve", id]);
+    let applied = json(run(&apply));
+    assert_eq!(applied["state"], "renamed");
+    assert!(!root.join(source).exists());
+    assert_eq!(fs::read(root.join(target)).unwrap(), original);
+
+    let inspected = json(run(&["organize-receipt", path(root), id]));
+    let undo_token = inspected["undo_approval"].as_str().unwrap();
+    let undo = ["organize-receipt", path(root), id, "--undo", undo_token];
+    fs::write(root.join(source), b"new occupant").unwrap();
+    let failed = run(&undo);
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("undo_blocked_original_occupied"));
+    assert_eq!(fs::read(root.join(source)).unwrap(), b"new occupant");
+    assert_eq!(fs::read(root.join(target)).unwrap(), original);
+
+    fs::rename(root.join(source), root.join("separate-occupant")).unwrap();
+    let restored = json(run(&undo));
+    assert_eq!(restored["state"], "restored");
+    assert_eq!(fs::read(root.join(source)).unwrap(), original);
+    assert!(!root.join(target).exists());
+    assert_eq!(
+        fs::read(root.join("separate-occupant")).unwrap(),
+        b"new occupant"
+    );
+    assert!(
+        restored["saved_catalogs"]
+            .as_str()
+            .unwrap()
+            .contains("explicitly")
+    );
+}

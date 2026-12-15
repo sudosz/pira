@@ -75,6 +75,27 @@ enum Command {
         #[arg(required = true)]
         files: Vec<String>,
     },
+    /// Review or apply one no-clobber same-folder rename in a private directory (Linux).
+    OrganizeRename {
+        folder: PathBuf,
+        source: String,
+        #[arg(long)]
+        prefix: String,
+        #[arg(long, default_value_t = 1)]
+        start: u32,
+        #[arg(long, default_value_t = 3)]
+        digits: u8,
+        /// Apply only the exact reviewed plan. Omit to review without writing.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Inspect a rename receipt, or undo it with an exact fresh approval (Linux).
+    OrganizeReceipt {
+        folder: PathBuf,
+        receipt: String,
+        #[arg(long)]
+        undo: Option<String>,
+    },
     /// Save a storage inventory, not file contents.
     Snapshot { root: PathBuf, output: PathBuf },
     /// Record or read local space totals, never file details.
@@ -283,6 +304,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             },
         )?)?,
+        Command::OrganizeRename {
+            folder,
+            source,
+            prefix,
+            start,
+            digits,
+            approve,
+        } => organize::rename_one(
+            &folder,
+            &source,
+            &organize::Options {
+                prefix: &prefix,
+                start,
+                digits,
+                order: organize::Order::Selection,
+            },
+            approve.as_deref(),
+        )?,
+        Command::OrganizeReceipt {
+            folder,
+            receipt,
+            undo,
+        } => organize::rename_receipt(&folder, &receipt, undo.as_deref())?,
         Command::Snapshot { root, output } => {
             let data = Snapshot::from(&scan::scan(&root, &ScanOptions::default(), &cancel)?);
             let parent = output

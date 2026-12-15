@@ -123,6 +123,30 @@ For the desktop preview, open **Organizer** and choose files from one folder.
 Set the prefix and first number, then choose an order and preview the names.
 Editing these inputs clears the earlier preview. Nothing is renamed.
 
+### Rename and undo one reviewed file on Linux
+
+```sh
+pira organize-rename /path/to/private-folder photo.JPG --prefix Trip --start 9
+pira organize-rename /path/to/private-folder photo.JPG --prefix Trip --start 9 --approve REVIEW_FINGERPRINT
+pira organize-receipt /path/to/private-folder RENAME_RECEIPT
+pira organize-receipt /path/to/private-folder RENAME_RECEIPT --undo UNDO_FINGERPRINT
+```
+
+The ordinary **Organizer** preview never renames anything. This separate CLI
+workflow applies one same-folder rename, keeps the final extension, and refuses
+occupied destinations, case-only changes, swaps and cycles. Use an owner-only
+private directory on a supported local Linux filesystem (ext-family, XFS,
+Btrfs or OverlayFS with no-replace rename support). Only ordinary, singly
+linked files up to 16 MiB qualify. Stop other apps editing the folder before
+apply or undo: Pira's lock coordinates its own operations, not other writers.
+
+Without approval, Pira only reviews. Applying saves the private intent under
+`.pira-organizer` before moving the file. Keep the receipt to inspect the
+observed state after interruption and request a fresh undo approval. Undo
+will not replace a new file at the original name. If either name or its
+identity is inconsistent, inspect the receipt; Pira does not guess, delete,
+or automatically roll back. Saved catalogs require a separate explicit refresh.
+
 ### Review one Python cache on Linux
 
 ```sh

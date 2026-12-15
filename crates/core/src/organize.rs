@@ -166,6 +166,16 @@ fn chosen_folder(folder: &Path) -> io::Result<PathBuf> {
 
 /// Generate names but never open a file for writing or schedule a rename.
 pub fn preview(folder: &Path, selected: &[String], options: &Options<'_>) -> io::Result<Preview> {
+    let folder = chosen_folder(folder)?;
+    preview_at(&folder, &folder, selected, options)
+}
+
+fn preview_at(
+    folder: &Path,
+    display_folder: &Path,
+    selected: &[String],
+    options: &Options<'_>,
+) -> io::Result<Preview> {
     if selected.is_empty() || selected.len() > MAX_FILES {
         return Err(invalid("select between 1 and 256 explicit filenames"));
     }
@@ -184,7 +194,6 @@ pub fn preview(folder: &Path, selected: &[String], options: &Options<'_>) -> io:
             "use 1–9 padding digits and numbers from 0 through 999999999",
         ));
     }
-    let folder = chosen_folder(folder)?;
     let mut chosen = BTreeSet::new();
     let mut sources = Vec::with_capacity(selected.len());
     for source in selected {
@@ -208,7 +217,7 @@ pub fn preview(folder: &Path, selected: &[String], options: &Options<'_>) -> io:
     // Compare against every immediate entry, including directories and links.
     // Fail closed if an entry cannot be represented or the bounded list fails.
     let mut occupants: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (index, entry) in fs::read_dir(&folder)?.enumerate() {
+    for (index, entry) in fs::read_dir(folder)?.enumerate() {
         if index >= MAX_FOLDER_ENTRIES {
             return Err(invalid(
                 "folder contains more than 100000 entries; choose a smaller folder",
@@ -281,7 +290,7 @@ pub fn preview(folder: &Path, selected: &[String], options: &Options<'_>) -> io:
     }
     Ok(Preview {
         mode: "review_only",
-        folder,
+        folder: display_folder.to_owned(),
         proposed_count: rows
             .iter()
             .filter(|row| row.status == Status::Proposed)
@@ -296,6 +305,50 @@ pub fn preview(folder: &Path, selected: &[String], options: &Options<'_>) -> io:
             .count(),
         rows,
     })
+}
+
+#[cfg(target_os = "linux")]
+mod rename_linux;
+
+/// Review one no-clobber rename or apply it using its exact review fingerprint.
+pub fn rename_one(
+    folder: &Path,
+    source: &str,
+    options: &Options<'_>,
+    approval: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::rename_one(folder, source, options, approval)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, source, options, approval);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Organizer execution currently requires Linux",
+        ))
+    }
+}
+
+/// Inspect one saved receipt, or undo it with a fresh exact undo fingerprint.
+pub fn rename_receipt(
+    folder: &Path,
+    receipt: &str,
+    undo: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::receipt(folder, receipt, undo)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, receipt, undo);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Organizer undo currently requires Linux",
+        ))
+    }
 }
 
 #[cfg(test)]
