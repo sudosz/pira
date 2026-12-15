@@ -2,6 +2,8 @@
 mod appearance;
 mod brand;
 mod catalog_store;
+#[cfg(target_os = "linux")]
+mod duplicate_review;
 mod file_filter;
 mod folder_rings;
 mod folders;

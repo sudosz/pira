@@ -1,4 +1,6 @@
 mod appearance_controls;
+#[cfg(target_os = "linux")]
+mod duplicate_panel;
 mod remote_panel;
 mod sidebar_icon;
 
@@ -2694,6 +2696,7 @@ fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<
         .child(list)
 }
 
+#[cfg(not(target_os = "linux"))]
 fn duplicate_row(this: &Workspace, index: usize, p: Palette) -> Option<Div> {
     let result = this.duplicates.as_ref()?;
     let group_number = this
@@ -2739,6 +2742,7 @@ fn duplicate_row(this: &Workspace, index: usize, p: Palette) -> Option<Div> {
     })
 }
 
+#[cfg(not(target_os = "linux"))]
 fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) -> Option<Div> {
     let data = this.duplicates.as_ref()?;
     if data.cancelled {
@@ -2930,6 +2934,10 @@ impl Render for Workspace {
                             }
                             if this.page == Page::History {
                                 this.space_history.invalidate();
+                            }
+                            #[cfg(target_os = "linux")]
+                            if this.page == Page::Duplicates {
+                                this.duplicate_review.reset();
                             }
                             this.page = page;
                             this.file_inspection = None;
@@ -3367,17 +3375,25 @@ impl Render for Workspace {
                 }
             }
             Page::Duplicates => {
-                if self.scan.is_some() && self.cancel.is_none() && !self.picker_open {
-                    body = body.child(action(
+                #[cfg(target_os = "linux")]
+                let at_groups = self.duplicate_review.selection.is_none();
+                #[cfg(not(target_os = "linux"))]
+                let at_groups = true;
+                if at_groups && self.scan.is_some() && self.cancel.is_none() && !self.picker_open {
+                    body = body.child(div().flex().child(action(
                         "find-dupes",
                         "Compare file content",
                         p,
                         true,
                         |this, _, _, cx| this.find_duplicates(cx),
                         cx,
-                    ));
+                    )));
                 }
-                body = body.child(duplicate_results(self, p, cx).unwrap_or_else(|| {
+                #[cfg(target_os = "linux")]
+                let results = duplicate_panel::render(self, p, cx);
+                #[cfg(not(target_os = "linux"))]
+                let results = duplicate_results(self, p, cx);
+                body = body.child(results.unwrap_or_else(|| {
                     empty(
                         if self.scan.is_some() {
                             if self.cancel.is_some() {
@@ -3541,6 +3557,15 @@ impl Render for Workspace {
                 );
             }
         }
+        let workspace_scroll = div()
+            .id("workspace-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        #[cfg(target_os = "linux")]
+        let workspace_scroll = workspace_scroll.when(self.page == Page::Duplicates, |scroll| {
+            scroll.track_scroll(&self.duplicate_review.scroll)
+        });
         div()
             .id("pira")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -3601,14 +3626,7 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .id("workspace-scroll")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(body),
-                    )
+                    .child(workspace_scroll.child(body))
                     .child(
                         div()
                             .h(px(35.))

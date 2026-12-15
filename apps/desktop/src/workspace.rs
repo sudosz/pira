@@ -58,7 +58,7 @@ impl Page {
             Self::Overview => "Understand what occupies your storage.",
             Self::Files => "Browse your indexed files by path, category or size.",
             Self::Cleanup => "Review potential caches and build artifacts.",
-            Self::Duplicates => "Compare full-content fingerprints.",
+            Self::Duplicates => "Find files with matching content fingerprints.",
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
@@ -225,6 +225,8 @@ pub struct Workspace {
     pub recovery_error: Option<(PathBuf, String)>,
     pub duplicates: Option<duplicate::Duplicates>,
     pub duplicate_offsets: Vec<usize>,
+    #[cfg(target_os = "linux")]
+    pub duplicate_review: crate::duplicate_review::State,
     pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Arc<Vec<compare::Entry>>>,
@@ -342,6 +344,8 @@ impl Workspace {
             recovery_error: None,
             duplicates: None,
             duplicate_offsets: Vec::new(),
+            #[cfg(target_os = "linux")]
+            duplicate_review: crate::duplicate_review::State::new(cx),
             picker_open: false,
             compare_right: None,
             comparison: None,
@@ -710,6 +714,7 @@ impl Workspace {
             self.cleanup = None;
             self.duplicates = None;
             self.duplicate_offsets.clear();
+            self.duplicate_review.reset();
             self.invalidate_file_filter();
             self.matched_files = None;
             self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
@@ -768,6 +773,8 @@ impl Workspace {
         self.cleanup = None;
         self.duplicates = None;
         self.duplicate_offsets.clear();
+        #[cfg(target_os = "linux")]
+        self.duplicate_review.reset();
         self.compare_right = None;
         self.comparison = None;
         self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
@@ -870,6 +877,8 @@ impl Workspace {
         self.message = "Comparing file content…".into();
         self.duplicates = None;
         self.duplicate_offsets.clear();
+        #[cfg(target_os = "linux")]
+        self.duplicate_review.reset();
         let job = cx.background_spawn(async move {
             let outcome = duplicate::find_duplicates(&s, &cancel);
             let mut offsets = Vec::with_capacity(outcome.groups.len() + 1);

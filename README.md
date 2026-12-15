@@ -34,7 +34,7 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 | --- | --- |
 | Folder scan, storage totals and a ranked folder-size map | Scan, duplicate candidates, byte review on Linux and cleanup preview |
 | Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
-| Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
+| Duplicate candidate groups, Linux byte review and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light, dark and system appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
 **Health** can read filesystem capacity for a selected folder on Linux and macOS, and for local drive paths on Windows. Total, free and available space are reported separately; Windows quotas can affect the totals for your account. These figures are not hardware diagnostics. The separate Drive diagnostics panel lets you explicitly request SMART facts from a supported Linux device when smartctl is installed.
@@ -125,7 +125,9 @@ permission to read without updating file access times.
 This only describes the selected live files at review time. It does not
 select a keeper for you, authorize deletion, or promise that the files won't
 change afterward. Stop other apps writing to these files before reviewing.
-The desktop still shows candidate groups only.
+In the Linux desktop, open **Duplicates**, compare file content, then open a
+candidate group, choose a keeper, and add the files you want to check. macOS
+and Windows show candidate groups only.
 
 ### Preview numbered filenames
 
