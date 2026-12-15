@@ -5,6 +5,7 @@ mod file_filter;
 mod folder_rings;
 mod folders;
 mod ring_math;
+mod saved_backup;
 mod search_input;
 mod table_order;
 mod typography;

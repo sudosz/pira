@@ -481,6 +481,195 @@ fn folder_usage(
     }
 }
 
+fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::saved_backup::{Location, PAGE_SIZE};
+    let model = &this.saved_backup;
+    let ready = !this.picker_open && model.busy.is_none();
+    let editable = ready && model.review_target().is_none();
+    let overview = panel(p)
+        .child(heading("Local restic repository", p))
+        .child(
+            label(
+                model
+                    .repository
+                    .as_deref()
+                    .map(typography::path_label)
+                    .unwrap_or_else(|| "No repository selected".into()),
+                p.muted,
+            )
+            .truncate(),
+        )
+        .child(label(
+            if model.password.is_some() {
+                "Private password file selected"
+            } else {
+                "No password file selected"
+            },
+            p.muted,
+        ))
+        .when(editable, |section| {
+            section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "backup-repo",
+                        "Choose repository",
+                        p,
+                        false,
+                        |this, _, _, cx| this.choose_backup_location(Location::Repository, cx),
+                        cx,
+                    ))
+                    .child(action(
+                        "backup-password",
+                        "Choose password file",
+                        p,
+                        false,
+                        |this, _, _, cx| this.choose_backup_location(Location::Password, cx),
+                        cx,
+                    ))
+                    .when(
+                        model.repository.is_some() && model.password.is_some(),
+                        |row| {
+                            row.child(action(
+                                "backup-list",
+                                "List snapshots",
+                                p,
+                                true,
+                                |this, _, _, cx| this.list_backup_snapshots(cx),
+                                cx,
+                            ))
+                        },
+                    ),
+            )
+        });
+    let mut body = div().flex().flex_col().gap_4().child(overview);
+    if let Some(status) = model.busy.or(model.notice) {
+        body = body.child(panel(p).child(label(status, p.text)));
+    }
+    if let Some(target) = &model.verified {
+        body = body.child(panel(p)
+            .child(heading("Restore verified", p))
+            .child(label(typography::path_label(target), p.muted))
+            .child(label("Restored files were checked against the selected snapshot. This does not show whether the original backup omitted unreadable files.", p.muted)));
+    }
+    if let Some(target) = model.review_target() {
+        return body.child(panel(p)
+            .child(heading("Review restore", p))
+            .child(label("EXACT SNAPSHOT ID", p.dim))
+            .child(label(model.selected.clone().unwrap_or_default(), p.text))
+            .child(label("NEW DESTINATION", p.dim))
+            .child(label(typography::path_label(target), p.text))
+            .child(label("Pira creates a new folder and verifies restored files. Existing destinations are refused.", p.muted))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("backup-confirm", "Restore and verify", p, true, |this, _, _, cx| this.run_backup_restore(cx), cx))
+                .child(action("backup-dismiss", "Back to snapshots", p, false, |this, _, _, cx| { this.saved_backup.dismiss_review(); cx.notify(); }, cx))));
+    }
+    if model.busy.is_some() {
+        return body;
+    }
+    if let Some(id) = &model.selected {
+        body = body.child(panel(p)
+            .child(heading("Restore to a separate folder", p))
+            .child(label(format!("SELECTED SNAPSHOT · {}", &id[..12]), p.dim))
+            .child(label("Enter the full path to a folder that does not exist yet. Its parent must already exist.", p.muted))
+            .child(model.target.clone())
+            .when(editable && model.possible_target(cx), |section| section.child(
+                action("backup-review", "Review restore", p, true, |this, _, _, cx| this.review_backup_restore(cx), cx)
+            )));
+    }
+    if let Some(snapshots) = &model.results {
+        let pages = snapshots.len().div_ceil(PAGE_SIZE);
+        let mut listing = panel(p)
+            .child(heading(format!("{} snapshots found", snapshots.len()), p))
+            .child(label("Listing confirms these snapshots exist. It does not verify stored data or prove every source file was backed up.", p.muted));
+        for (index, snapshot) in snapshots
+            .iter()
+            .enumerate()
+            .skip(model.page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            let selected = model.selected.as_deref() == Some(&snapshot.id);
+            let id = snapshot.id.clone();
+            listing = listing.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_2()
+                    .child(label(
+                        format!("{}  ·  {}", &snapshot.id[..12], snapshot.time),
+                        p.text,
+                    ))
+                    .when(editable, |row| {
+                        row.child(action(
+                            ("backup-snapshot", index),
+                            if selected {
+                                "Selected"
+                            } else {
+                                "Select snapshot"
+                            },
+                            p,
+                            selected,
+                            move |this, _, _, cx| {
+                                this.saved_backup.selected = Some(id.clone());
+                                this.saved_backup.notice = None;
+                                this.saved_backup.verified = None;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    }),
+            );
+        }
+        if editable && pages > 1 {
+            listing = listing.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(model.page > 0, |row| {
+                        row.child(action(
+                            "backup-prev",
+                            "Previous",
+                            p,
+                            false,
+                            |this, _, _, cx| {
+                                this.saved_backup.page = this.saved_backup.page.saturating_sub(1);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(label(
+                        format!("Page {} of {}", model.page + 1, pages),
+                        p.muted,
+                    ))
+                    .when(model.page + 1 < pages, |row| {
+                        row.child(action(
+                            "backup-next",
+                            "Next",
+                            p,
+                            false,
+                            move |this, _, _, cx| {
+                                this.saved_backup.page =
+                                    (this.saved_backup.page + 1).min(pages - 1);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    }),
+            );
+        }
+        body = body.child(listing);
+    }
+    body
+}
+
 fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.saved_catalog;
     let ready = !model.pending && model.refreshing.is_none() && !this.picker_open;
@@ -1607,6 +1796,7 @@ impl Render for Workspace {
             (5, Page::Tools, "06"),
             (6, Page::Health, "07"),
             (7, Page::Catalog, "08"),
+            (8, Page::Backups, "09"),
         ] {
             nav = nav.child(
                 div()
@@ -1639,6 +1829,9 @@ impl Render for Workspace {
                         if this.page != page {
                             if this.page == Page::Catalog {
                                 this.saved_catalog.refresh_confirm = false;
+                            }
+                            if this.page == Page::Backups {
+                                this.saved_backup.dismiss_review();
                             }
                             this.page = page;
                             this.file_inspection = None;
@@ -1715,7 +1908,9 @@ impl Render for Workspace {
                             .child(label(self.page.description(), p.muted)),
                     )
                     .when(
-                        self.page != Page::Catalog && self.cancel.is_none() && !self.picker_open,
+                        !matches!(self.page, Page::Catalog | Page::Backups)
+                            && self.cancel.is_none()
+                            && !self.picker_open,
                         |header| {
                             header.child(action(
                                 "choose",
@@ -1738,7 +1933,7 @@ impl Render for Workspace {
                         ))
                     })
                     .when(
-                        self.page != Page::Catalog
+                        !matches!(self.page, Page::Catalog | Page::Backups)
                             && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),
@@ -1758,33 +1953,36 @@ impl Render for Workspace {
                         },
                     ),
             )
-            .when(self.page != Page::Catalog, |layout| {
-                layout.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .rounded(px(5.))
-                        .px_3()
-                        .py_2()
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .child(label("LOCATION", p.dim))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(13.))
-                                .child(
-                                    self.root
-                                        .as_ref()
-                                        .map(|r| typography::path_label(r))
-                                        .unwrap_or_else(|| "No folder selected".into()),
-                                ),
-                        ),
-                )
-            });
+            .when(
+                !matches!(self.page, Page::Catalog | Page::Backups),
+                |layout| {
+                    layout.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .rounded(px(5.))
+                            .px_3()
+                            .py_2()
+                            .border_1()
+                            .border_color(rgb(p.border))
+                            .child(label("LOCATION", p.dim))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(13.))
+                                    .child(
+                                        self.root
+                                            .as_ref()
+                                            .map(|r| typography::path_label(r))
+                                            .unwrap_or_else(|| "No folder selected".into()),
+                                    ),
+                            ),
+                    )
+                },
+            );
         match self.page {
             Page::Overview => {
                 if let Some(s) = &self.scan {
@@ -2184,6 +2382,7 @@ impl Render for Workspace {
                 }
                 body = body.child(capacity).child(smart_panel(self, p, cx));
             }
+            Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
                 body = body.child(

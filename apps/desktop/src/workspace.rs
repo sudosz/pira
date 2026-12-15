@@ -30,6 +30,7 @@ pub enum Page {
     Health,
     Tools,
     Catalog,
+    Backups,
 }
 impl Page {
     pub fn title(self) -> &'static str {
@@ -42,6 +43,7 @@ impl Page {
             Self::Health => "Health",
             Self::Tools => "Tools",
             Self::Catalog => "Catalog",
+            Self::Backups => "Backups",
         }
     }
     pub fn description(self) -> &'static str {
@@ -54,6 +56,9 @@ impl Page {
             Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
             Self::Catalog => "Search saved file metadata without scanning your disk.",
+            Self::Backups => {
+                "Inspect and restore saved snapshots from an existing local repository."
+            }
         }
     }
 }
@@ -165,6 +170,7 @@ pub struct Workspace {
     pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
     pub saved_catalog: SavedCatalog,
+    pub saved_backup: crate::saved_backup::SavedBackup,
     pub cargo_name: Entity<SearchInput>,
     pub cargo_receipt: Entity<SearchInput>,
     pub recovery_pending: bool,
@@ -253,6 +259,7 @@ impl Workspace {
                 refresh_result: None,
                 result: None,
             },
+            saved_backup: crate::saved_backup::SavedBackup::new(appearance.dark, cx),
             cargo_name,
             cargo_receipt,
             recovery_pending: false,
@@ -931,6 +938,7 @@ impl Workspace {
                 &self.cargo_name,
                 &self.cargo_receipt,
                 &self.saved_catalog.query,
+                &self.saved_backup.target,
             ] {
                 input.update(cx, |field, cx| {
                     field.dark = self.dark;
@@ -968,18 +976,22 @@ pub fn run() {
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
         Catalog(PathBuf, PathBuf),
+        Backups(PathBuf, PathBuf),
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
-        Some(flag) if flag == "--compare" || flag == "--catalog" => {
+        Some(flag) if flag == "--compare" || flag == "--catalog" || flag == "--backup" => {
             match (args.next(), args.next(), args.next()) {
                 (Some(a), Some(b), None) if flag == "--catalog" => {
                     Launch::Catalog(a.into(), b.into())
                 }
+                (Some(a), Some(b), None) if flag == "--backup" => {
+                    Launch::Backups(a.into(), b.into())
+                }
                 (Some(a), Some(b), None) => Launch::Compare(a.into(), b.into()),
                 _ => {
                     eprintln!(
-                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --catalog STORE FOLDER"
+                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE"
                     );
                     std::process::exit(2);
                 }
@@ -1019,6 +1031,11 @@ pub fn run() {
                             }
                             Launch::Overview(Some(path)) => app.scan_root(path, cx),
                             Launch::Overview(None) => {}
+                            Launch::Backups(repository, password) => {
+                                app.page = Page::Backups;
+                                app.saved_backup.repository = Some(repository);
+                                app.saved_backup.password = Some(password);
+                            }
                             Launch::Catalog(store, root) => {
                                 app.page = Page::Catalog;
                                 app.saved_catalog.store = Some(store);
