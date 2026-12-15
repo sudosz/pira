@@ -441,8 +441,16 @@ fn folder_usage(
     } else {
         [0x2b3845, 0x3e5164, 0x536c81, 0x6e879a, 0x8ca0ad, 0xa8b6c0]
     };
+    let partial = this
+        .scan
+        .as_ref()
+        .is_some_and(|scan| scan.cancelled || scan.truncated || scan.error_count > 0);
     let block = panel(p).child(heading("Space by folder", p)).child(label(
-        "Indexed logical size · open a folder to inspect its files",
+        if partial {
+            "Partial scan · only indexed bytes shown. Unindexed sizes are unknown."
+        } else {
+            "Indexed logical size · open a folder to inspect its files"
+        },
         p.muted,
     ));
     let listed_size = root
@@ -545,6 +553,7 @@ fn folder_usage(
             folders,
             colors,
             &this.ring_navigation,
+            partial,
             cx,
         ));
     block
@@ -3291,6 +3300,16 @@ impl Render for Workspace {
         }
         div()
             .id("pira")
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                if this.page == Page::Overview
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && this.ring_navigation.dismiss_tip()
+                {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .key_context(
                 match (
                     self.page == Page::Files && self.scan.is_some(),

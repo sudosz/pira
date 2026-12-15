@@ -67,10 +67,60 @@ impl Segment {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TipTarget {
+    Pointer(usize),
+    Keyboard(usize),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Tips {
+    visible: Option<TipTarget>,
+    dismissed: Option<TipTarget>,
+    pointer_candidate: Option<usize>,
+}
+
+impl Tips {
+    fn dismiss(&mut self) -> bool {
+        // Switching from mouse to keyboard can trigger a prepaint before
+        // Escape bubbles to Overview. Retain the previously shown pointer
+        // tip while the pointer is still on that same segment.
+        if let Some(tip) = self
+            .visible
+            .take()
+            .or(self.pointer_candidate.map(TipTarget::Pointer))
+            .filter(|tip| Some(*tip) != self.dismissed)
+        {
+            self.dismissed = Some(tip);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn move_pointer(&mut self, next: Option<usize>) {
+        if self.pointer_candidate != next {
+            self.pointer_candidate = None;
+        }
+        if let Some(TipTarget::Pointer(index)) = self.dismissed
+            && next != Some(index)
+        {
+            self.dismissed = None;
+        }
+    }
+
+    fn reset_keyboard(&mut self) {
+        if matches!(self.dismissed, Some(TipTarget::Keyboard(_))) {
+            self.dismissed = None;
+        }
+    }
+}
+
 pub(crate) struct Navigation {
     focus: FocusHandle,
     choice: usize,
     active_pointer: Rc<Cell<bool>>,
+    tips: Rc<Cell<Tips>>,
 }
 
 impl Navigation {
@@ -79,7 +129,14 @@ impl Navigation {
             focus: cx.focus_handle().tab_stop(true),
             choice: 0,
             active_pointer: Rc::new(Cell::new(false)),
+            tips: Rc::default(),
         }
+    }
+    pub(crate) fn dismiss_tip(&self) -> bool {
+        let mut tips = self.tips.get();
+        let changed = tips.dismiss();
+        self.tips.set(tips);
+        changed
     }
 }
 
@@ -226,6 +283,7 @@ fn wrap_path(path: &Path, columns: usize, lines: usize) -> String {
 struct TipStyle {
     dark: bool,
     keyboard: bool,
+    partial: bool,
 }
 
 fn tooltip(segment: &Segment, root: &Path, style: TipStyle) -> impl IntoElement {
@@ -288,6 +346,13 @@ fn tooltip(segment: &Segment, root: &Path, style: TipStyle) -> impl IntoElement 
                     segment.share()
                 )),
         )
+        .when(style.partial, |tip| {
+            tip.child(
+                div()
+                    .text_size(px(11.))
+                    .child("Partial scan · unindexed sizes unknown"),
+            )
+        })
         .when(style.keyboard, |tip| {
             tip.child(
                 div()
@@ -314,6 +379,7 @@ pub(crate) fn chart(
     folders: &Folders,
     colors: ChartColors,
     nav: &Navigation,
+    partial: bool,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let ChartColors {
@@ -327,6 +393,7 @@ pub(crate) fn chart(
     let focus = nav.focus.clone();
     let keyboard_choice = nav.choice.min(count.saturating_sub(1));
     let pointer = nav.active_pointer.clone();
+    let tips = nav.tips.clone();
     let bounds = Rc::new(Cell::<Option<Bounds<Pixels>>>::new(None));
     let for_layout = bounds.clone();
     let for_paint = sectors.clone();
@@ -355,7 +422,8 @@ pub(crate) fn chart(
         .role(gpui::Role::Group)
         .aria_label("Folder usage chart")
         .aria_description(format!(
-            "{accessible_status}. Use arrows to inspect, Enter to open a folder."
+            "{accessible_status}. {}Use arrows to inspect, Enter to open a folder, Escape to dismiss details.",
+            if partial { "Partial scan. Unindexed sizes unknown. " } else { "" }
         ))
         .w_full()
         .h(px(224.))
@@ -369,10 +437,14 @@ pub(crate) fn chart(
                 return;
             }
             match event.keystroke.key.as_str() {
-                "left" | "up" => {
-                    this.ring_navigation.choice = (keyboard_choice + count - 1) % count
+                "left" | "up" | "right" | "down" => {
+                    let reverse = matches!(event.keystroke.key.as_str(), "left" | "up");
+                    this.ring_navigation.choice =
+                        (keyboard_choice + if reverse { count - 1 } else { 1 }) % count;
+                    let mut tips = this.ring_navigation.tips.get();
+                    tips.reset_keyboard();
+                    this.ring_navigation.tips.set(tips);
                 }
-                "right" | "down" => this.ring_navigation.choice = (keyboard_choice + 1) % count,
                 "enter" | "space" => {
                     if let Some(path) = for_keys[keyboard_choice].path.as_deref() {
                         open_in_files(this, path, window, cx);
@@ -410,14 +482,27 @@ pub(crate) fn chart(
                     for_layout.set(Some(bounds));
                     let clip = window.content_mask().bounds;
                     let mouse = window.mouse_position();
-                    let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
-                    let hover = (window.is_window_active()
+                    let focused = focus.is_focused(window);
+                    let keyboard = focused && window.last_input_was_keyboard();
+                    let mut tip_state = tips.get();
+                    tip_state.visible = None;
+                    if !focused {
+                        tip_state.reset_keyboard();
+                    }
+                    let pointer_at = (window.is_window_active()
                         && pointer.get()
                         && !window.last_input_was_touch()
-                        && !window.last_input_was_keyboard()
                         && clip.contains(&mouse))
                     .then(|| hit(&for_tip, bounds, mouse))
                     .flatten();
+                    if tip_state.pointer_candidate != pointer_at {
+                        tip_state.pointer_candidate = None;
+                    }
+                    let hover = if window.last_input_was_keyboard() {
+                        None
+                    } else {
+                        pointer_at
+                    };
                     let selected = if keyboard && keyboard_choice < for_tip.len() {
                         Some(keyboard_choice)
                     } else {
@@ -435,7 +520,16 @@ pub(crate) fn chart(
                         } else {
                             mouse
                         };
-                        if clip.contains(&anchor) {
+                        let target = if keyboard {
+                            TipTarget::Keyboard(index)
+                        } else {
+                            TipTarget::Pointer(index)
+                        };
+                        if clip.contains(&anchor) && tip_state.dismissed != Some(target) {
+                            tip_state.visible = Some(target);
+                            if let TipTarget::Pointer(index) = target {
+                                tip_state.pointer_candidate = Some(index);
+                            }
                             let margin = Edges::all(px(10.));
                             let mut overlay = anchored()
                                 .attach(
@@ -444,15 +538,16 @@ pub(crate) fn chart(
                                 )
                                 .offset(point(px(13.), px(13.)))
                                 .snap_to_window_with_margin(margin)
-                                .child(tooltip(segment, &path, TipStyle { dark, keyboard }))
+                                .child(tooltip(segment, &path, TipStyle { dark, keyboard, partial }))
                                 .into_any_element();
                             overlay.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
                             window.defer_draw(overlay, Point::default(), 1, None);
                         }
                     }
-                    (clip, hover, selected, pointer.clone())
+                    tips.set(tip_state);
+                    (clip, hover, selected, pointer.clone(), tips.clone())
                 },
-                move |bounds, (clip, hover, selected, pointer), window, _| {
+                move |bounds, (clip, hover, selected, pointer, tips), window, _| {
                     let r = radius(bounds);
                     if r <= 0. {
                         return;
@@ -484,6 +579,7 @@ pub(crate) fn chart(
                         }
                     }
                     let move_pointer = pointer.clone();
+                    let move_tips = tips.clone();
                     let for_hit = for_paint.clone();
                     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
                         if phase == DispatchPhase::Capture {
@@ -492,6 +588,9 @@ pub(crate) fn chart(
                                 .contains(&event.position)
                                 .then(|| hit(&for_hit, bounds, event.position))
                                 .flatten();
+                            let mut state = move_tips.get();
+                            state.move_pointer(next);
+                            move_tips.set(state);
                             if next != hover {
                                 window.refresh();
                             }
@@ -500,6 +599,9 @@ pub(crate) fn chart(
                     window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
                         if phase == DispatchPhase::Capture {
                             pointer.set(false);
+                            let mut state = tips.get();
+                            state.move_pointer(None);
+                            tips.set(state);
                             if hover.is_some() {
                                 window.refresh();
                             }
@@ -540,6 +642,29 @@ mod tests {
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn escape_suppresses_current_pointer_sector_until_reentry_and_preserves_keyboard_selection() {
+        let mut tips = Tips {
+            visible: Some(TipTarget::Pointer(2)),
+            dismissed: None,
+            pointer_candidate: Some(2),
+        };
+        tips.visible = None; // prepaint already switched to keyboard modality
+        assert!(tips.dismiss());
+        assert!(!tips.dismiss());
+        tips.move_pointer(Some(2));
+        assert!(matches!(tips.dismissed, Some(TipTarget::Pointer(2))));
+        tips.move_pointer(None);
+        assert!(tips.dismissed.is_none());
+
+        tips.visible = Some(TipTarget::Keyboard(3));
+        assert!(tips.dismiss());
+        tips.move_pointer(None);
+        assert!(matches!(tips.dismissed, Some(TipTarget::Keyboard(3))));
+        tips.reset_keyboard();
+        assert!(tips.dismissed.is_none());
+    }
 
     #[test]
     fn tooltip_shares_use_each_ring_scope_and_hits_ignore_gaps() {
