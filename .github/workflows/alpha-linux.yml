@@ -20,8 +20,8 @@ jobs:
         run: |
           python3 scripts/ci/verify-tree.py
           cargo fmt --all -- --check
-      - name: Install native Linux dependencies
-        run: bash scripts/ci/linux-deps.sh
+      - name: Install Linux compilation dependencies
+        run: bash scripts/ci/linux-deps.sh package
       - name: Build locked optimized binaries
         run: cargo build --release --locked -p pira-cli -p pira-desktop
       - name: Package and record build inputs
@@ -77,8 +77,12 @@ jobs:
         with:
           name: pira-linux-amd64-unsigned-${{ github.sha }}
           path: ${{ runner.temp }}/downloaded
-      - name: Install Linux runtime dependencies
-        run: bash scripts/ci/linux-deps.sh
+      - name: Install declared Linux runtime and smoke dependencies
+        run: |
+          cd "$RUNNER_TEMP/downloaded"
+          sha256sum --strict --check SHA256SUMS
+          grep -Fxq "commit=$GITHUB_SHA" BUILD-INFO.txt
+          bash "$GITHUB_WORKSPACE/scripts/ci/linux-deps.sh" consumer "$PWD"
       - name: Verify layout, hashes and native smoke test
         run: bash scripts/ci/verify-linux-package.sh "$RUNNER_TEMP/downloaded" "$GITHUB_SHA"
       - name: Summarize delivery gate
