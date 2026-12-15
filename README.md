@@ -96,7 +96,9 @@ Only UTF-8 file paths are supported in this preview.
 
 In the desktop **Catalog** view, choose the same indexed folder and private store.
 Search, filter and copy original paths from the saved snapshot without rescanning.
-Use the CLI refresh command above to rebuild the catalog.
+To rebuild from desktop, choose **Review refresh**, then **Scan and save index**.
+No scans start automatically. Cancel stops the refresh when possible; incomplete
+scans do not replace the previous catalog. The private store must already exist.
 
 
 ## What the results mean

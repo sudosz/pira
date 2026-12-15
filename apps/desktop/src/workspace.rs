@@ -120,7 +120,18 @@ pub struct SavedCatalog {
     pub category: Option<Category>,
     pub persian: bool,
     pub pending: bool,
+    pub refresh_confirm: bool,
+    pub refreshing: Option<Arc<AtomicBool>>,
+    pub refresh_result: Option<Result<catalog::Summary, String>>,
     pub result: Option<Result<(PathBuf, catalog::Results), String>>,
+}
+
+fn refresh_selected_catalog(
+    store: &Path,
+    root: &Path,
+    cancel: &AtomicBool,
+) -> std::io::Result<catalog::Summary> {
+    catalog::refresh(store, root, &ScanOptions::default(), false, cancel)
 }
 
 pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
@@ -237,6 +248,9 @@ impl Workspace {
                 category: None,
                 persian: false,
                 pending: false,
+                refresh_confirm: false,
+                refreshing: None,
+                refresh_result: None,
                 result: None,
             },
             cargo_name,
@@ -273,7 +287,8 @@ impl Workspace {
         }
     }
     pub fn choose_catalog_location(&mut self, store: bool, cx: &mut Context<Self>) {
-        if self.picker_open || self.saved_catalog.pending {
+        if self.picker_open || self.saved_catalog.pending || self.saved_catalog.refreshing.is_some()
+        {
             return;
         }
         self.picker_open = true;
@@ -304,6 +319,8 @@ impl Workspace {
                                 this.saved_catalog.root = Some(path);
                             }
                             this.saved_catalog.result = None;
+                            this.saved_catalog.refresh_result = None;
+                            this.saved_catalog.refresh_confirm = false;
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -321,7 +338,7 @@ impl Workspace {
 
     pub fn query_saved_catalog(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_catalog;
-        if model.pending || self.picker_open {
+        if model.pending || model.refreshing.is_some() || self.picker_open {
             return;
         }
         let (Some(root), Some(store)) = (model.root.clone(), model.store.clone()) else {
@@ -358,6 +375,51 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn start_catalog_refresh(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if !model.refresh_confirm || model.pending || model.refreshing.is_some() || self.picker_open
+        {
+            return;
+        }
+        let (Some(root), Some(store)) = (model.root.clone(), model.store.clone()) else {
+            return;
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        model.refresh_confirm = false;
+        model.refresh_result = None;
+        model.refreshing = Some(cancel.clone());
+        let job = cx.background_spawn(async move {
+            refresh_selected_catalog(&store, &root, &cancel).map_err(|err| {
+                if err.kind() == std::io::ErrorKind::Interrupted {
+                    "Refresh cancelled. The previous catalog was not replaced.".into()
+                } else {
+                    format!("Refresh did not complete: {err}")
+                }
+            })
+        });
+        cx.spawn(async move |weak, cx| {
+            let outcome = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_catalog;
+                model.refreshing = None;
+                if outcome.is_ok() {
+                    model.result = None;
+                }
+                model.refresh_result = Some(outcome);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn stop_catalog_refresh(&mut self, cx: &mut Context<Self>) {
+        if let Some(cancel) = &self.saved_catalog.refreshing {
+            cancel.store(true, Ordering::Relaxed);
+            cx.notify();
+        }
     }
 
     pub fn recover_cargo(
@@ -975,6 +1037,38 @@ pub fn run() {
 #[cfg(test)]
 mod catalog_view_tests {
     use super::*;
+
+    #[test]
+    fn cancelled_desktop_refresh_preserves_saved_results() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().join("root");
+        let store = area.path().join("store");
+        std::fs::create_dir(&root).unwrap();
+        let builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        let builder = {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
+            builder.mode(0o700);
+            builder
+        };
+        builder.create(&store).unwrap();
+        std::fs::write(root.join("original.txt"), b"old").unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = refresh_selected_catalog(&store, &root, &cancel).unwrap();
+        assert_eq!(first.entries, 1);
+        std::fs::write(root.join("new.txt"), b"new").unwrap();
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            refresh_selected_catalog(&store, &root, &cancel)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::Interrupted
+        );
+        let result = catalog::search(&store, &root, "", None, 50).unwrap();
+        assert_eq!(result.matches.len(), 1);
+        assert_eq!(result.matches[0].relative_path, "original.txt");
+    }
 
     #[test]
     fn clipboard_keeps_each_exact_path_and_rejects_escape() {

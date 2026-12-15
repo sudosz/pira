@@ -483,7 +483,7 @@ fn folder_usage(
 
 fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.saved_catalog;
-    let ready = !model.pending && !this.picker_open;
+    let ready = !model.pending && model.refreshing.is_none() && !this.picker_open;
     let mut paths = div().flex().flex_wrap().gap_3();
     for (store, title, location, id, button) in [
         (
@@ -530,7 +530,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
     let mut body = div().flex().flex_col().gap_4().child(paths);
     if model.root.is_none() || model.store.is_none() {
         return body.child(panel(p).child(label(
-            "Choose a folder and the private store created by pira catalog refresh. This view does not create an index or start a scan.",
+            "Choose a folder and an existing private store. Search a saved index or explicitly build one below.",
             p.muted,
         )));
     }
@@ -557,7 +557,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             model.category == category,
             move |this, _, _, cx| {
                 let model = &mut this.saved_catalog;
-                if !model.pending {
+                if !model.pending && model.refreshing.is_none() {
                     model.category = category;
                     model.result = None;
                     cx.notify();
@@ -573,7 +573,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .child(action("catalog-persian", if model.persian { "Persian matching: on" } else { "Persian matching: off" }, p, false,
                 |this, _, _, cx| {
                     let model = &mut this.saved_catalog;
-                    if !model.pending {
+                    if !model.pending && model.refreshing.is_none() {
                         model.persian = !model.persian;
                         model.result = None;
                         cx.notify();
@@ -582,6 +582,77 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .when(ready, |row| row.child(action("catalog-search", "Search catalog", p, true, |this, _, _, cx| this.query_saved_catalog(cx), cx)))
             .when(model.pending, |row| row.child(label("Reading saved index…", p.muted))))
         .child(label("Read-only search. Results are from the last refresh, not live file metadata. Up to 50 results by size.", p.muted)));
+    let mut refresh = panel(p).child(heading("Refresh this index", p)).child(label(
+        "Scans the selected folder only when you confirm. Saves relative names, categories and sizes in the private store, not file contents.",
+        p.muted,
+    ));
+    if let Some(cancel) = &model.refreshing {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            refresh = refresh.child(label("Cancelling…", p.muted));
+        } else {
+            refresh = refresh
+                .child(label("Scanning selected folder…", p.muted))
+                .child(action(
+                    "catalog-refresh-stop",
+                    "Cancel refresh",
+                    p,
+                    false,
+                    |this, _, _, cx| this.stop_catalog_refresh(cx),
+                    cx,
+                ));
+        }
+    } else if ready && model.refresh_confirm {
+        refresh = refresh
+            .child(label(
+                "The previous index is replaced only when a complete scan succeeds.",
+                p.text,
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "catalog-refresh-confirm",
+                        "Scan and save index",
+                        p,
+                        true,
+                        |this, _, _, cx| this.start_catalog_refresh(cx),
+                        cx,
+                    ))
+                    .child(action(
+                        "catalog-refresh-dismiss",
+                        "Not now",
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.saved_catalog.refresh_confirm = false;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            );
+    } else if ready {
+        refresh = refresh.child(action(
+            "catalog-refresh-review",
+            "Review refresh",
+            p,
+            false,
+            |this, _, _, cx| {
+                this.saved_catalog.refresh_confirm = true;
+                this.saved_catalog.refresh_result = None;
+                cx.notify();
+            },
+            cx,
+        ));
+    }
+    if let Some(outcome) = &model.refresh_result {
+        refresh = refresh.child(match outcome {
+            Ok(summary) => label(format!("Index updated · {} files", summary.entries), p.text),
+            Err(error) => label(error.clone(), p.text),
+        });
+    }
+    body = body.child(refresh);
     match &model.result {
         None => body,
         Some(Err(error)) => body.child(
@@ -1566,6 +1637,9 @@ impl Render for Workspace {
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.page != page {
+                            if this.page == Page::Catalog {
+                                this.saved_catalog.refresh_confirm = false;
+                            }
                             this.page = page;
                             this.file_inspection = None;
                             this.categories_open = false;
