@@ -1,36 +1,379 @@
 //! Read-only browsing of explicitly configured rclone remotes.
 //! Only direct SFTP and local fixture backends are currently allowed.
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
-    fs, io,
+    collections::BTreeMap,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
 };
-fn invalid(msg: &str) -> io::Error {
+
+const INPUT_LIMIT: u64 = 1024 * 1024;
+const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
+type Profile = BTreeMap<String, String>;
+
+fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg)
 }
-fn run(mut command: Command) -> io::Result<Value> {
-    let o = command.stdin(Stdio::null()).output()?;
-    if !o.status.success() {
-        return Err(io::Error::other(format!("rclone failed ({})", o.status)));
+
+fn regular(path: &Path) -> io::Result<()> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(invalid("expected a regular file, not a symlink"));
     }
-    serde_json::from_slice(&o.stdout).map_err(io::Error::other)
+    Ok(())
 }
-fn command(config: &Path) -> io::Result<Command> {
-    if !fs::symlink_metadata(config)?.is_file() {
-        return Err(invalid("config must be a regular file"));
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    regular(path)?;
+    let file = fs::File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("expected a regular file"));
     }
-    let mut c = Command::new("rclone");
+    let mut bytes = Vec::new();
+    file.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > INPUT_LIMIT {
+        return Err(invalid("configuration or host pin file is too large"));
+    }
+    Ok(bytes)
+}
+
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn profiles(config: &Path) -> io::Result<BTreeMap<String, Profile>> {
+    let bytes = read_bounded(config)?;
+    let source =
+        std::str::from_utf8(&bytes).map_err(|_| invalid("expected a plain UTF-8 rclone config"))?;
+    let mut parsed = BTreeMap::<String, Profile>::new();
+    let mut current = None;
+    for line in source.strip_prefix('\u{feff}').unwrap_or(source).lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with([';', '#']) {
+            continue;
+        }
+        if let Some(name) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            if name.is_empty()
+                || name.contains(['[', ']'])
+                || name.chars().any(char::is_control)
+                || parsed.insert(name.to_owned(), Profile::new()).is_some()
+            {
+                return Err(invalid("invalid or duplicate remote section"));
+            }
+            current = Some(name);
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| invalid("expected a plain rclone key=value config"))?;
+        let profile = current
+            .and_then(|name| parsed.get_mut(name))
+            .ok_or_else(|| invalid("missing remote section"))?;
+        let key = key.trim();
+        let value = value.trim();
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            || value.chars().any(char::is_control)
+            || profile.insert(key.to_owned(), value.to_owned()).is_some()
+        {
+            return Err(invalid("invalid or duplicate remote setting"));
+        }
+    }
+    Ok(parsed)
+}
+
+pub fn list(config: &Path) -> io::Result<Value> {
+    Ok(Value::Array(
+        profiles(config)?
+            .into_iter()
+            .filter(|(name, _)| safe_name(name))
+            .filter_map(|(name, profile)| {
+                profile
+                    .get("type")
+                    .map(|kind| json!({"name": name, "type": kind, "source": "file"}))
+            })
+            .collect(),
+    ))
+}
+
+/// Only safe-to-display names, and no connection or credential inspection.
+pub fn list_sftp(config: &Path) -> io::Result<Vec<String>> {
+    Ok(profiles(config)?
+        .into_iter()
+        .filter(|(name, profile)| {
+            safe_name(name) && profile.get("type").is_some_and(|kind| kind == "sftp")
+        })
+        .map(|(name, _)| name)
+        .collect())
+}
+
+fn valid_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.chars().any(char::is_control)
+        && !path.contains('\\')
+        && !path.split('/').any(|p| p == ".." || p == ".")
+}
+
+fn provider_path(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .filter(|value| !value.contains('$') && !value.chars().any(char::is_control))
+        .ok_or_else(|| invalid("unsupported path for the SFTP provider"))
+}
+
+fn identity_file(configured: &str) -> io::Result<PathBuf> {
+    let path = if let Some(relative) = configured.strip_prefix("~/") {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+            .ok_or_else(|| invalid("SFTP identity home directory is unavailable"))?;
+        PathBuf::from(home).join(relative)
+    } else {
+        PathBuf::from(configured)
+    };
+    if !path.is_absolute() {
+        return Err(invalid("SFTP identity file must have an absolute path"));
+    }
+    regular(&path)?;
+    fs::canonicalize(path)
+}
+
+fn checked_sftp(mut profile: Profile) -> io::Result<Profile> {
+    const ALLOWED: &[&str] = &[
+        "type",
+        "host",
+        "port",
+        "user",
+        "pass",
+        "key_file",
+        "key_file_pass",
+        "key_use_agent",
+        "description",
+    ];
+    if profile.get("type").is_none_or(|kind| kind != "sftp")
+        || profile.keys().any(|key| !ALLOWED.contains(&key.as_str()))
+    {
+        return Err(invalid("SFTP profile contains unsupported settings"));
+    }
+    profile.remove("description");
+    if !profile.get("host").is_some_and(|value| {
+        !value.is_empty()
+            && value.len() <= 253
+            && (value.parse::<std::net::Ipv6Addr>().is_ok()
+                || value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'))
+    }) {
+        return Err(invalid("SFTP requires an explicit hostname or address"));
+    }
+    if !profile.get("user").is_some_and(|value| !value.is_empty()) {
+        return Err(invalid("SFTP requires an explicit username"));
+    }
+    if profile
+        .get("port")
+        .is_some_and(|value| value.parse::<u16>().ok().is_none_or(|port| port == 0))
+    {
+        return Err(invalid("SFTP requires a valid port"));
+    }
+    for key in ["pass", "key_file_pass"] {
+        if profile.get(key).is_some_and(|value| {
+            !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        }) {
+            return Err(invalid("expected an obscured rclone credential"));
+        }
+    }
+    let agent = match profile.get("key_use_agent").map(String::as_str) {
+        Some("true") => true,
+        None | Some("false") => false,
+        _ => return Err(invalid("invalid SSH agent setting")),
+    };
+    if let Some(configured) = profile.get("key_file").filter(|value| !value.is_empty()) {
+        let key = identity_file(configured)?;
+        profile.insert("key_file".into(), provider_path(&key)?.to_owned());
+    } else if !agent && profile.get("pass").is_none_or(String::is_empty) {
+        return Err(invalid(
+            "select an SFTP password, identity file, or explicitly enable the SSH agent",
+        ));
+    }
+    if profile
+        .get("key_file_pass")
+        .is_some_and(|value| !value.is_empty())
+        && (agent || profile.get("key_file").is_none_or(String::is_empty))
+    {
+        return Err(invalid(
+            "an SFTP identity passphrase requires a private key file",
+        ));
+    }
+    Ok(profile)
+}
+
+/// Prepared locally from one immutable config read and one immutable pin-file read.
+/// Contains authentication material; intentionally not Debug or Serialize.
+pub struct PreparedSftp {
+    name: String,
+    profile: Profile,
+    pins: Vec<u8>,
+}
+
+impl PreparedSftp {
+    pub fn host(&self) -> &str {
+        &self.profile["host"]
+    }
+
+    pub fn port(&self) -> u16 {
+        self.profile
+            .get("port")
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(22)
+    }
+
+    pub fn browse(&self, path: &str) -> io::Result<Value> {
+        if !path.starts_with('/') || !valid_path(path) {
+            return Err(invalid("enter an explicit absolute SFTP directory"));
+        }
+        browse_prepared(&self.name, path, &self.profile, Some(&self.pins))
+    }
+}
+
+pub fn prepare_sftp(config: &Path, name: &str, known_hosts: &Path) -> io::Result<PreparedSftp> {
+    if !safe_name(name) {
+        return Err(invalid("invalid remote name"));
+    }
+    let mut options = profiles(config)?;
+    prepare_profile(
+        name,
+        options
+            .remove(name)
+            .ok_or_else(|| invalid("configured remote not found"))?,
+        known_hosts,
+    )
+}
+
+fn prepare_profile(name: &str, profile: Profile, known_hosts: &Path) -> io::Result<PreparedSftp> {
+    let profile = checked_sftp(profile)?;
+    let pins = read_bounded(known_hosts)?;
+    if pins.is_empty() {
+        return Err(invalid("known_hosts file must contain a verified host key"));
+    }
+    Ok(PreparedSftp {
+        name: name.into(),
+        profile,
+        pins,
+    })
+}
+
+fn run(mut command: Command, timeout: Duration) -> io::Result<Value> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = stdout
+            .take(OUTPUT_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = tx.send(result);
+    });
+    let stop = |child: &mut std::process::Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    let until = Instant::now() + timeout;
+    let bytes = match rx.recv_timeout(timeout) {
+        Ok(Ok(bytes)) if bytes.len() as u64 <= OUTPUT_LIMIT => bytes,
+        Ok(Ok(_)) => {
+            stop(&mut child);
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "remote listing exceeds the output limit",
+            ));
+        }
+        Ok(Err(error)) => {
+            stop(&mut child);
+            return Err(error);
+        }
+        Err(_) => {
+            stop(&mut child);
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "remote directory listing timed out",
+            ));
+        }
+    };
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => {
+                return Err(io::Error::other(
+                    "rclone could not list the remote directory",
+                ));
+            }
+            Ok(None) if Instant::now() < until => thread::sleep(Duration::from_millis(10)),
+            Ok(None) => {
+                stop(&mut child);
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "remote directory listing timed out",
+                ));
+            }
+            Err(error) => {
+                stop(&mut child);
+                return Err(error);
+            }
+        }
+    }
+    serde_json::from_slice(&bytes).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected remote directory listing",
+        )
+    })
+}
+
+fn browse_prepared(
+    name: &str,
+    path: &str,
+    profile: &Profile,
+    pins: Option<&[u8]>,
+) -> io::Result<Value> {
+    let mut dir = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        dir.permissions(fs::Permissions::from_mode(0o700));
+    }
+    let private = dir.prefix("pira-remote-").tempdir()?;
+    let config = private.path().join("config");
+    let mut file = tempfile::NamedTempFile::new_in(private.path())?;
+    writeln!(file, "[{name}]")?;
+    for (key, value) in profile {
+        writeln!(file, "{key} = {value}")?;
+    }
+    file.persist(&config)?;
+    let mut command = Command::new("rclone");
     for (key, _) in std::env::vars_os() {
         if key
             .to_string_lossy()
             .to_ascii_uppercase()
             .starts_with("RCLONE_")
         {
-            c.env_remove(key);
+            command.env_remove(key);
         }
     }
-    c.arg("--config").arg(fs::canonicalize(config)?).args([
+    command.arg("--config").arg(&config).args([
         "--contimeout",
         "10s",
         "--timeout",
@@ -40,76 +383,128 @@ fn command(config: &Path) -> io::Result<Command> {
         "--low-level-retries",
         "1",
     ]);
-    Ok(c)
+    if let Some(pins) = pins {
+        let pin_file = private.path().join("known_hosts");
+        fs::write(&pin_file, pins)?;
+        command
+            .arg("--sftp-known-hosts-file")
+            .arg(provider_path(&pin_file)?)
+            .args([
+                "--sftp-ssh=",
+                "--sftp-host-keys=",
+                "--sftp-pin-host-key=false",
+                "--sftp-server-command=",
+                "--sftp-subsystem=sftp",
+                "--sftp-shell-type=none",
+                "--sftp-disable-hashcheck",
+            ]);
+    }
+    command
+        .args(["lsjson", "--max-depth", "1", "--"])
+        .arg(format!("{name}:{path}"));
+    run(command, Duration::from_secs(45))
 }
-pub fn list(config: &Path) -> io::Result<Value> {
-    let mut c = command(config)?;
-    c.args(["listremotes", "--json", "--source", "file", "--exact"]);
-    run(c)
-}
+
 pub fn browse(
     config: &Path,
     name: &str,
     path: &str,
     known_hosts: Option<&Path>,
 ) -> io::Result<Value> {
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return Err(invalid("invalid remote name"));
+    if !safe_name(name) || !valid_path(path) {
+        return Err(invalid("invalid remote name or path"));
     }
-    if path.chars().any(char::is_control)
-        || path.contains('\\')
-        || path.split('/').any(|p| p == ".." || p == ".")
-    {
-        return Err(invalid("invalid remote path"));
-    }
-    let mut c = command(config)?;
-    c.args([
-        "listremotes",
-        "--json",
-        "--name",
-        name,
-        "--source",
-        "file",
-        "--exact",
-    ]);
-    let listed = run(c)?;
-    let matches = listed
-        .as_array()
-        .ok_or_else(|| invalid("unsupported rclone listremotes output"))?;
-    let entry = matches
-        .iter()
-        .find(|r| r["name"].as_str() == Some(name))
+    let profile = profiles(config)?
+        .remove(name)
         .ok_or_else(|| invalid("configured remote not found"))?;
-    let backend = entry["type"]
-        .as_str()
-        .ok_or_else(|| invalid("missing remote type"))?;
-    let mut c = command(config)?;
-    match backend {
-        "sftp" => {
-            let hosts = known_hosts.ok_or_else(|| invalid("SFTP requires a known_hosts file"))?;
-            if !fs::symlink_metadata(hosts)?.is_file() {
-                return Err(invalid("known_hosts must be a regular file"));
-            }
-            let hosts: PathBuf = fs::canonicalize(hosts)?;
-            c.arg("--sftp-known-hosts-file").arg(hosts).args([
-                "--sftp-ssh=",
-                "--sftp-host-keys=",
-                "--sftp-shell-type=none",
-                "--sftp-disable-hashcheck",
-            ]);
+    match profile.get("type").map(String::as_str) {
+        Some("sftp") => {
+            let pins = known_hosts.ok_or_else(|| invalid("SFTP requires a known_hosts file"))?;
+            let prepared = prepare_profile(name, profile, pins)?;
+            // Legacy CLI supports paths relative to the remote login directory.
+            browse_prepared(name, path, &prepared.profile, Some(&prepared.pins))
         }
-        "local" => {}
-        _ => {
-            return Err(invalid(
-                "only direct SFTP and local backends are implemented",
-            ));
+        Some("local") if profile.len() == 1 => browse_prepared(name, path, &profile, None),
+        _ => Err(invalid(
+            "only direct SFTP and plain local fixture backends are implemented",
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SIMPLE: &str = "[demo]\ntype = sftp\nhost = localhost\nport = 2222\nuser = example\npass = fixture_encoded\n";
+
+    #[test]
+    fn desktop_preparation_keeps_config_and_pins_snapshot_and_rejects_relative_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let pins = dir.path().join("verified");
+        fs::write(&config, format!("{SIMPLE}[local]\ntype = local\n")).unwrap();
+        fs::write(&pins, b"synthetic pins").unwrap();
+        assert_eq!(list_sftp(&config).unwrap(), ["demo"]);
+        let prepared = prepare_sftp(&config, "demo", &pins).unwrap();
+        fs::write(&config, SIMPLE.replace("localhost", "newhost")).unwrap();
+        fs::write(&pins, b"changed pins").unwrap();
+        assert_eq!(prepared.host(), "localhost");
+        assert_eq!(prepared.port(), 2222);
+        assert_eq!(prepared.pins, b"synthetic pins");
+        for path in ["", "path", "/child/..", "/child/./file"] {
+            assert_eq!(
+                prepared.browse(path).unwrap_err().kind(),
+                io::ErrorKind::InvalidInput
+            );
         }
     }
-    c.args(["lsjson", "--max-depth", "1", "--"])
-        .arg(format!("{name}:{path}"));
-    run(c)
+
+    #[test]
+    fn unsafe_and_ambiguous_profiles_fail_locally_without_secret_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        let pins = dir.path().join("verified");
+        fs::write(&pins, b"synthetic pins").unwrap();
+        for option in [
+            "server_command",
+            "subsystem",
+            "set_env",
+            "ssh",
+            "http_proxy",
+            "socks_proxy",
+            "pin_host_key",
+            "host_keys",
+            "known_hosts_file",
+            "pass",
+        ] {
+            fs::write(&config, format!("{SIMPLE}{option} = not_for_diagnostics\n")).unwrap();
+            let error = prepare_sftp(&config, "demo", &pins)
+                .err()
+                .expect("option refused");
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!error.to_string().contains("not_for_diagnostics"));
+        }
+        fs::write(&config, format!("{SIMPLE}[demo]\ntype = local\n")).unwrap();
+        assert!(prepare_sftp(&config, "demo", &pins).is_err());
+        fs::write(&config, "[demo]\ntype = local\n").unwrap();
+        assert!(prepare_sftp(&config, "demo", &pins).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn provider_response_is_bounded_by_time_and_size() {
+        let mut slow = Command::new("sleep");
+        slow.arg("5");
+        assert_eq!(
+            run(slow, Duration::from_millis(100)).unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+
+        let mut large = Command::new("head");
+        large.args(["-c", &(OUTPUT_LIMIT + 1).to_string(), "/dev/zero"]);
+        assert_eq!(
+            run(large, Duration::from_secs(5)).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }
