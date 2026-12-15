@@ -32,6 +32,7 @@ pub enum Page {
     Catalog,
     Backups,
     Remote,
+    Organizer,
 }
 impl Page {
     pub fn title(self) -> &'static str {
@@ -44,6 +45,7 @@ impl Page {
             Self::Health => "Health",
             Self::Tools => "Tools",
             Self::Remote => "Remote",
+            Self::Organizer => "Organizer",
             Self::Catalog => "Catalog",
             Self::Backups => "Backups",
         }
@@ -58,6 +60,7 @@ impl Page {
             Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
             Self::Remote => "Browse a verified SFTP host without changing its files.",
+            Self::Organizer => "Preview numbered names for selected files without changing them.",
             Self::Catalog => "Search saved file metadata without scanning your disk.",
             Self::Backups => {
                 "Inspect and restore saved snapshots from an existing local repository."
@@ -201,6 +204,7 @@ pub struct Workspace {
     pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
     pub remote: crate::remote_browser::RemoteBrowser,
+    pub organizer: crate::organizer::Organizer,
     pub saved_catalog: SavedCatalog,
     pub saved_backup: crate::saved_backup::SavedBackup,
     pub cargo_name: Entity<SearchInput>,
@@ -285,6 +289,7 @@ impl Workspace {
             inspector_epoch: 0,
             cleanup: None,
             remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
+            organizer: crate::organizer::Organizer::new(appearance.dark, cx),
             saved_catalog: SavedCatalog {
                 root: None,
                 store: None,
@@ -1087,6 +1092,8 @@ impl Workspace {
                 &self.cargo_receipt,
                 &self.saved_catalog.query,
                 &self.saved_catalog.store_input,
+                &self.organizer.prefix,
+                &self.organizer.first,
                 &self.saved_backup.target,
                 &self.saved_backup.source,
             ] {
@@ -1123,6 +1130,7 @@ impl Workspace {
 }
 pub fn run() {
     enum Launch {
+        Organizer(crate::organizer::Selection),
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
         Remote(PathBuf, PathBuf),
@@ -1131,6 +1139,21 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        Some(flag) if flag == "--organize" => {
+            let folder = args.next().map(PathBuf::from);
+            let files = args
+                .map(|arg| arg.into_string())
+                .collect::<Result<Vec<_>, _>>();
+            match (folder, files) {
+                (Some(folder), Ok(files)) if !files.is_empty() && files.len() <= 256 => {
+                    Launch::Organizer(crate::organizer::Selection { folder, files })
+                }
+                _ => {
+                    eprintln!("Usage: pira-desktop --organize FOLDER FILE...");
+                    std::process::exit(2);
+                }
+            }
+        }
         Some(flag)
             if flag == "--remote"
                 || flag == "--compare"
@@ -1183,6 +1206,10 @@ pub fn run() {
                         window.focus(&focus, cx);
                         let mut app = Workspace::new(bundled_fonts, focus, cx);
                         match launch {
+                            Launch::Organizer(selection) => {
+                                app.page = Page::Organizer;
+                                app.organizer.selection = Some(selection);
+                            }
                             Launch::Remote(config, pins) => {
                                 app.page = Page::Remote;
                                 app.remote.config = Some(config);

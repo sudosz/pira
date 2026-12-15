@@ -483,6 +483,221 @@ fn folder_usage(
     }
 }
 
+fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use pira_core::organize::{Order, Status};
+    let model = &this.organizer;
+    let ready = !this.picker_open && !model.pending;
+    let picker = panel(p)
+        .child(heading("Selected files", p))
+        .child(label(
+            model
+                .selection
+                .as_ref()
+                .map(|selected| format!("{} in one folder", selected.files.len()))
+                .unwrap_or_else(|| "No files selected".into()),
+            p.text,
+        ))
+        .when_some(model.selection.as_ref(), |section, selected| {
+            section
+                .child(label(typography::path_label(&selected.folder), p.muted))
+                .child(div().flex().flex_wrap().gap_2().children(
+                    selected.files.iter().take(6).map(|name| {
+                        div()
+                            .px_2()
+                            .py_1()
+                            .rounded(px(5.))
+                            .bg(rgb(p.active))
+                            .child(label(typography::path_label(Path::new(name)), p.muted))
+                    }),
+                ))
+                .when(selected.files.len() > 6, |section| {
+                    section.child(label(
+                        "All selected files will appear in the preview.",
+                        p.muted,
+                    ))
+                })
+        })
+        .when(ready, |section| {
+            section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "organizer-select",
+                        "Choose files",
+                        p,
+                        false,
+                        |this, _, _, cx| this.choose_organizer_files(cx),
+                        cx,
+                    ))
+                    .when(model.selection.is_some(), |row| {
+                        row.child(action(
+                            "organizer-clear",
+                            "Clear selection",
+                            p,
+                            false,
+                            |this, _, _, cx| {
+                                this.organizer.selection = None;
+                                this.organizer.clear_preview();
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                    }),
+            )
+        });
+    let mut body = div().flex().flex_col().gap_4().child(picker);
+    if model.pending {
+        return body.child(panel(p).child(label(
+            "Checking the selected files and occupied names…",
+            p.muted,
+        )));
+    }
+    if model.selection.is_some() {
+        body = body.child(
+            panel(p)
+                .child(heading("Numbered names", p))
+                .child(label(
+                    "Keep the original last extension. No rename or cleanup is run.",
+                    p.muted,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(220.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(label("PREFIX", p.dim))
+                                .child(model.prefix.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(150.))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(label("FIRST NUMBER", p.dim))
+                                .child(model.first.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action(
+                            "organizer-order-name",
+                            "Name order",
+                            p,
+                            model.order == Order::Name,
+                            |this, _, _, cx| {
+                                this.organizer.set_order(Order::Name);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .child(action(
+                            "organizer-order-picked",
+                            "Picked order",
+                            p,
+                            model.order == Order::Selection,
+                            |this, _, _, cx| {
+                                this.organizer.set_order(Order::Selection);
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .when(ready, |row| {
+                            row.child(action(
+                                "organizer-preview",
+                                "Preview names",
+                                p,
+                                true,
+                                |this, _, _, cx| this.preview_organizer_names(cx),
+                                cx,
+                            ))
+                        }),
+                ),
+        );
+    }
+    if let Some(result) = &model.result {
+        body = match result {
+            Err(error) => body.child(
+                panel(p)
+                    .child(heading("Could not preview", p))
+                    .child(label(error.clone(), p.text)),
+            ),
+            Ok(preview) => body.child(
+                panel(p)
+                    .child(heading("Proposed names", p))
+                    .child(label(
+                        format!(
+                            "{} proposed · {} occupied · {} unchanged",
+                            preview.proposed_count,
+                            preview.collision_count,
+                            preview.unchanged_count
+                        ),
+                        p.text,
+                    ))
+                    .child(label(
+                        "This is a preview only. Names on disk have not changed.",
+                        p.muted,
+                    ))
+                    .children(preview.rows.iter().map(|row| {
+                        let (status, detail) = match &row.status {
+                            Status::Proposed => ("PROPOSED", None),
+                            Status::Unchanged => ("UNCHANGED", None),
+                            Status::Collision { occupied_by } => (
+                                "OCCUPIED",
+                                Some(
+                                    occupied_by
+                                        .iter()
+                                        .map(|name| typography::path_label(Path::new(name)))
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                ),
+                            ),
+                        };
+                        div()
+                            .border_t_1()
+                            .border_color(rgb(p.border))
+                            .pt_3()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_3()
+                                    .child(div().w(px(96.)).child(label(status, p.dim)))
+                                    .child(div().flex_1().min_w(px(140.)).child(label(
+                                        typography::path_label(Path::new(&row.source)),
+                                        p.muted,
+                                    )))
+                                    .child(div().flex_1().min_w(px(140.)).child(label(
+                                        typography::path_label(Path::new(&row.proposed_name)),
+                                        p.text,
+                                    ))),
+                            )
+                            .when_some(detail, |row, names| {
+                                row.child(label(format!("Occupied by {names}"), p.muted))
+                            })
+                    })),
+            ),
+        };
+    }
+    body
+}
+
 fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::saved_backup::{Location, PAGE_SIZE};
     let model = &this.saved_backup;
@@ -1923,6 +2138,7 @@ impl Render for Workspace {
             (7, Page::Catalog, "08"),
             (8, Page::Backups, "09"),
             (9, Page::Remote, "10"),
+            (10, Page::Organizer, "11"),
         ] {
             nav = nav.child(
                 div()
@@ -1962,6 +2178,9 @@ impl Render for Workspace {
                             }
                             if this.page == Page::Backups {
                                 this.saved_backup.dismiss_review();
+                            }
+                            if this.page == Page::Organizer {
+                                this.organizer.clear_preview();
                             }
                             this.page = page;
                             this.file_inspection = None;
@@ -2052,8 +2271,10 @@ impl Render for Workspace {
                             .child(label(self.page.description(), p.muted)),
                     )
                     .when(
-                        !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote)
-                            && self.cancel.is_none()
+                        !matches!(
+                            self.page,
+                            Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                        ) && self.cancel.is_none()
                             && !self.picker_open,
                         |header| {
                             header.child(action(
@@ -2077,8 +2298,10 @@ impl Render for Workspace {
                         ))
                     })
                     .when(
-                        !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote)
-                            && self.cancel.is_none()
+                        !matches!(
+                            self.page,
+                            Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                        ) && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),
                         |d| {
@@ -2098,7 +2321,10 @@ impl Render for Workspace {
                     ),
             )
             .when(
-                !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote),
+                !matches!(
+                    self.page,
+                    Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                ),
                 |layout| {
                     layout.child(
                         div()
@@ -2526,6 +2752,7 @@ impl Render for Workspace {
                 }
                 body = body.child(capacity).child(smart_panel(self, p, cx));
             }
+            Page::Organizer => body = body.child(organizer_panel(self, p, cx)),
             Page::Remote => body = body.child(remote_panel::render(self, p, cx)),
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),

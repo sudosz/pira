@@ -119,6 +119,10 @@ files will move out of the way. This is conservative screening, not a guarantee
 that a future rename can succeed. Pira never renames, deletes or creates a file
 in this workflow.
 
+For the desktop preview, open **Organizer** and choose files from one folder.
+Set the prefix and first number, then choose an order and preview the names.
+Editing these inputs clears the earlier preview. Nothing is renamed.
+
 ### Review one Python cache on Linux
 
 ```sh
