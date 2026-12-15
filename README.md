@@ -1,77 +1,61 @@
 # Pira
 
-**Make room for what matters.**
+**See what takes up space before you change anything.**
 
-Pira is a native, local-first storage workspace written in Rust and GPUI. It is built to help you understand what occupies your drives before you change anything.
+Pira is a native storage workspace for inspecting folders, finding duplicate candidates, and comparing two locations. It runs locally, with no account, and leaves your files untouched when you scan.
 
-> **Early development alpha.** Pira is not a production-ready cleaner. Cleanup is currently preview-only. Windows and macOS are targets, not verified releases.
+[Try the alpha](#try-the-alpha) · [Platform support](docs/platform-support.md)
 
-![Pira overview in dark mode, using synthetic sparse-file fixtures](docs/screenshots/overview-dark.png)
+![Pira on Linux: sortable file list with the metadata inspector open on a sample archive](docs/screenshots/files-details.jpg)
 
-[Light appearance](docs/screenshots/overview-light.png) · [File view](docs/screenshots/files.png)
+## Try the alpha
 
-## Try the development build
-
-Install Rust and the native [GPUI prerequisites](https://gpui.rs/docs/installation/), then:
+There are no public installer releases yet. To try the latest experimental desktop build from source, install Git, Rust and the [GPUI system prerequisites](https://gpui.rs/docs/installation/), then run:
 
 ```sh
-git clone https://github.com/sudosz/pira.git
+git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop -- /path/to/folder
 ```
 
-Or use the standalone CLI:
+Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results; click a column heading to sort or the **ⓘ** button for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. The sidebar has Light/Dark and Reduce Motion controls.
+
+### What works today
+
+| Desktop | Command line |
+| --- | --- |
+| Folder scan, storage totals and categories | Scan, exact-content duplicate candidates, cleanup preview |
+| Sortable file results and read-only file details | Metadata snapshots and diffs, verified copy to a new destination |
+| Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
+| Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
+
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. The file list is based on a scan, not a live browser. Search, directory navigation, wider cleanup execution, and signed installers are separate milestones.
+
+### CLI quick start
+
+The CLI does not require GPUI.
 
 ```sh
 cargo install --locked --path apps/cli
 pira scan /path/to/folder
 pira duplicates /path/to/folder
 pira clean /path/to/folder --dry-run
-pira snapshot /path/to/folder inventory.json
-pira diff before.json after.json
-pira copy source.zip destination.zip
 pira compare /path/to/first /path/to/second
-pira packages
-pira doctor
 ```
 
-The scanner does not follow symbolic links by default. Logical size is not reclaimable space. The cleanup preview never deletes files. Copy refuses to overwrite an existing destination. The inventory snapshot records metadata, not file contents; it is not a backup.
+Run `pira --help` for all commands. See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 
-In the desktop app, choose the first folder, open **Compare**, then choose the second folder. You can also launch directly with `cargo run --locked -p pira-desktop -- --compare FIRST SECOND`. Comparison checks file paths and sizes; it does not change either folder or treat matching sizes as proof of equal contents. Links and other excluded entries are not compared. The sidebar can turn off decorative transitions.
+## What the results mean
 
-The CLI also supports local encrypted backup and verified restore through **restic**, and read-only listing of direct SFTP remotes through **rclone** with a pinned `known_hosts` file. These tools are optional; run `pira backup --help` or `pira remote --help` for their interfaces. The backup repository and password file must be outside the source folder. Use a fresh restore destination; inspect it before using it if restore reports an error. Remote writes are not enabled.
-
-## Optional Linux alpha tools
-
-- `pira sync SRC DST` is a read-only preview. After reviewing paths and sizes, repeat the same command with `--approve TOKEN` to copy only missing, non-hidden regular files directly inside the source. It does not recurse, overwrite, mirror or delete, and refuses a changed plan. Requires kernel and filesystem support for scoped file opening and anonymous temporary files.
-- `pira quarantine-cargo PROJECT file.d` previews one generated dep-info file directly under a conventional Cargo `target/debug`. To move it after review, repeat with `--approve TOKEN`. `pira restore-cargo PROJECT RECEIPT` restores it if the name is still free. Quarantine is reversible, not a space-reclamation claim. It refuses an active Cargo build and is not a general cache cleaner.
-- `pira packages` lists installed packages through dpkg or pacman. The pacman provider can show orphan candidates with `--orphans`; Pira does not remove or update packages.
-
-## Linux alpha packaging
-
-On Debian/Ubuntu with the native build prerequisites, run:
-
-```sh
-cargo build --release --locked -p pira-cli -p pira-desktop
-bash scripts/package-linux.sh /path/to/empty/output
-(cd /path/to/empty/output && sha256sum -c SHA256SUMS)
-```
-
-The script creates an unsigned local Debian package and tar archive, with application launcher, icon and license notices. Pira CI builds and smoke-tests these unsigned Linux artifacts after source, dependency and Linux checks pass. The separate cross-platform merge gate still requires Windows and macOS. See [CI and release dry-runs](docs/ci.md). The workflow does not create a public release. The artifacts are alpha builds, not stable installers for Windows or macOS.
+- **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.
+- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Scans do not follow symbolic links by default.
+- **Compare** checks paths and sizes. An equal size does not prove equal contents. Inventory snapshots are metadata, not backups.
+- **Cleanup suggestions** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine only moves a narrowly scoped build artifact after explicit review.
 
 ## Development
 
-```sh
-cargo fmt --all -- --check
-cargo test --locked
-cargo clippy --locked --all-targets -- -D warnings
-cargo check --locked -p pira-desktop
-# Optional integration tests, with restic and rclone on PATH:
-cargo test --locked -p pira-cli --test cli -- --ignored
-```
-
-The CLI and core can build without GPUI. Signed release packages are not yet available.
+[Changelog](CHANGELOG.md) · [CI and packaging](docs/ci.md)
 
 ## License
 
-MIT OR Apache-2.0, at your option, for original Pira code. Third-party dependencies retain their own licenses.
+Original Pira code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party dependencies and [bundled fonts](apps/desktop/fonts/SOURCES.md) retain their own terms.
