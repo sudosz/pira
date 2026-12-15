@@ -383,6 +383,7 @@ fn category_chip(
 
 fn folder_usage(
     root: &crate::folders::Folder,
+    folders: &crate::folders::Folders,
     dark: bool,
     p: Palette,
     cx: &Context<Workspace>,
@@ -403,24 +404,9 @@ fn folder_usage(
             sum.saturating_add(size.bytes)
         });
     let other = root.total.bytes.saturating_sub(listed_size);
-    let mut strip = div()
-        .flex()
-        .w_full()
-        .h(px(16.))
-        .overflow_hidden()
-        .rounded(px(4.));
     let mut list = div().flex().flex_col();
     for (index, (path, size)) in root.largest.iter().enumerate() {
         let color = shades[index];
-        if size.bytes > 0 {
-            strip = strip.child(
-                div()
-                    .h_full()
-                    .flex_none()
-                    .w(relative(size.bytes as f32 / root.total.bytes.max(1) as f32))
-                    .bg(rgb(color)),
-            );
-        }
         let caption = typography::path_label(path);
         let target = path.clone();
         list = list.child(
@@ -453,9 +439,7 @@ fn folder_usage(
                         .font_weight(FontWeight::SEMIBOLD),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = Page::Files;
-                    this.set_files_folder(Some(target.clone()), cx);
-                    cx.notify();
+                    crate::folder_rings::open_in_files(this, &target, cx);
                 })),
         );
     }
@@ -464,13 +448,6 @@ fn folder_usage(
         ("Other folders", other, p.border),
     ] {
         if bytes > 0 {
-            strip = strip.child(
-                div()
-                    .h_full()
-                    .flex_none()
-                    .w(relative(bytes as f32 / root.total.bytes.max(1) as f32))
-                    .bg(rgb(color)),
-            );
             list = list.child(
                 div()
                     .flex()
@@ -478,13 +455,21 @@ fn folder_usage(
                     .justify_between()
                     .px_2()
                     .py_1()
-                    .child(label(title, p.muted))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(color)))
+                            .child(label(title, p.muted)),
+                    )
                     .child(label(human_bytes(bytes), p.muted)),
             );
         }
     }
     if root.total.bytes > 0 {
-        block = block.child(strip);
+        block = block.child(crate::folder_rings::chart(root, folders, shades, p.dim, p.border, cx))
+            .child(label("Inner ring: folders at the scanned root. Outer ring: their largest subfolders. The list below works with the keyboard.", p.muted));
     }
     if root.total.files == 0 {
         block.child(label(
@@ -1364,12 +1349,10 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
-                    if let Some(root) = self
-                        .folders
-                        .as_ref()
-                        .and_then(|index| index.get(Path::new("")))
+                    if let Some(index) = self.folders.as_ref()
+                        && let Some(root) = index.get(Path::new(""))
                     {
-                        body = body.child(folder_usage(root, self.dark, p, cx));
+                        body = body.child(folder_usage(root, index, self.dark, p, cx));
                     }
                     let mut largest = panel(p)
                         .child(heading("Largest files", p))

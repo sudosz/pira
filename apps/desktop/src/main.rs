@@ -2,7 +2,9 @@
 mod appearance;
 mod brand;
 mod file_filter;
+mod folder_rings;
 mod folders;
+mod ring_math;
 mod search_input;
 mod table_order;
 mod typography;
