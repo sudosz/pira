@@ -145,7 +145,11 @@ enum Command {
         undo: Option<String>,
     },
     /// Save a storage inventory, not file contents.
-    Snapshot { root: PathBuf, output: PathBuf },
+    Snapshot {
+        root: PathBuf,
+        /// Destination path; must be valid UTF-8 for the JSON receipt.
+        output: PathBuf,
+    },
     /// Record or read local space totals, never file details.
     History {
         #[arg(long)]
@@ -427,6 +431,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             undo,
         } => organize::rename_receipt(&folder, &receipt, undo.as_deref())?,
         Command::Snapshot { root, output } => {
+            // Validate the receipt path before scanning or persisting anything.
+            let report_path = output.to_str().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "snapshot output path must be valid UTF-8",
+                )
+            })?;
             let data = Snapshot::from(&scan::scan(&root, &ScanOptions::default(), &cancel)?);
             let parent = output
                 .parent()
@@ -437,7 +448,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tmp.flush()?;
             tmp.as_file().sync_all()?;
             tmp.persist_noclobber(&output).map_err(|e| e.error)?;
-            serde_json::json!({"snapshot": output, "complete":data.complete})
+            serde_json::json!({"snapshot": report_path, "complete": data.complete})
         }
         Command::History { store, action } => match action {
             HistoryAction::Record { root } => {

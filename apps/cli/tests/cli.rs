@@ -64,6 +64,55 @@ fn cli_compare_reports_metadata_without_touching_either_folder() {
 }
 
 #[test]
+fn cli_snapshot_reports_a_created_file_and_never_overwrites_it() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().join("scan");
+    let output = area.path().join("گزارش.json");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file.txt"), b"abc").unwrap();
+    let report = json(run(&["snapshot", path(&root), path(&output)]));
+    assert_eq!(report["snapshot"], path(&output));
+    assert_eq!(report["complete"], true);
+    let original = fs::read(&output).unwrap();
+    let snapshot: pira_core::snapshot::Snapshot = serde_json::from_slice(&original).unwrap();
+    assert_eq!(snapshot.files.values().copied().collect::<Vec<_>>(), [3]);
+
+    fs::write(root.join("file.txt"), b"longer").unwrap();
+    let failed = run(&["snapshot", path(&root), path(&output)]);
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert_eq!(fs::read(output).unwrap(), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_snapshot_rejects_non_utf8_output_without_creating_a_file() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().join("scan");
+    let output = area.path().join(OsStr::from_bytes(b"snapshot-\xff.json"));
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join("file.txt"), b"abc").unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_pira"))
+        .arg("snapshot")
+        .arg(&root)
+        .arg(&output)
+        .output()
+        .unwrap();
+
+    assert!(!result.status.success());
+    assert!(
+        !output.exists(),
+        "failed command still created the snapshot"
+    );
+    assert!(result.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(stderr.contains("snapshot output path must be valid UTF-8"));
+    assert!(!stderr.contains("panicked"));
+}
+
+#[test]
 #[ignore = "requires a restic executable on PATH"]
 fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     let area = tempfile::tempdir().unwrap();
