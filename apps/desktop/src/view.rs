@@ -2,7 +2,7 @@ use crate::{
     file_filter::CATEGORIES,
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
-    workspace::{FileInspection, Page, Workspace},
+    workspace::{FileInspection, Page, Workspace, catalog_clipboard_path},
 };
 use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
@@ -127,7 +127,7 @@ fn heading(text: impl Into<gpui::SharedString>, p: Palette) -> Div {
         .child(text.into())
 }
 fn action(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     text: &'static str,
     p: Palette,
     primary: bool,
@@ -478,6 +478,190 @@ fn folder_usage(
         ))
     } else {
         block.child(list)
+    }
+}
+
+fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let model = &this.saved_catalog;
+    let ready = !model.pending && !this.picker_open;
+    let mut paths = div().flex().flex_wrap().gap_3();
+    for (store, title, location, id, button) in [
+        (
+            false,
+            "Indexed folder",
+            model.root.as_deref(),
+            "catalog-root",
+            "Choose indexed folder",
+        ),
+        (
+            true,
+            "Private store",
+            model.store.as_deref(),
+            "catalog-store",
+            "Choose private store",
+        ),
+    ] {
+        paths = paths.child(
+            panel(p)
+                .flex_1()
+                .min_w(px(225.))
+                .child(heading(title, p))
+                .child(
+                    label(
+                        location
+                            .map(typography::path_label)
+                            .unwrap_or_else(|| "Not selected".into()),
+                        p.muted,
+                    )
+                    .truncate(),
+                )
+                .when(ready, |slot| {
+                    slot.child(action(
+                        id,
+                        button,
+                        p,
+                        false,
+                        move |this, _, _, cx| this.choose_catalog_location(store, cx),
+                        cx,
+                    ))
+                }),
+        );
+    }
+    let mut body = div().flex().flex_col().gap_4().child(paths);
+    if model.root.is_none() || model.store.is_none() {
+        return body.child(panel(p).child(label(
+            "Choose a folder and the private store created by pira catalog refresh. This view does not create an index or start a scan.",
+            p.muted,
+        )));
+    }
+    let mut filters = div().flex().flex_wrap().gap_2();
+    for (id, (category, title)) in [
+        (None, "All types"),
+        (Some(Category::Document), "Documents"),
+        (Some(Category::Image), "Images"),
+        (Some(Category::Video), "Video"),
+        (Some(Category::Audio), "Audio"),
+        (Some(Category::Archive), "Archives"),
+        (Some(Category::Source), "Source"),
+        (Some(Category::Executable), "Executables"),
+        (Some(Category::Temporary), "Temporary"),
+        (Some(Category::Other), "Other"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        filters = filters.child(action(
+            ("catalog-type", id),
+            title,
+            p,
+            model.category == category,
+            move |this, _, _, cx| {
+                let model = &mut this.saved_catalog;
+                if !model.pending {
+                    model.category = category;
+                    model.result = None;
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+    }
+    body = body.child(panel(p).child(heading("Search saved files", p))
+        .child(model.query.clone())
+        .child(filters)
+        .child(div().flex().flex_wrap().gap_2()
+            .child(action("catalog-persian", if model.persian { "Persian matching: on" } else { "Persian matching: off" }, p, false,
+                |this, _, _, cx| {
+                    let model = &mut this.saved_catalog;
+                    if !model.pending {
+                        model.persian = !model.persian;
+                        model.result = None;
+                        cx.notify();
+                    }
+                }, cx))
+            .when(ready, |row| row.child(action("catalog-search", "Search catalog", p, true, |this, _, _, cx| this.query_saved_catalog(cx), cx)))
+            .when(model.pending, |row| row.child(label("Reading saved index…", p.muted))))
+        .child(label("Read-only search. Results are from the last refresh, not live file metadata. Up to 50 results by size.", p.muted)));
+    match &model.result {
+        None => body,
+        Some(Err(error)) => body.child(
+            panel(p)
+                .child(heading("Could not search the saved index", p))
+                .child(label(error.clone(), p.muted)),
+        ),
+        Some(Ok((root, result))) => {
+            let summary = &result.summary;
+            let mut list = panel(p)
+                .child(heading(
+                    format!(
+                        "{} shown · {} indexed",
+                        result.matches.len(),
+                        summary.entries
+                    ),
+                    p,
+                ))
+                .child(label(
+                    format!(
+                        "Last refresh: {}",
+                        indexed_modified(u64::try_from(summary.indexed_unix_secs).ok())
+                    ),
+                    p.dim,
+                ))
+                .when(summary.truncated || summary.error_count != 0, |card| {
+                    card.child(label(
+                        format!(
+                            "Partial index · {} scan errors{}",
+                            summary.error_count,
+                            if summary.truncated {
+                                " · scan limit reached"
+                            } else {
+                                ""
+                            }
+                        ),
+                        p.text,
+                    ))
+                });
+            if result.matches.is_empty() {
+                list = list.child(label("No saved files match this search.", p.muted));
+            }
+            for (i, hit) in result.matches.iter().enumerate() {
+                list = list.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .py_2()
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .child(div().min_w_0().flex_1().child(file_row(
+                            Path::new(&hit.relative_path),
+                            table_order::category_label(hit.category).into(),
+                            hit.logical_bytes,
+                            p,
+                        )))
+                        .when_some(
+                            catalog_clipboard_path(root, &hit.relative_path),
+                            |row, path| {
+                                row.child(action(
+                                    ("catalog-copy", i),
+                                    "Copy path",
+                                    p,
+                                    false,
+                                    move |this, _, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            path.clone(),
+                                        ));
+                                        this.message = "Original catalog path copied.".into();
+                                        cx.notify();
+                                    },
+                                    cx,
+                                ))
+                            },
+                        ),
+                );
+            }
+            body.child(list)
+        }
     }
 }
 
@@ -1351,6 +1535,7 @@ impl Render for Workspace {
             (4, Page::Compare, "05"),
             (5, Page::Tools, "06"),
             (6, Page::Health, "07"),
+            (7, Page::Catalog, "08"),
         ] {
             nav = nav.child(
                 div()
@@ -1455,16 +1640,19 @@ impl Render for Workspace {
                             )
                             .child(label(self.page.description(), p.muted)),
                     )
-                    .when(self.cancel.is_none() && !self.picker_open, |header| {
-                        header.child(action(
-                            "choose",
-                            "Choose folder",
-                            p,
-                            true,
-                            |this, _, _, cx| this.choose(cx),
-                            cx,
-                        ))
-                    })
+                    .when(
+                        self.page != Page::Catalog && self.cancel.is_none() && !self.picker_open,
+                        |header| {
+                            header.child(action(
+                                "choose",
+                                "Choose folder",
+                                p,
+                                true,
+                                |this, _, _, cx| this.choose(cx),
+                                cx,
+                            ))
+                        },
+                    )
                     .when(self.cancel.is_some(), |d| {
                         d.child(action(
                             "cancel",
@@ -1476,7 +1664,10 @@ impl Render for Workspace {
                         ))
                     })
                     .when(
-                        self.cancel.is_none() && !self.picker_open && self.root.is_some(),
+                        self.page != Page::Catalog
+                            && self.cancel.is_none()
+                            && !self.picker_open
+                            && self.root.is_some(),
                         |d| {
                             d.child(action(
                                 "rescan",
@@ -1493,31 +1684,33 @@ impl Render for Workspace {
                         },
                     ),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .rounded(px(5.))
-                    .px_3()
-                    .py_2()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .child(label("LOCATION", p.dim))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .child(
-                                self.root
-                                    .as_ref()
-                                    .map(|r| typography::path_label(r))
-                                    .unwrap_or_else(|| "No folder selected".into()),
-                            ),
-                    ),
-            );
+            .when(self.page != Page::Catalog, |layout| {
+                layout.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .rounded(px(5.))
+                        .px_3()
+                        .py_2()
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .child(label("LOCATION", p.dim))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(13.))
+                                .child(
+                                    self.root
+                                        .as_ref()
+                                        .map(|r| typography::path_label(r))
+                                        .unwrap_or_else(|| "No folder selected".into()),
+                                ),
+                        ),
+                )
+            });
         match self.page {
             Page::Overview => {
                 if let Some(s) = &self.scan {
@@ -1917,6 +2110,7 @@ impl Render for Workspace {
                 }
                 body = body.child(capacity).child(smart_panel(self, p, cx));
             }
+            Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
                 body = body.child(
                     panel(p)

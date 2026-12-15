@@ -94,6 +94,10 @@ Run `refresh` to see filesystem changes. By default, incomplete scans leave the 
 snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
 Only UTF-8 file paths are supported in this preview.
 
+In the desktop **Catalog** view, choose the same indexed folder and private store.
+Search, filter and copy original paths from the saved snapshot without rescanning.
+Use the CLI refresh command above to rebuild the catalog.
+
 
 ## What the results mean
 

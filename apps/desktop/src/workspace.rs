@@ -6,6 +6,7 @@ use gpui::{
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
+    catalog,
     classify::Category,
     compare, duplicate, health, plan, providers,
     scan::{self, Entry, Scan, ScanOptions},
@@ -28,6 +29,7 @@ pub enum Page {
     Compare,
     Health,
     Tools,
+    Catalog,
 }
 impl Page {
     pub fn title(self) -> &'static str {
@@ -39,6 +41,7 @@ impl Page {
             Self::Compare => "Compare",
             Self::Health => "Health",
             Self::Tools => "Tools",
+            Self::Catalog => "Catalog",
         }
     }
     pub fn description(self) -> &'static str {
@@ -50,6 +53,7 @@ impl Page {
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
+            Self::Catalog => "Search saved file metadata without scanning your disk.",
         }
     }
 }
@@ -109,6 +113,30 @@ fn recovery_operation(root: &Path, action: RecoveryAction) -> std::io::Result<Re
     }
 }
 
+pub struct SavedCatalog {
+    pub root: Option<PathBuf>,
+    pub store: Option<PathBuf>,
+    pub query: Entity<SearchInput>,
+    pub category: Option<Category>,
+    pub persian: bool,
+    pub pending: bool,
+    pub result: Option<Result<(PathBuf, catalog::Results), String>>,
+}
+
+pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
+    // The database is read-only here. Never let a malformed relative path point
+    // outside the selected root, or use a normalized search key as file identity.
+    let candidate = Path::new(relative);
+    if candidate.as_os_str().is_empty()
+        || !candidate
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+    {
+        return None;
+    }
+    root.join(candidate).into_os_string().into_string().ok()
+}
+
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
@@ -125,6 +153,7 @@ pub struct Workspace {
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
+    pub saved_catalog: SavedCatalog,
     pub cargo_name: Entity<SearchInput>,
     pub cargo_receipt: Entity<SearchInput>,
     pub recovery_pending: bool,
@@ -167,6 +196,13 @@ impl Workspace {
             cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. pira.d", cx));
         let cargo_receipt = cx
             .new(|cx| SearchInput::with_placeholder(appearance.dark, "Paste a saved receipt", cx));
+        let catalog_query =
+            cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. report or گزارش", cx));
+        cx.observe(&catalog_query, |this, _, cx| {
+            this.saved_catalog.result = None;
+            cx.notify();
+        })
+        .detach();
         cx.observe(&cargo_name, |_, _, cx| cx.notify()).detach();
         cx.observe(&cargo_receipt, |_, _, cx| cx.notify()).detach();
         cx.observe(&smart_input, |_, _, cx| cx.notify()).detach();
@@ -194,6 +230,15 @@ impl Workspace {
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
+            saved_catalog: SavedCatalog {
+                root: None,
+                store: None,
+                query: catalog_query,
+                category: None,
+                persian: false,
+                pending: false,
+                result: None,
+            },
             cargo_name,
             cargo_receipt,
             recovery_pending: false,
@@ -227,6 +272,94 @@ impl Workspace {
             message: "Choose a location to begin. No background scanning.".into(),
         }
     }
+    pub fn choose_catalog_location(&mut self, store: bool, cx: &mut Context<Self>) {
+        if self.picker_open || self.saved_catalog.pending {
+            return;
+        }
+        self.picker_open = true;
+        cx.notify();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(
+                if store {
+                    "Select the private catalog store"
+                } else {
+                    "Select the indexed folder"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = picker.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.picker_open = false;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            if store {
+                                this.saved_catalog.store = Some(path);
+                            } else {
+                                this.saved_catalog.root = Some(path);
+                            }
+                            this.saved_catalog.result = None;
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => {
+                        this.message =
+                            "Folder picker unavailable. You can launch with --catalog STORE FOLDER."
+                                .into()
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn query_saved_catalog(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if model.pending || self.picker_open {
+            return;
+        }
+        let (Some(root), Some(store)) = (model.root.clone(), model.store.clone()) else {
+            return;
+        };
+        let query = model.query.read(cx).query().to_owned();
+        let mode = if model.persian {
+            catalog::SearchMode::Persian
+        } else {
+            catalog::SearchMode::Literal
+        };
+        let category = model.category;
+        model.result = None;
+        model.pending = true;
+        let expected_query = query.clone();
+        let job = cx.background_spawn(async move {
+            (|| {
+                let root = std::path::absolute(root)?;
+                let found = catalog::search_with_mode(&store, &root, &query, category, 50, mode)?;
+                Ok::<_, std::io::Error>((root, found))
+            })()
+            .map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            let outcome = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_catalog;
+                model.pending = false;
+                if model.query.read(cx).query() == expected_query {
+                    model.result = Some(outcome);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn recover_cargo(
         &mut self,
         target: PathBuf,
@@ -732,7 +865,11 @@ impl Workspace {
                 field.dark = self.dark;
                 cx.notify();
             });
-            for input in [&self.cargo_name, &self.cargo_receipt] {
+            for input in [
+                &self.cargo_name,
+                &self.cargo_receipt,
+                &self.saved_catalog.query,
+            ] {
                 input.update(cx, |field, cx| {
                     field.dark = self.dark;
                     cx.notify();
@@ -765,20 +902,28 @@ impl Workspace {
     }
 }
 pub fn run() {
+    enum Launch {
+        Overview(Option<PathBuf>),
+        Compare(PathBuf, PathBuf),
+        Catalog(PathBuf, PathBuf),
+    }
     let mut args = std::env::args_os().skip(1);
-    let first = args.next();
-    let (root, compare) = if first.as_deref().is_some_and(|s| s == "--compare") {
-        match (args.next(), args.next(), args.next()) {
-            (Some(left), Some(right), None) => {
-                (Some(PathBuf::from(left)), Some(PathBuf::from(right)))
-            }
-            _ => {
-                eprintln!("Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT");
-                std::process::exit(2);
+    let launch = match args.next() {
+        Some(flag) if flag == "--compare" || flag == "--catalog" => {
+            match (args.next(), args.next(), args.next()) {
+                (Some(a), Some(b), None) if flag == "--catalog" => {
+                    Launch::Catalog(a.into(), b.into())
+                }
+                (Some(a), Some(b), None) => Launch::Compare(a.into(), b.into()),
+                _ => {
+                    eprintln!(
+                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --catalog STORE FOLDER"
+                    );
+                    std::process::exit(2);
+                }
             }
         }
-    } else {
-        (first.map(PathBuf::from), None)
+        path => Launch::Overview(path.map(PathBuf::from)),
     };
     gpui_platform::application()
         .with_assets(crate::brand::BrandAssets)
@@ -804,14 +949,19 @@ pub fn run() {
                         let focus = cx.focus_handle();
                         window.focus(&focus, cx);
                         let mut app = Workspace::new(bundled_fonts, focus, cx);
-                        match (root, compare) {
-                            (Some(left), Some(right)) => {
+                        match launch {
+                            Launch::Compare(left, right) => {
                                 app.page = Page::Compare;
                                 app.root = Some(left.clone());
                                 app.compare_folders(left, right, cx);
                             }
-                            (Some(path), None) => app.scan_root(path, cx),
-                            _ => {}
+                            Launch::Overview(Some(path)) => app.scan_root(path, cx),
+                            Launch::Overview(None) => {}
+                            Launch::Catalog(store, root) => {
+                                app.page = Page::Catalog;
+                                app.saved_catalog.store = Some(store);
+                                app.saved_catalog.root = Some(root);
+                            }
                         }
                         app
                     })
@@ -820,6 +970,24 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod catalog_view_tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_keeps_each_exact_path_and_rejects_escape() {
+        let root = std::env::current_dir().unwrap();
+        let first = catalog_clipboard_path(&root, "کوییز-۱.pdf").unwrap();
+        let second = catalog_clipboard_path(&root, "كوييز-۱.pdf").unwrap();
+        assert_eq!(Path::new(&first), root.join("کوییز-۱.pdf"));
+        assert_eq!(Path::new(&second), root.join("كوييز-۱.pdf"));
+        assert_ne!(first, second);
+        assert!(catalog_clipboard_path(&root, "../outside.txt").is_none());
+        assert!(catalog_clipboard_path(&root, root.to_str().unwrap()).is_none());
+        assert!(catalog_clipboard_path(&root, "").is_none());
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
