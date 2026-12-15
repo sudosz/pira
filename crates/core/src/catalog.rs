@@ -341,12 +341,14 @@ mod tests {
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let store = root.path().join("private");
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        {
+        let builder = {
             use std::os::unix::fs::DirBuilderExt;
+            let mut builder = builder;
             builder.mode(0o700);
-        }
+            builder
+        };
         builder.create(&store).unwrap();
         (root, store)
     }
@@ -414,13 +416,10 @@ mod tests {
         assert!(refresh(&store, root, &normal, false, &cancel).is_err());
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn malformed_paths_roll_back_and_symlink_sidecars_are_refused() {
-        use std::{
-            ffi::OsStr,
-            os::unix::{ffi::OsStrExt, fs::symlink},
-        };
+    fn malformed_paths_roll_back() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
         let (root, store) = fixture();
         let root = root.path();
         fs::write(root.join("keep.txt"), b"before").unwrap();
@@ -433,6 +432,23 @@ mod tests {
             search(&store, root, "keep", None, 50).unwrap().matches[0].logical_bytes,
             6
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlink_sidecars() {
+        use std::os::unix::fs::symlink;
+        let (root, store) = fixture();
+        let root = root.path();
+        fs::write(root.join("keep.txt"), b"before").unwrap();
+        refresh(
+            &store,
+            root,
+            &ScanOptions::default(),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
         let (_, _, path) = database_path(&store, root).unwrap();
         let sidecar = path.with_file_name(format!(
             "{}-journal",

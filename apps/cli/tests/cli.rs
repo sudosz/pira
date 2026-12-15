@@ -395,12 +395,14 @@ fn cli_catalog_search_uses_last_snapshot_and_keeps_incomplete_refresh_opt_in() {
     let root = tempfile::tempdir().unwrap();
     let area = tempfile::tempdir().unwrap();
     let store = area.path().join("index");
-    let mut builder = fs::DirBuilder::new();
+    let builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let builder = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
         builder.mode(0o700);
-    }
+        builder
+    };
     builder.create(&store).unwrap();
     fs::write(root.path().join("Overview.TXT"), b"contents").unwrap();
     fs::write(root.path().join("other.png"), b"img").unwrap();
