@@ -1,5 +1,5 @@
 //! Linux reviewed persistence of complete default-scan aggregates already in memory.
-use super::{Sample, sample_from_scan, sampled_time, save_sample};
+use super::{Sample, sample_from_scan, sampled_time, save_sample, scope_identity};
 use crate::scan::{self, Scan, ScanOptions};
 use rustix::fs::{self as nix, CWD, Mode, OFlags, ResolveFlags};
 use std::{
@@ -59,6 +59,7 @@ impl Anchor {
 pub struct CompleteCapture {
     scope: Anchor,
     sample: Sample,
+    scope_identity: String,
 }
 
 pub fn scan_for_history(
@@ -70,11 +71,16 @@ pub fn scan_for_history(
     let capture = pinned.and_then(|scope| {
         let current = Anchor::open(&scan.root, false).ok()?;
         let sample = sample_from_scan(&scan, sampled_time().ok()?, None);
+        let scope_identity = scope_identity(&scope.path, &scope.handle.metadata().ok()?);
         (scope.path == scan.root
             && scope.id == current.id
             && sample.comparable()
             && scan.excluded_directories == 0)
-            .then_some(CompleteCapture { scope, sample })
+            .then_some(CompleteCapture {
+                scope,
+                sample,
+                scope_identity,
+            })
     });
     Ok((scan, capture))
 }
@@ -128,7 +134,12 @@ impl CompleteCapture {
         // reviewed directory, even if its lexical path changes at this point.
         let anchored_store =
             PathBuf::from(format!("/proc/self/fd/{}", review.store.handle.as_raw_fd()));
-        save_sample(&anchored_store, &review.scope.path, &self.sample)?;
+        save_sample(
+            &anchored_store,
+            &review.scope.path,
+            &self.sample,
+            Some(&self.scope_identity),
+        )?;
         Ok(&self.sample)
     }
 }
@@ -203,6 +214,38 @@ mod tests {
             fs::read(&source).unwrap(),
             b"a different and longer live file"
         );
+    }
+
+    #[test]
+    fn completed_capture_and_normal_record_share_only_the_original_scope_identity() {
+        let area = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        private(store.path());
+        let scope = area.path().join("common-location");
+        fs::create_dir(&scope).unwrap();
+        fs::write(scope.join("a"), b"old").unwrap();
+        let stop = AtomicBool::new(false);
+        let (_, capture) = scan_for_history(&scope, &stop).unwrap();
+        let capture = capture.unwrap();
+        capture
+            .save(capture.prepare(&scope, store.path()).unwrap())
+            .unwrap();
+
+        fs::write(scope.join("b"), b"xx").unwrap();
+        super::super::record(store.path(), &scope, &stop).unwrap();
+        fs::rename(&scope, area.path().join("previous-location")).unwrap();
+        fs::create_dir(&scope).unwrap();
+        fs::write(scope.join("c"), b"a different workspace").unwrap();
+        let (_, replacement) = scan_for_history(&scope, &stop).unwrap();
+        let replacement = replacement.unwrap();
+        replacement
+            .save(replacement.prepare(&scope, store.path()).unwrap())
+            .unwrap();
+        let points = super::super::list(store.path(), &scope).unwrap();
+
+        assert_eq!(points.len(), 3);
+        assert_eq!(points[1].logical_change_bytes, Some(2));
+        assert_eq!(points[2].logical_change_bytes, None);
     }
 
     #[test]

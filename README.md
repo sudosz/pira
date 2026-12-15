@@ -258,6 +258,10 @@ In the desktop **Space history** view, choose that exact sampled folder and the
 existing private history store, then select **Read saved history**. The 20 latest
 samples show logical and allocated bytes separately and label incomplete totals.
 Logical change is shown only between neighboring complete, comparable samples.
+On Unix, a replaced folder at the same path or an older record without a saved
+scope hint breaks the comparison, not the list of totals. The private records
+keep an opaque scope hint, not raw filesystem identifiers; it is not a durable
+media identifier. Other platforms continue to compare by the selected path.
 On Linux, desktop can also save a completed Overview scan already in memory.
 Choose its same scope and a private store outside that scope, review the
 captured totals and original time, then select **Save sample**. The save does
