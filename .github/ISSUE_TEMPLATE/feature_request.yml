@@ -1,0 +1,23 @@
+name: Feature request
+description: Explain a storage task Pira could make easier
+title: "[Feature] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Tell us where you get stuck and what you do today.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What would a good result look like?
+      description: Include the platforms, local or remote source, and typical number of files if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: boundaries
+    attributes:
+      label: Safety or privacy constraints
+      description: If files could change, describe the review, recovery or opt-in behavior you would expect.

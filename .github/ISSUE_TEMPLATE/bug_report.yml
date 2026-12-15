@@ -1,0 +1,54 @@
+name: Bug report
+description: Report a reproducible problem with Pira
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use a disposable test folder where possible. Remove real user paths, credentials,
+        server names and backup identifiers from screenshots and logs. Do not disclose
+        vulnerabilities here; see [SECURITY.md](https://github.com/sudosz/pira/security/policy).
+  - type: input
+    id: version
+    attributes:
+      label: Pira version or commit
+      placeholder: "For source builds, run git rev-parse --short HEAD"
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system, architecture and install method
+      placeholder: "Ubuntu 24.04, x86-64, built from source; X11 at 100% scale"
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where it happens
+      options:
+        - Desktop
+        - Command line
+        - Both
+        - Build or packaging
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include a minimal folder layout or command, and say if you can reproduce it on a fresh folder.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+      description: For scan problems, say whether the result was incomplete or had permission warnings.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Optional redacted logs or screenshots
+      description: Share only the relevant excerpt. Do not attach your real scan/export data.

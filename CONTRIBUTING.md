@@ -1,0 +1,17 @@
+# Contributing to Pira
+
+Start with the [bug form](https://github.com/sudosz/pira/issues/new?template=bug_report.yml) or [feature form](https://github.com/sudosz/pira/issues/new?template=feature_request.yml) for proposed behavior changes. Use [private reporting](SECURITY.md) for vulnerabilities.
+
+Pira is a Rust workspace. The CLI and core do not need a display server; the native desktop needs the [GPUI dependencies](https://gpui.rs/docs/installation/).
+
+```sh
+cargo fmt --all -- --check
+cargo test --locked --workspace
+cargo clippy --locked --workspace --all-targets -- -D warnings
+# Optional integration tests, with restic and rclone on PATH:
+cargo test --locked -p pira-cli --test cli -- --ignored
+```
+
+Keep commits focused and independently buildable. For UI changes, include native screenshots from synthetic folders and check keyboard navigation, compact windows, and reduced motion. For filesystem behavior, include a reproduction for denied permissions, links, cancellation or stale input when relevant. Never run cleanup or overwrite tests on real data.
+
+Update the public README, platform support, and the Unreleased changelog when they affect how someone installs, uses, or trusts Pira. Don't make test or release claims beyond what was verified. See [CI and packaging](docs/ci.md) for workflow boundaries.

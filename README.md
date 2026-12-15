@@ -4,7 +4,7 @@
 
 Pira is a native storage workspace for inspecting folders, finding duplicate candidates, and comparing two locations. It runs locally, with no account, and leaves your files untouched when you scan.
 
-[Try the alpha](#try-the-alpha) · [Platform support](docs/platform-support.md)
+[Try the alpha](#try-the-alpha) · [Platform support](docs/platform-support.md) · [Report a bug](https://github.com/sudosz/pira/issues/new?template=bug_report.yml)
 
 ![Pira on Linux: sortable file list with the metadata inspector open on a sample archive](docs/screenshots/files-details.jpg)
 
@@ -54,7 +54,7 @@ Run `pira --help` for all commands. See [optional tools and safety](docs/optiona
 
 ## Development
 
-[Changelog](CHANGELOG.md) · [CI and packaging](docs/ci.md)
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [CI and packaging](docs/ci.md) · [Security](SECURITY.md)
 
 ## License
 
