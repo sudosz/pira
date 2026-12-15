@@ -1,6 +1,7 @@
 //! One explicit read-only SFTP request at a time. The reviewed snapshot, not a
 //! mutable file path, is the authority for a connection and its host keys.
 use crate::{
+    remote_bookmarks::{self, Bookmark},
     search_input::SearchInput,
     workspace::{Page, Workspace},
 };
@@ -47,13 +48,13 @@ fn check_local(path: &Path, kind: LocalFile) -> Outcome<()> {
     Ok(())
 }
 
-fn folder_allowed(path: &str) -> bool {
+pub(super) fn folder_allowed(path: &str) -> bool {
     path.len() <= 4096
         && path.starts_with('/')
         && (path == "/" || path[1..].split('/').all(valid_name))
 }
 
-fn valid_name(name: &str) -> bool {
+pub(super) fn valid_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(['/', '\\'])
         && !name.chars().any(|ch| ch.is_control()
@@ -111,17 +112,75 @@ fn browse_error(error: io::Error) -> &'static str {
     }
 }
 
+fn in_scope(root: &str, path: &str) -> bool {
+    folder_allowed(root)
+        && folder_allowed(path)
+        && (root == "/"
+            || path == root
+            || path
+                .strip_prefix(root)
+                .is_some_and(|suffix| suffix.starts_with('/')))
+}
+
 pub struct Selection {
     pub profile: String,
+    pub bookmark_label: Option<String>,
+    pub root: String,
+    config: PathBuf,
+    pins: PathBuf,
     pub connection: Arc<PreparedSftp>,
     pub folder: String,
     pub items: Option<Vec<Item>>,
+}
+
+impl Selection {
+    pub fn can_go_up(&self) -> bool {
+        self.items.is_some() && self.folder != self.root && in_scope(&self.root, &self.folder)
+    }
+}
+
+fn prepare_selection(
+    config: PathBuf,
+    pins: PathBuf,
+    profile: String,
+    root: String,
+    saved: Option<Bookmark>,
+) -> Outcome<Selection> {
+    check_local(&config, LocalFile::Config)?;
+    check_local(&pins, LocalFile::Pins)?;
+    let config =
+        std::path::absolute(config).map_err(|_| "Could not resolve the chosen config path.")?;
+    let pins =
+        std::path::absolute(pins).map_err(|_| "Could not resolve the chosen host keys path.")?;
+    let connection = remote::prepare_sftp(&config, &profile, &pins)
+        .map_err(|_| "Cannot prepare this profile. Check the configuration, identity and verified known_hosts file.")?;
+    if saved
+        .as_ref()
+        .is_some_and(|saved| saved.trust != connection.review_fingerprint())
+    {
+        return Err(
+            "This bookmark's host, login or verified keys changed. Verify them independently, then review and save a new bookmark.",
+        );
+    }
+    Ok(Selection {
+        profile,
+        config,
+        pins,
+        folder: root.clone(),
+        root,
+        bookmark_label: saved.map(|bookmark| bookmark.label),
+        connection: Arc::new(connection),
+        items: None,
+    })
 }
 
 pub struct RemoteBrowser {
     pub config: Option<PathBuf>,
     pub pins: Option<PathBuf>,
     pub input: Entity<SearchInput>,
+    pub bookmark_name: Entity<SearchInput>,
+    pub bookmarks: Option<Vec<Bookmark>>,
+    pub remove_bookmark: Option<usize>,
     pub profiles: Vec<String>,
     pub page: usize,
     pub selection: Option<Selection>,
@@ -137,6 +196,10 @@ impl RemoteBrowser {
             pins: None,
             input: cx
                 .new(|cx| SearchInput::with_placeholder(dark, "Absolute folder (default: /)", cx)),
+            bookmark_name: cx
+                .new(|cx| SearchInput::with_placeholder(dark, "e.g. Studio archive", cx)),
+            bookmarks: None,
+            remove_bookmark: None,
             profiles: Vec::new(),
             page: 0,
             selection: None,
@@ -156,6 +219,10 @@ impl RemoteBrowser {
         self.change_profile();
         self.profiles.clear();
         self.input.update(cx, |input, cx| input.reset(window, cx));
+        self.bookmark_name
+            .update(cx, |input, cx| input.reset(window, cx));
+        self.bookmarks = None;
+        self.remove_bookmark = None;
         // A launched provider may finish after navigation. Do not resurrect its
         // credentials or listing, even if Remote is opened again meanwhile.
         self.discard = true;
@@ -293,16 +360,128 @@ impl Workspace {
         }
         self.run_remote(
             "Reviewing local profile and host keys…",
+            move || prepare_selection(config, pins, profile, folder, None),
+            |state, review| {
+                state.page = 0;
+                state.selection = Some(review);
+            },
+            cx,
+        );
+    }
+
+    pub fn load_remote_bookmarks(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_ready() || self.remote.selection.is_some() {
+            return;
+        }
+        self.remote.remove_bookmark = None;
+        self.run_remote(
+            "Reading local bookmarks…",
+            || remote_bookmarks::list().map_err(|_| "Could not read private local bookmarks."),
+            |state, bookmarks| state.bookmarks = Some(bookmarks),
+            cx,
+        );
+    }
+
+    pub fn open_remote_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.remote_ready() || self.remote.selection.is_some() {
+            return;
+        }
+        let Some(item) = self
+            .remote
+            .bookmarks
+            .as_ref()
+            .and_then(|items| items.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        self.remote.remove_bookmark = None;
+        self.run_remote(
+            "Reviewing saved connection locally…",
             move || {
-                check_local(&config, LocalFile::Config)?;
-                check_local(&pins, LocalFile::Pins)?;
-                let connection = remote::prepare_sftp(&config, &profile, &pins)
-                    .map_err(|_| "Cannot prepare this profile. Check the configuration, identity and verified known_hosts file.")?;
-                Ok(Selection { profile, connection: Arc::new(connection), folder, items: None })
+                prepare_selection(
+                    item.config.clone(),
+                    item.pins.clone(),
+                    item.profile.clone(),
+                    item.root.clone(),
+                    Some(item),
+                )
             },
             |state, review| {
                 state.page = 0;
                 state.selection = Some(review);
+            },
+            cx,
+        );
+    }
+
+    pub fn save_remote_bookmark(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_ready() {
+            return;
+        }
+        let Some(review) = self.remote.selection.as_ref() else {
+            return;
+        };
+        let label = self.remote.bookmark_name.read(cx).query().trim().to_owned();
+        let item = Bookmark {
+            label,
+            config: review.config.clone(),
+            pins: review.pins.clone(),
+            profile: review.profile.clone(),
+            root: review.root.clone(),
+            trust: review.connection.review_fingerprint(),
+        };
+        self.run_remote(
+            "Saving local bookmark…",
+            move || {
+                remote_bookmarks::save(&item).map_err(|error| match error.kind() {
+                    io::ErrorKind::AlreadyExists => "That bookmark name is already in use. It was not overwritten.",
+                    io::ErrorKind::InvalidData => "Enter a plain bookmark name of up to 64 UTF-8 bytes. The references must be absolute local paths.",
+                    _ => "Could not save the bookmark. Check private local storage and the 32-bookmark limit.",
+                })?;
+                Ok(item.label)
+            },
+            |state, name| {
+                if let Some(review) = state.selection.as_mut() {
+                    review.bookmark_label = Some(name);
+                }
+                state.bookmarks = None;
+                state.notice = Some("Bookmark saved locally. No connection was started.");
+            },
+            cx,
+        );
+    }
+
+    pub fn remove_remote_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.remote_ready() || self.remote.selection.is_some() {
+            return;
+        }
+        let Some(bookmark) = self
+            .remote
+            .bookmarks
+            .as_ref()
+            .and_then(|items| items.get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if self.remote.remove_bookmark != Some(index) {
+            self.remote.remove_bookmark = Some(index);
+            cx.notify();
+            return;
+        }
+        self.remote.remove_bookmark = None;
+        self.run_remote(
+            "Removing local bookmark…",
+            move || {
+                remote_bookmarks::remove(&bookmark)
+                    .map_err(|_| "Could not remove this bookmark. Reload local bookmarks.")?;
+                remote_bookmarks::list()
+                    .map_err(|_| "Bookmark removed, but the local list could not reload.")
+            },
+            |state, bookmarks| {
+                state.bookmarks = Some(bookmarks);
+                state.notice = Some("Bookmark removed. Connection files were not changed.");
             },
             cx,
         );
@@ -317,7 +496,7 @@ impl Workspace {
         };
         let folder = match direction {
             Browse::Current => review.folder.clone(),
-            Browse::Parent if review.items.is_some() && review.folder != "/" => {
+            Browse::Parent if review.can_go_up() => {
                 let (parent, _) = review
                     .folder
                     .rsplit_once('/')
@@ -341,6 +520,9 @@ impl Workspace {
             }
             _ => return,
         };
+        if !in_scope(&review.root, &folder) {
+            return;
+        }
         let connection = review.connection.clone();
         review.folder.clone_from(&folder);
         review.items = None;
@@ -402,6 +584,64 @@ mod tests {
         );
         assert_eq!(entries[2].child("/"), None);
         assert_eq!(entries[2].bytes, Some(42));
+    }
+
+    #[test]
+    fn scope_respects_exact_components_without_parent_traversal() {
+        for path in ["/data", "/data/ب", "/data/one/two"] {
+            assert!(in_scope("/data", path));
+        }
+        for path in [
+            "/",
+            "/data2",
+            "/database/child",
+            "/data/..",
+            "/data/child/../../other",
+        ] {
+            assert!(!in_scope("/data", path));
+        }
+        assert!(in_scope("/", "/data"));
+    }
+
+    #[test]
+    fn bookmark_pin_changes_need_fresh_review_but_password_rotation_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let config = temp.path().join("rclone.conf");
+        let pins = temp.path().join("known_hosts");
+        let settings =
+            "[example]\ntype = sftp\nhost = 127.0.0.1\nuser = local_test\npass = first_secret\n";
+        fs::write(&config, settings).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::write(&pins, b"synthetic first pin contents").unwrap();
+        let original = remote::prepare_sftp(&config, "example", &pins).unwrap();
+        let item = Bookmark {
+            label: "Synthetic".into(),
+            config: config.clone(),
+            pins: pins.clone(),
+            profile: "example".into(),
+            root: "/local".into(),
+            trust: original.review_fingerprint(),
+        };
+        let open = |item: Bookmark| {
+            prepare_selection(
+                config.clone(),
+                pins.clone(),
+                "example".into(),
+                "/local".into(),
+                Some(item),
+            )
+        };
+        fs::write(&config, settings.replace("first_secret", "second_secret")).unwrap();
+        assert_eq!(open(item.clone()).ok().unwrap().folder, "/local");
+        fs::write(&pins, b"synthetic replacement pin").unwrap();
+        assert!(open(item.clone()).err().unwrap().contains("changed"));
+        fs::write(&pins, b"synthetic first pin contents").unwrap();
+        fs::write(&config, settings.replace("local_test", "changed_login")).unwrap();
+        assert!(open(item).err().unwrap().contains("changed"));
     }
 
     #[test]

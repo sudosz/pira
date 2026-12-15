@@ -239,6 +239,24 @@ impl PreparedSftp {
             .unwrap_or(22)
     }
 
+    /// Non-secret bookmark binding. Changes in the target, login name, or
+    /// exact trusted host-key material demand a fresh review. Passwords and
+    /// identity-key bytes are intentionally not part of this value.
+    pub fn review_fingerprint(&self) -> String {
+        let port = self.port().to_be_bytes();
+        let mut hash = blake3::Hasher::new_derive_key("pira remote bookmark trust v1");
+        for part in [
+            self.host().as_bytes(),
+            &port,
+            self.profile["user"].as_bytes(),
+            &self.pins,
+        ] {
+            hash.update(&(part.len() as u64).to_be_bytes());
+            hash.update(part);
+        }
+        hash.finalize().to_hex().to_string()
+    }
+
     pub fn browse(&self, path: &str) -> io::Result<Value> {
         if !path.starts_with('/') || !valid_path(path) {
             return Err(invalid("enter an explicit absolute SFTP directory"));

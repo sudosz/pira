@@ -1082,6 +1082,7 @@ impl Workspace {
             });
             for input in [
                 &self.remote.input,
+                &self.remote.bookmark_name,
                 &self.cargo_name,
                 &self.cargo_receipt,
                 &self.saved_catalog.query,

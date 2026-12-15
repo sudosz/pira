@@ -159,6 +159,81 @@ fn profiles(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>) -> Div {
     section
 }
 
+fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
+    let mut section = panel(p)
+        .child(heading("Saved hosts", p))
+        .child(label("Bookmarks store a name, local references, a reviewed trust fingerprint and a starting folder on this computer. Opening one stays offline.", p.muted))
+        .when(ready, |section| section.child(div().flex().child(action(
+            "remote-bookmarks-load",
+            if state.bookmarks.is_some() { "Reload bookmarks" } else { "Load bookmarks" },
+            p, false, |this, _, _, cx| this.load_remote_bookmarks(cx), cx,
+        ))));
+    if let Some(items) = &state.bookmarks {
+        if items.is_empty() {
+            section = section.child(label(
+                "No saved hosts. Review a profile to save one.",
+                p.muted,
+            ));
+        }
+        for (index, item) in items.iter().enumerate() {
+            let confirming = state.remove_bookmark == Some(index);
+            section = section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(full_label(&item.label, p.text))
+                            .child(full_label(&item.root, p.muted)),
+                    )
+                    .when(ready, |row| {
+                        row.child(action(
+                            ("remote-bookmark-open", index),
+                            "Review saved host",
+                            p,
+                            false,
+                            move |this, _, _, cx| this.open_remote_bookmark(index, cx),
+                            cx,
+                        ))
+                        .child(action(
+                            ("remote-bookmark-remove", index),
+                            if confirming {
+                                "Confirm removal"
+                            } else {
+                                "Remove bookmark"
+                            },
+                            p,
+                            false,
+                            move |this, _, _, cx| this.remove_remote_bookmark(index, cx),
+                            cx,
+                        ))
+                        .when(confirming, |row| {
+                            row.child(action(
+                                ("remote-bookmark-cancel", index),
+                                "Cancel",
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.remote.remove_bookmark = None;
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        })
+                    }),
+            );
+        }
+    }
+    section
+}
+
 fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
     let host = review.connection.host();
     let port = review.connection.port();
@@ -171,13 +246,14 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
     panel(p)
         .child(heading(if listed { "Read-only directory" } else { "Review connection" }, p))
         .child(full_label(&format!("Profile: {}", review.profile), p.muted))
+        .when_some(review.bookmark_label.as_deref(), |section, saved| section.child(full_label(&format!("Saved host: {saved}"), p.muted)))
         .child(full_label(&format!("Host: {endpoint}"), p.text))
         .child(full_label(&format!("Folder: {}", review.folder), p.text))
         .child(label("Each request lists one folder using the reviewed configuration and host keys. Return to profiles to reload changed settings.", p.muted))
         .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
             .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and list" }, p, true,
                 |this, _, _, cx| this.browse_remote(Browse::Current, cx), cx))
-            .when(listed && review.folder != "/", |row| row.child(action("remote-up", "Parent folder", p, false,
+            .when(review.can_go_up(), |row| row.child(action("remote-up", "Parent folder", p, false,
                 |this, _, _, cx| this.browse_remote(Browse::Parent, cx), cx)))
             .child(action("remote-change", "Back to profiles", p, false, |this, _, _, cx| {
                 this.remote.change_profile();
@@ -194,12 +270,32 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
     }
     let Some(review) = &state.selection else {
         return body
+            .child(bookmarks(state, p, cx, ready))
             .child(sources(state, p, cx, ready))
             .when(ready && !state.profiles.is_empty(), |body| {
                 body.child(profiles(state, p, cx))
             });
     };
     body = body.child(endpoint(review, p, cx, ready));
+    if ready && review.bookmark_label.is_none() && review.items.is_none() {
+        body = body.child(
+            panel(p)
+                .child(heading("Save this host", p))
+                .child(full_label(
+                    &format!("Bookmark root: {}", review.root),
+                    p.muted,
+                ))
+                .child(state.bookmark_name.clone())
+                .child(div().flex().child(action(
+                    "remote-bookmark-save",
+                    "Save bookmark",
+                    p,
+                    false,
+                    |this, _, _, cx| this.save_remote_bookmark(cx),
+                    cx,
+                ))),
+        );
+    }
     let Some(items) = &review.items else {
         return body;
     };

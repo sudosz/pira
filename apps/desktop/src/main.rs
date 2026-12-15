@@ -5,6 +5,7 @@ mod catalog_store;
 mod file_filter;
 mod folder_rings;
 mod folders;
+mod remote_bookmarks;
 mod remote_browser;
 mod ring_math;
 mod saved_backup;

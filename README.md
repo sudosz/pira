@@ -92,8 +92,17 @@ appear. Start at `/` or enter an absolute path such as `/home/alex`. Review the
 host, port and folder, then **Connect and list**. Each open, parent or refresh
 request uses rclone on PATH (tested with 1.76.0) to read just one directory with the reviewed settings
 and host keys. Return to profiles to reread changed settings. Responses over
-8 MiB or 4,096 entries are refused, not shown as complete. Pira does not import
-keys, save profiles, transfer files or modify the remote.
+8 MiB or 4,096 entries are refused, not shown as complete.
+
+Before connecting, give the reviewed host a name and choose **Save bookmark**.
+**Load bookmarks** and **Review saved host** stay offline. Pira saves only the
+local file references, profile name, starting folder and a fingerprint that
+binds the reviewed host, account and host keys. It does not copy credentials or
+keys. A changed host, account or host-key file requires independent verification
+and a fresh bookmark. The browser stays at or below the reviewed folder; actual
+filesystem confinement is enforced by the server account, not by Pira.
+Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
+Pira does not transfer files or modify the remote.
 
 ### Record space history
 
