@@ -87,7 +87,7 @@ fn panel(p: Palette) -> Div {
 }
 fn heading(text: impl Into<gpui::SharedString>, p: Palette) -> Div {
     div()
-        .font_weight(FontWeight::SEMIBOLD)
+        .font_weight(FontWeight::BOLD)
         .text_size(px(16.))
         .text_color(rgb(p.text))
         .child(text.into())
@@ -111,7 +111,11 @@ fn action(
         .px_4()
         .py_2()
         .text_size(px(13.))
-        .font_weight(FontWeight::MEDIUM)
+        .font_weight(if primary {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::MEDIUM
+        })
         .bg(rgb(if primary { p.button } else { p.active }))
         .text_color(rgb(if primary { p.button_text } else { p.text }))
         .hover(|s| s.opacity(0.88))
@@ -127,7 +131,7 @@ fn metric(name: &str, value: String, detail: String, p: Palette) -> Div {
         .child(
             div()
                 .text_size(px(30.))
-                .font_weight(FontWeight::SEMIBOLD)
+                .font_weight(FontWeight::BOLD)
                 .child(value),
         )
         .child(label(detail, p.dim))
@@ -493,7 +497,7 @@ impl Render for Workspace {
                         div()
                             .text_size(px(14.))
                             .font_weight(if self.page == page {
-                                FontWeight::SEMIBOLD
+                                FontWeight::BOLD
                             } else {
                                 FontWeight::NORMAL
                             })
@@ -567,8 +571,8 @@ impl Render for Workspace {
                             .child(label("LOCAL STORAGE / WORKSPACE", p.dim))
                             .child(
                                 div()
-                                    .text_size(px(34.))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(px(if compact { 27. } else { 32. }))
+                                    .font_weight(FontWeight::BOLD)
                                     .child(self.page.title()),
                             )
                             .child(label(self.page.description(), p.muted)),
