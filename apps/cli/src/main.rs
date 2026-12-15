@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
-    backup, cargo_cleanup, compare, duplicate, history, packages, plan, providers, remote,
+    backup, cargo_cleanup, catalog,
+    classify::Category,
+    compare, duplicate, history, packages, plan, providers, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -59,6 +61,13 @@ enum Command {
         store: PathBuf,
         #[command(subcommand)]
         action: HistoryAction,
+    },
+    /// Build or search an explicitly selected private local file catalog.
+    Catalog {
+        #[arg(long)]
+        store: PathBuf,
+        #[command(subcommand)]
+        action: CatalogAction,
     },
     /// Compare complete inventories of the same root.
     Diff { before: PathBuf, after: PathBuf },
@@ -123,6 +132,34 @@ enum HistoryAction {
     Record { root: PathBuf },
     /// Read previous samples without a recursive scan.
     List { root: PathBuf },
+}
+
+fn parse_category(name: &str) -> Result<Category, String> {
+    serde_json::from_value(serde_json::Value::String(name.to_ascii_lowercase())).map_err(|_| {
+        "choose image, video, audio, document, archive, source, executable, temporary or other"
+            .into()
+    })
+}
+
+#[derive(Subcommand)]
+enum CatalogAction {
+    /// Rescan a directory and atomically refresh its catalog.
+    Refresh {
+        root: PathBuf,
+        #[arg(long, default_value_t = 1_000_000)]
+        max_entries: usize,
+        #[arg(long)]
+        allow_partial: bool,
+    },
+    /// Find relative paths by literal substring without a new scan.
+    Search {
+        root: PathBuf,
+        query: String,
+        #[arg(long, value_parser = parse_category)]
+        category: Option<Category>,
+        #[arg(long, default_value_t = 50)]
+        limit: u16,
+    },
 }
 
 #[derive(Subcommand)]
@@ -202,6 +239,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_value(history::record(&store, &root, &cancel)?)?
             }
             HistoryAction::List { root } => serde_json::to_value(history::list(&store, &root)?)?,
+        },
+        Command::Catalog { store, action } => match action {
+            CatalogAction::Refresh {
+                root,
+                max_entries,
+                allow_partial,
+            } => serde_json::to_value(catalog::refresh(
+                &store,
+                &root,
+                &ScanOptions {
+                    max_entries,
+                    ..ScanOptions::default()
+                },
+                allow_partial,
+                &cancel,
+            )?)?,
+            CatalogAction::Search {
+                root,
+                query,
+                category,
+                limit,
+            } => serde_json::to_value(catalog::search(&store, &root, &query, category, limit)?)?,
         },
         Command::Diff { before, after } => {
             let a: Snapshot = serde_json::from_reader(fs::File::open(before)?)?;

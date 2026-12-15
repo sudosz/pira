@@ -73,7 +73,25 @@ pira history --store ./pira-history list /path/to/folder
 No file names or contents are saved in history. Incomplete samples are visible, but do
 not produce a growth delta. The store is skipped if it is inside the scanned root.
 Use a directory only your account can access; on Windows set its access permissions
-before recording. This is aggregate history, not a persistent file-search index.
+before recording. Space history is separate from the file catalog.
+
+### Search a local file catalog
+
+The opt-in CLI catalog persists relative paths, categories and logical sizes in SQLite.
+It is not encrypted; use a private directory (mode 700 on Unix, a private ACL on Windows).
+It does not save file contents or start background scans.
+
+```sh
+mkdir -m 700 ./pira-index
+pira catalog --store ./pira-index refresh /path/to/folder
+pira catalog --store ./pira-index search /path/to/folder report --category document --limit 50
+```
+
+Search is a case-insensitive literal substring match over the last snapshot, ordered by size.
+Run `refresh` to see filesystem changes. By default, incomplete scans leave the previous
+snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
+Only UTF-8 file paths are supported in this preview.
+
 
 ## What the results mean
 

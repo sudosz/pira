@@ -389,3 +389,47 @@ fn cli_history_records_and_lists_aggregate_growth_without_exposing_file_names() 
     assert_eq!(points[1]["logical_change_bytes"], 3);
     assert_eq!(points[1]["logical_bytes"], 4);
 }
+
+#[test]
+fn cli_catalog_search_uses_last_snapshot_and_keeps_incomplete_refresh_opt_in() {
+    let root = tempfile::tempdir().unwrap();
+    let area = tempfile::tempdir().unwrap();
+    let store = area.path().join("index");
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&store).unwrap();
+    fs::write(root.path().join("Overview.TXT"), b"contents").unwrap();
+    fs::write(root.path().join("other.png"), b"img").unwrap();
+    let r = path(root.path());
+    let s = path(&store);
+    assert_eq!(
+        json(run(&["catalog", "--store", s, "refresh", r]))["entries"],
+        2
+    );
+    let search = || {
+        json(run(&[
+            "catalog",
+            "--store",
+            s,
+            "search",
+            r,
+            "overview",
+            "--category",
+            "document",
+        ]))
+    };
+    assert_eq!(search()["matches"][0]["relative_path"], "Overview.TXT");
+    assert_eq!(search()["matches"][0]["logical_bytes"], 8);
+    assert!(
+        !run(&["catalog", "--store", s, "refresh", r, "--max-entries", "1"])
+            .status
+            .success()
+    );
+    fs::remove_file(root.path().join("Overview.TXT")).unwrap();
+    assert_eq!(search()["summary"]["entries"], 2);
+    assert_eq!(search()["matches"][0]["relative_path"], "Overview.TXT");
+}

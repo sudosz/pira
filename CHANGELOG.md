@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Added an opt-in SQLite file catalog to the CLI, with atomic refresh and literal search.
+
 - Local storage scan and file categorization.
 - Opt-in local space history via the CLI, with no per-file data and no growth deltas across incomplete scans.
 - Explicit relative directory exclusions and optional filesystem boundary crossing in the CLI.
