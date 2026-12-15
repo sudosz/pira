@@ -1,0 +1,445 @@
+//! An explicit, private local index of relative paths, not file contents.
+use crate::{
+    classify::Category,
+    scan::{self, ScanOptions},
+};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use serde::Serialize;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+const VERSION: i64 = 1;
+const APPLICATION_ID: i64 = 0x5049_5241;
+
+#[derive(Debug, Serialize)]
+pub struct Summary {
+    pub entries: i64,
+    pub error_count: i64,
+    pub truncated: bool,
+    pub indexed_unix_secs: i64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Hit {
+    pub relative_path: String,
+    pub category: Category,
+    pub logical_bytes: u64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Results {
+    pub summary: Summary,
+    pub matches: Vec<Hit>,
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn database_error(error: rusqlite::Error) -> io::Error {
+    io::Error::other(error)
+}
+
+fn database_path(store: &Path, root: &Path) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+    let metadata = fs::symlink_metadata(store)?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid(
+            "catalog store must be an existing private directory, not a symlink",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & 0o077 != 0 {
+            return Err(invalid(
+                "catalog directory must not grant group or other access",
+            ));
+        }
+    }
+    if !fs::symlink_metadata(root)?.is_dir() {
+        return Err(invalid("catalog root must be a real directory"));
+    }
+    let store = fs::canonicalize(store)?;
+    let root = fs::canonicalize(root)?;
+    if root == store {
+        return Err(invalid("catalog directory cannot be the scan root"));
+    }
+    let digest = blake3::hash(root.as_os_str().as_encoded_bytes());
+    let file = format!("files-v{VERSION}-{digest}.sqlite3");
+    let path = store.join(&file);
+    for suffix in ["", "-journal", "-wal", "-shm"] {
+        match fs::symlink_metadata(store.join(format!("{file}{suffix}"))) {
+            Ok(m) if !m.is_file() || m.file_type().is_symlink() => {
+                return Err(invalid(
+                    "catalog database and its sidecars must be regular files",
+                ));
+            }
+            #[cfg(unix)]
+            Ok(m) => {
+                use std::os::unix::fs::MetadataExt;
+                if m.nlink() != 1 || m.mode() & 0o077 != 0 {
+                    return Err(invalid(
+                        "catalog database and its sidecars must be private and unlinked elsewhere",
+                    ));
+                }
+            }
+            #[cfg(not(unix))]
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((root, store, path))
+}
+
+fn open(path: &Path, write: bool) -> io::Result<Connection> {
+    if write && !path.exists() {
+        let mut create = fs::OpenOptions::new();
+        create.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            create.mode(0o600);
+        }
+        match create.open(path) {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let mode = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+    };
+    let db = Connection::open_with_flags(path, mode | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .map_err(database_error)?;
+    db.busy_timeout(Duration::from_secs(2))
+        .map_err(database_error)?;
+    db.pragma_update(None, "trusted_schema", false)
+        .map_err(database_error)?;
+    Ok(db)
+}
+
+fn has_schema(db: &Connection, initialize: bool) -> io::Result<()> {
+    let id: i64 = db
+        .pragma_query_value(None, "application_id", |row| row.get(0))
+        .map_err(database_error)?;
+    let version: i64 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .map_err(database_error)?;
+    if id == APPLICATION_ID && version == VERSION {
+        return Ok(());
+    }
+    if initialize && id == 0 && version == 0 {
+        let objects: i64 = db
+            .query_row("SELECT count(*) FROM sqlite_schema", [], |r| r.get(0))
+            .map_err(database_error)?;
+        if objects == 0 {
+            return db.execute_batch(
+                "PRAGMA application_id=1346982465;
+                 PRAGMA user_version=1;
+                 CREATE TABLE state (slot INTEGER PRIMARY KEY CHECK(slot=1), entries INTEGER NOT NULL, errors INTEGER NOT NULL, truncated INTEGER NOT NULL, updated INTEGER NOT NULL);
+                 CREATE TABLE files (path TEXT PRIMARY KEY, folded TEXT NOT NULL, category TEXT NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
+                 CREATE INDEX sizes ON files(bytes DESC, path);
+                 CREATE INDEX category_sizes ON files(category, bytes DESC, path);"
+            ).map_err(database_error);
+        }
+    }
+    Err(invalid(
+        "catalog format is unknown, incomplete, or unsupported",
+    ))
+}
+
+fn not_cancelled(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "catalog refresh cancelled; previous index retained",
+        ));
+    }
+    Ok(())
+}
+
+pub fn refresh(
+    store: &Path,
+    root: &Path,
+    options: &ScanOptions,
+    accept_partial: bool,
+    cancel: &AtomicBool,
+) -> io::Result<Summary> {
+    not_cancelled(cancel)?;
+    let (root, store, path) = database_path(store, root)?;
+    let mut exclusions = options.exclude_directories.clone();
+    if let Ok(nested) = store.strip_prefix(&root) {
+        exclusions.push(nested.to_owned());
+    }
+    let scan = scan::scan(
+        &root,
+        &ScanOptions {
+            exclude_directories: exclusions,
+            ..*options
+        },
+        cancel,
+    )?;
+    not_cancelled(cancel)?;
+    if scan.cancelled {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "catalog refresh cancelled",
+        ));
+    }
+    if !accept_partial && (scan.truncated || scan.error_count != 0) {
+        return Err(invalid(
+            "scan was incomplete; previous index retained (use --allow-partial to opt in)",
+        ));
+    }
+    let summary = Summary {
+        entries: i64::try_from(scan.files.len()).map_err(io::Error::other)?,
+        error_count: i64::try_from(scan.error_count).map_err(io::Error::other)?,
+        truncated: scan.truncated,
+        indexed_unix_secs: i64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_secs(),
+        )
+        .map_err(io::Error::other)?,
+    };
+    let mut db = open(&path, true)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    has_schema(&tx, true)?;
+    tx.execute("DELETE FROM files", [])
+        .map_err(database_error)?;
+    {
+        let mut insert = tx
+            .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
+            .map_err(database_error)?;
+        for entry in &scan.files {
+            not_cancelled(cancel)?;
+            let path = entry
+                .path
+                .strip_prefix(&scan.root)
+                .ok()
+                .and_then(Path::to_str)
+                .ok_or_else(|| {
+                    invalid(
+                        "a file path is outside the root or is not UTF-8; previous index retained",
+                    )
+                })?;
+            let category = category_text(entry.category);
+            insert
+                .execute(params![
+                    path,
+                    path.to_lowercase(),
+                    category,
+                    entry.bytes.to_be_bytes().as_slice()
+                ])
+                .map_err(database_error)?;
+        }
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO state VALUES (1, ?1, ?2, ?3, ?4)",
+        params![
+            summary.entries,
+            summary.error_count,
+            summary.truncated,
+            summary.indexed_unix_secs
+        ],
+    )
+    .map_err(database_error)?;
+    not_cancelled(cancel)?;
+    tx.commit().map_err(database_error)?;
+    Ok(summary)
+}
+
+fn category_text(category: Category) -> &'static str {
+    match category {
+        Category::Image => "image",
+        Category::Video => "video",
+        Category::Audio => "audio",
+        Category::Document => "document",
+        Category::Archive => "archive",
+        Category::Source => "source",
+        Category::Executable => "executable",
+        Category::Temporary => "temporary",
+        Category::Other => "other",
+    }
+}
+
+pub fn search(
+    store: &Path,
+    root: &Path,
+    query: &str,
+    category: Option<Category>,
+    limit: u16,
+) -> io::Result<Results> {
+    if !(1..=1000).contains(&limit) || query.len() > 4096 {
+        return Err(invalid(
+            "catalog limit must be 1–1000 and query at most 4096 bytes",
+        ));
+    }
+    let (_, _, path) = database_path(store, root)?;
+    let mut db = open(&path, false)?;
+    let tx = db.transaction().map_err(database_error)?;
+    has_schema(&tx, false)?;
+    let summary = tx
+        .query_row(
+            "SELECT entries,errors,truncated,updated FROM state WHERE slot=1",
+            [],
+            |row| {
+                Ok(Summary {
+                    entries: row.get(0)?,
+                    error_count: row.get(1)?,
+                    truncated: row.get(2)?,
+                    indexed_unix_secs: row.get(3)?,
+                })
+            },
+        )
+        .map_err(database_error)?;
+    let mut stmt = tx.prepare(if category.is_some() {
+        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr(folded,?1)>0) AND category=?2 ORDER BY bytes DESC,path LIMIT ?3"
+    } else {
+        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr(folded,?1)>0) AND ?2 IS NULL ORDER BY bytes DESC,path LIMIT ?3"
+    }).map_err(database_error)?;
+    let mut rows = stmt
+        .query(params![
+            query.to_lowercase(),
+            category.map(category_text),
+            limit
+        ])
+        .map_err(database_error)?;
+    let mut matches = Vec::new();
+    while let Some(row) = rows.next().map_err(database_error)? {
+        let category: String = row.get(1).map_err(database_error)?;
+        let category = serde_json::from_value(serde_json::Value::String(category))
+            .map_err(io::Error::other)?;
+        let bytes: Vec<u8> = row.get(2).map_err(database_error)?;
+        matches.push(Hit {
+            relative_path: row.get(0).map_err(database_error)?,
+            category,
+            logical_bytes: u64::from_be_bytes(
+                bytes
+                    .try_into()
+                    .map_err(|_| invalid("catalog file size is invalid"))?,
+            ),
+        });
+    }
+    Ok(Results { summary, matches })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let store = root.path().join("private");
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.create(&store).unwrap();
+        (root, store)
+    }
+
+    #[test]
+    fn refresh_search_and_partial_guard() {
+        let (root, store) = fixture();
+        let root = root.path();
+        fs::create_dir(root.join("مثال")).unwrap();
+        fs::write(root.join("مثال/RÉPORT.txt"), b"123456789").unwrap();
+        fs::write(root.join("report.PNG"), b"abc").unwrap();
+        fs::write(root.join("100% literal.txt"), b"q").unwrap();
+        fs::write(store.join("not-an-entry.txt"), b"private").unwrap();
+        let normal = ScanOptions::default();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(
+            refresh(&store, root, &normal, false, &cancel)
+                .unwrap()
+                .entries,
+            3
+        );
+        let hit = search(&store, root, "réport", Some(Category::Document), 1).unwrap();
+        assert_eq!(hit.matches[0].logical_bytes, 9);
+        assert!(hit.matches[0].relative_path.contains("RÉPORT.txt"));
+        assert_eq!(
+            search(&store, root, "%", None, 50).unwrap().matches.len(),
+            1
+        );
+        assert!(
+            search(&store, root, "not-an-entry", None, 50)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+        fs::remove_file(root.join("report.PNG")).unwrap();
+        assert_eq!(
+            search(&store, root, "report.PNG", None, 50)
+                .unwrap()
+                .matches
+                .len(),
+            1
+        );
+        let small = ScanOptions {
+            max_entries: 1,
+            ..ScanOptions::default()
+        };
+        assert!(refresh(&store, root, &small, false, &cancel).is_err());
+        assert_eq!(
+            search(&store, root, "", None, 50).unwrap().summary.entries,
+            3
+        );
+        assert!(
+            refresh(&store, root, &small, true, &cancel)
+                .unwrap()
+                .truncated
+        );
+        assert!(
+            search(&store, root, "", None, 50)
+                .unwrap()
+                .summary
+                .truncated
+        );
+        assert!(search(&store, root, "", None, 0).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert!(refresh(&store, root, &normal, false, &cancel).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn malformed_paths_roll_back_and_symlink_sidecars_are_refused() {
+        use std::{
+            ffi::OsStr,
+            os::unix::{ffi::OsStrExt, fs::symlink},
+        };
+        let (root, store) = fixture();
+        let root = root.path();
+        fs::write(root.join("keep.txt"), b"before").unwrap();
+        let cancel = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        refresh(&store, root, &options, false, &cancel).unwrap();
+        fs::write(root.join(OsStr::from_bytes(b"bad-\xff")), b"unknown").unwrap();
+        assert!(refresh(&store, root, &options, false, &cancel).is_err());
+        assert_eq!(
+            search(&store, root, "keep", None, 50).unwrap().matches[0].logical_bytes,
+            6
+        );
+        let (_, _, path) = database_path(&store, root).unwrap();
+        let sidecar = path.with_file_name(format!(
+            "{}-journal",
+            path.file_name().unwrap().to_str().unwrap()
+        ));
+        symlink(root.join("keep.txt"), sidecar).unwrap();
+        assert!(search(&store, root, "", None, 50).is_err());
+        assert_eq!(fs::read(root.join("keep.txt")).unwrap(), b"before");
+    }
+}

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod backup;
 pub mod cargo_cleanup;
+pub mod catalog;
 pub mod classify;
 pub mod compare;
 pub mod duplicate;
