@@ -370,6 +370,121 @@ fn category_chip(
         })
 }
 
+fn folder_usage(
+    root: &crate::folders::Folder,
+    dark: bool,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    let shades = if dark {
+        [0xd2d8df, 0xa8b8c6, 0x879fb2, 0x6e8498, 0x556977, 0x43545d]
+    } else {
+        [0x2b3845, 0x3e5164, 0x536c81, 0x6e879a, 0x8ca0ad, 0xa8b6c0]
+    };
+    let mut block = panel(p).child(heading("Space by folder", p)).child(label(
+        "Indexed logical size · open a folder to inspect its files",
+        p.muted,
+    ));
+    let listed_size = root
+        .largest
+        .iter()
+        .fold(root.direct.bytes, |sum, (_, size)| {
+            sum.saturating_add(size.bytes)
+        });
+    let other = root.total.bytes.saturating_sub(listed_size);
+    let mut strip = div()
+        .flex()
+        .w_full()
+        .h(px(16.))
+        .overflow_hidden()
+        .rounded(px(4.));
+    let mut list = div().flex().flex_col();
+    for (index, (path, size)) in root.largest.iter().enumerate() {
+        let color = shades[index];
+        if size.bytes > 0 {
+            strip = strip.child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .w(relative(size.bytes as f32 / root.total.bytes.max(1) as f32))
+                    .bg(rgb(color)),
+            );
+        }
+        let caption = typography::path_label(path);
+        let target = path.clone();
+        list = list.child(
+            div()
+                .id(("folder-usage", index))
+                .tab_index(0)
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_2()
+                .border_1()
+                .border_color(transparent_black())
+                .rounded(px(6.))
+                .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                .hover(move |style| style.bg(rgb(p.active)))
+                .cursor_pointer()
+                .child(
+                    div()
+                        .size(px(9.))
+                        .flex_none()
+                        .rounded(px(2.))
+                        .bg(rgb(color)),
+                )
+                .child(label(caption, p.text).flex_1().min_w_0().truncate())
+                .child(label(format!("{} files", size.files), p.muted).flex_none())
+                .child(
+                    label(human_bytes(size.bytes), p.text)
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = Page::Files;
+                    this.set_files_folder(Some(target.clone()), cx);
+                    cx.notify();
+                })),
+        );
+    }
+    for (title, bytes, color) in [
+        ("Files directly here", root.direct.bytes, p.dim),
+        ("Other folders", other, p.border),
+    ] {
+        if bytes > 0 {
+            strip = strip.child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .w(relative(bytes as f32 / root.total.bytes.max(1) as f32))
+                    .bg(rgb(color)),
+            );
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_2()
+                    .py_1()
+                    .child(label(title, p.muted))
+                    .child(label(human_bytes(bytes), p.muted)),
+            );
+        }
+    }
+    if root.total.bytes > 0 {
+        block = block.child(strip);
+    }
+    if root.total.files == 0 {
+        block.child(label(
+            "No indexed files to chart in this snapshot.",
+            p.muted,
+        ))
+    } else {
+        block.child(list)
+    }
+}
+
 fn partial_snapshot(scan: &Scan, p: Palette) -> Option<Div> {
     let mut reasons = Vec::new();
     if scan.cancelled {
@@ -465,6 +580,7 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                                 let title = typography::path_label(
                                     path.file_name().map(Path::new).unwrap_or(path),
                                 );
+                                let data = this.folders.as_ref().and_then(|index| index.get(path));
                                 let target = path.clone();
                                 div()
                                     .id(("indexed-folder", i))
@@ -482,6 +598,12 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                                     .hover(move |style| style.bg(rgb(p.active)))
                                     .child(label("Folder", p.muted))
                                     .child(label(title, p.text).flex_1().min_w_0().truncate())
+                                    .when_some(data, |row, folder| {
+                                        row.child(
+                                            label(human_bytes(folder.total.bytes), p.muted)
+                                                .flex_none(),
+                                        )
+                                    })
                                     .child(label("›", p.muted))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.set_files_folder(Some(target.clone()), cx);
@@ -1230,6 +1352,13 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
+                    if let Some(root) = self
+                        .folders
+                        .as_ref()
+                        .and_then(|index| index.get(Path::new("")))
+                    {
+                        body = body.child(folder_usage(root, self.dark, p, cx));
+                    }
                     let mut largest = panel(p)
                         .child(heading("Largest files", p))
                         .child(table_header(p));
