@@ -5,14 +5,22 @@ use std::{
 };
 
 static FALLBACKS: LazyLock<FontFallbacks> =
-    LazyLock::new(|| FontFallbacks::from_fonts(vec!["Vazirmatn NL".into()]));
+    LazyLock::new(|| FontFallbacks::from_fonts(vec!["Vazirmatn".into()]));
 static TABULAR: LazyLock<FontFeatures> =
     LazyLock::new(|| FontFeatures(Arc::new(vec![("tnum".into(), 1)])));
 
 pub fn load(cx: &App) -> bool {
+    // Register discrete faces so GPUI backends that match faces without
+    // variable axes can render actual weight differences.
     let result = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(include_bytes!("../fonts/InterVariable.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-NL.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Bold.ttf")),
     ]);
     if let Err(error) = result {
         eprintln!("Pira: could not load bundled fonts: {error}");
@@ -25,7 +33,7 @@ pub fn ui(loaded: bool) -> Font {
     if !loaded {
         return font(".SystemUIFont");
     }
-    let mut font = font("Inter Variable");
+    let mut font = font("Inter");
     font.fallbacks = Some(FALLBACKS.clone());
     font
 }
