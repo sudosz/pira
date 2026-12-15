@@ -296,7 +296,18 @@ fn file_details_button(
             window.focus(&this.inspector_close_focus, cx);
             cx.notify();
         }))
-        .child("ⓘ")
+        .child(
+            div()
+                .size(px(15.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(p.muted))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .child("i"),
+        )
 }
 
 fn close_file_details(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -326,6 +337,7 @@ fn file_details(
     this: &Workspace,
     details: &FileInspection,
     p: Palette,
+    compact: bool,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let entry = &details.entry;
@@ -355,6 +367,7 @@ fn file_details(
     let inspector = panel(p)
         .id("file-inspector")
         .gap_2()
+        .when(compact, |panel| panel.p_2().gap_1())
         .child(
             div()
                 .flex()
@@ -364,7 +377,7 @@ fn file_details(
                 .child(close),
         )
         .child(label(
-            "Indexed metadata · may change after the scan",
+            "From last scan · category based on extension",
             p.muted,
         ))
         .child(
@@ -399,8 +412,8 @@ fn file_details(
                 .flex()
                 .gap_3()
                 .child(metadata(
-                    "Category (by extension)",
-                    format!("{:?}", entry.category),
+                    "Category",
+                    table_order::category_label(entry.category).to_owned(),
                 ))
                 .child(metadata("Logical size", format!("{} bytes", entry.bytes)))
                 .child(metadata(
@@ -697,7 +710,10 @@ impl Render for Workspace {
                                     .font_weight(FontWeight::BOLD)
                                     .child("Pira"),
                             )
-                            .child(label("STORAGE WORKSPACE", p.dim)),
+                            .child(label(
+                                if compact { "STORAGE" } else { "DISK WORKSPACE" },
+                                p.dim,
+                            )),
                     ),
             )
             .child(div().h(px(if compact { 8. } else { 18. })))
@@ -966,7 +982,7 @@ impl Render for Workspace {
             Page::Files => {
                 if let Some(s) = &self.scan {
                     if let Some(details) = &self.file_inspection {
-                        body = body.child(file_details(self, details, p, cx));
+                        body = body.child(file_details(self, details, p, compact, cx));
                     }
                     body = body.child(
                         panel(p)
