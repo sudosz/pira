@@ -1,34 +1,129 @@
 use crate::{
     folders::{Folder, Folders},
     ring_math::{Arc, INNER, ring_at, spans},
+    typography,
     workspace::{Page, Workspace},
 };
 use gpui::{
-    Bounds, ClickEvent, Context, PathBuilder, Pixels, canvas, div, point, prelude::*, px, rgb,
+    Anchor, Bounds, ClickEvent, ClipboardItem, Context, DispatchPhase, Edges, FocusHandle,
+    FontWeight, KeyDownEvent, MouseExitEvent, MouseMoveEvent, PathBuilder, Pixels, Point, anchored,
+    canvas, div, point, prelude::*, px, rgb, size, transparent_black,
 };
+use pira_core::human_bytes;
 use std::{
     cell::Cell,
     f64::consts::TAU,
     path::{Path, PathBuf},
     rc::Rc,
 };
+use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Folder,
+    Direct,
+    Other,
+}
 
 #[derive(Clone)]
 struct Segment {
     ring: usize,
     arc: Arc,
     color: u32,
+    kind: Kind,
+    scope: PathBuf,
     path: Option<PathBuf>,
+    bytes: u64,
+    scope_bytes: u64,
 }
 
-fn sizes(folder: &Folder) -> Vec<u64> {
-    let mut sizes: Vec<_> = folder.largest.iter().map(|(_, size)| size.bytes).collect();
-    let listed = sizes
+impl Segment {
+    fn full_path(&self, root: &Path) -> PathBuf {
+        let relative = self.path.as_deref().unwrap_or(&self.scope);
+        if relative.as_os_str().is_empty() {
+            root.to_owned()
+        } else {
+            root.join(relative)
+        }
+    }
+
+    fn accessible_name(&self, root: &Path) -> String {
+        let path = self.full_path(root);
+        let prefix = match self.kind {
+            Kind::Folder => "",
+            Kind::Direct => "Files directly in ",
+            Kind::Other => "Other folders in ",
+        };
+        format!("{prefix}{}", typography::path_label(&path))
+    }
+
+    fn share(&self) -> String {
+        let percent = 100. * self.bytes as f64 / self.scope_bytes.max(1) as f64;
+        if percent < 0.1 {
+            "<0.1%".into()
+        } else {
+            format!("{percent:.1}%")
+        }
+    }
+}
+
+pub(crate) struct Navigation {
+    focus: FocusHandle,
+    choice: usize,
+    active_pointer: Rc<Cell<bool>>,
+}
+
+impl Navigation {
+    pub(crate) fn new(cx: &mut Context<Workspace>) -> Self {
+        Self {
+            focus: cx.focus_handle().tab_stop(true),
+            choice: 0,
+            active_pointer: Rc::new(Cell::new(false)),
+        }
+    }
+}
+
+fn ring_segments(
+    folder: &Folder,
+    scope: &Path,
+    ring: usize,
+    extent: Arc,
+    folder_color: impl Fn(usize) -> u32,
+    direct: u32,
+    other: u32,
+) -> Vec<Segment> {
+    let mut weights: Vec<_> = folder.largest.iter().map(|(_, size)| size.bytes).collect();
+    let listed = weights
         .iter()
-        .fold(folder.direct.bytes, |sum, &size| sum.saturating_add(size));
-    sizes.push(folder.direct.bytes);
-    sizes.push(folder.total.bytes.saturating_sub(listed));
-    sizes
+        .copied()
+        .fold(folder.direct.bytes, u64::saturating_add);
+    weights.push(folder.direct.bytes);
+    weights.push(folder.total.bytes.saturating_sub(listed));
+    spans(&weights, extent)
+        .into_iter()
+        .zip(weights)
+        .enumerate()
+        .filter(|(_, (arc, _))| arc.end > arc.start)
+        .map(|(index, (arc, bytes))| {
+            let (kind, color, path) = if let Some((path, _)) = folder.largest.get(index) {
+                (Kind::Folder, folder_color(index), Some(path.clone()))
+            } else if index == folder.largest.len() {
+                (Kind::Direct, direct, None)
+            } else {
+                (Kind::Other, other, None)
+            };
+            Segment {
+                ring,
+                arc,
+                color,
+                kind,
+                scope: scope.to_owned(),
+                path,
+                bytes,
+                scope_bytes: folder.total.bytes,
+            }
+        })
+        .collect()
 }
 
 fn segments(
@@ -38,49 +133,36 @@ fn segments(
     direct: u32,
     other: u32,
 ) -> Vec<Segment> {
-    let mut result = Vec::new();
-    for (index, arc) in spans(&sizes(root), Arc { start: 0., end: 1. })
-        .into_iter()
-        .enumerate()
-        .filter(|(_, arc)| arc.end > arc.start)
-    {
-        let child = root.largest.get(index);
-        let color = if child.is_some() {
-            shades[index]
-        } else if index == root.largest.len() {
-            direct
-        } else {
-            other
-        };
-        result.push(Segment {
-            ring: 0,
-            arc,
-            color,
-            path: child.map(|(path, _)| path.clone()),
-        });
-        if let Some(folder) = child.and_then(|(path, _)| folders.get(path)) {
-            for (n, child_arc) in spans(&sizes(folder), arc)
-                .into_iter()
-                .enumerate()
-                .filter(|(_, arc)| arc.end > arc.start)
-            {
-                let child = folder.largest.get(n);
-                result.push(Segment {
-                    ring: 1,
-                    arc: child_arc,
-                    color: if child.is_some() {
-                        tint(color, if n % 2 == 0 { 0xeeeeee } else { 0x131313 })
-                    } else if n == folder.largest.len() {
-                        direct
-                    } else {
-                        other
-                    },
-                    // Direct bytes occupy the outer ring but do not imply a child folder.
-                    path: child.map(|(path, _)| path.clone()),
-                });
-            }
-        }
-    }
+    let mut result = ring_segments(
+        root,
+        Path::new(""),
+        0,
+        Arc { start: 0., end: 1. },
+        |n| shades[n],
+        direct,
+        other,
+    );
+    let outer: Vec<_> = result
+        .iter()
+        .flat_map(|parent| {
+            let Some(path) = &parent.path else {
+                return Vec::new();
+            };
+            let Some(folder) = folders.get(path) else {
+                return Vec::new();
+            };
+            ring_segments(
+                folder,
+                path,
+                1,
+                parent.arc,
+                |n| tint(parent.color, if n % 2 == 0 { 0xeeeeee } else { 0x131313 }),
+                direct,
+                other,
+            )
+        })
+        .collect();
+    result.extend(outer);
     result
 }
 
@@ -91,70 +173,284 @@ fn tint(a: u32, b: u32) -> u32 {
     })
 }
 
+fn hit(sectors: &[Segment], bounds: Bounds<Pixels>, mouse: Point<Pixels>) -> Option<usize> {
+    let r = radius(bounds);
+    if r <= 0.0 {
+        return None;
+    }
+    let offset = mouse - bounds.center();
+    let (ring, turn) = ring_at(
+        f64::from(f32::from(offset.x)) / r,
+        f64::from(f32::from(offset.y)) / r,
+    )?;
+    sectors.iter().position(|sector| {
+        let arc = inset(sector.arc);
+        ring == sector.ring && turn >= arc.start && turn < arc.end
+    })
+}
+
+fn spot(center: Point<Pixels>, r: f64, turn: f64) -> Point<Pixels> {
+    let angle = (turn - 0.25) * TAU;
+    point(
+        center.x + px((r * angle.cos()) as f32),
+        center.y + px((r * angle.sin()) as f32),
+    )
+}
+
+// Wrap long labels at user-perceived character boundaries, preserving the leaf
+// end when abridged. The tooltip remains a bounded, passive overlay.
+fn wrap_path(path: &Path, columns: usize, lines: usize) -> String {
+    let lossy = path.to_string_lossy();
+    let escaped = lossy
+        .replace('\u{2028}', "<U+2028>")
+        .replace('\u{2029}', "<U+2029>");
+    let chars: Vec<_> = escaped.graphemes(true).collect();
+    let max = columns * lines;
+    let parts: Vec<_> = if chars.len() > max {
+        chars[..columns - 1]
+            .iter()
+            .copied()
+            .chain(["…"])
+            .chain(chars[chars.len() - (max - columns)..].iter().copied())
+            .collect()
+    } else {
+        chars
+    };
+    parts
+        .chunks(columns)
+        .map(|line| typography::path_label(Path::new(&line.concat())))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+struct TipStyle {
+    dark: bool,
+    keyboard: bool,
+}
+
+fn tooltip(segment: &Segment, root: &Path, style: TipStyle) -> impl IntoElement {
+    let path = segment.full_path(root);
+    let title = match segment.kind {
+        Kind::Folder => wrap_path(
+            Path::new(path.file_name().unwrap_or(path.as_os_str())),
+            23,
+            2,
+        ),
+        Kind::Direct => "Files directly here".into(),
+        Kind::Other => "Other folders".into(),
+    };
+    let denominator = if segment.ring == 0 {
+        "scanned folder"
+    } else {
+        "parent folder"
+    };
+    let dark = style.dark;
+    div()
+        .w(px(302.))
+        .p_3()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .border_1()
+        .border_color(rgb(if dark { 0x51545a } else { 0xbabcc1 }))
+        .bg(rgb(if dark { 0x222327 } else { 0xffffff }))
+        .text_color(rgb(if dark { 0xf4f4f5 } else { 0x232429 }))
+        .rounded(px(9.))
+        .shadow_md()
+        .child(
+            div()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(div().text_size(px(12.)).child(wrap_path(&path, 25, 3)))
+        .child(
+            div()
+                .mt_1()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!(
+                    "{}  •  {} of {denominator}",
+                    human_bytes(segment.bytes),
+                    segment.share()
+                )),
+        )
+        .when(style.keyboard, |tip| {
+            tip.child(
+                div()
+                    .text_size(px(11.))
+                    .child(if cfg!(target_os = "macos") {
+                        "⌘C copies full path"
+                    } else {
+                        "Ctrl+C copies full path"
+                    }),
+            )
+        })
+}
+
+pub(crate) struct ChartColors {
+    pub shades: [u32; 6],
+    pub direct: u32,
+    pub other: u32,
+    pub dark: bool,
+}
+
 pub(crate) fn chart(
+    root_path: &Path,
     root: &Folder,
     folders: &Folders,
-    shades: [u32; 6],
-    direct: u32,
-    other: u32,
+    colors: ChartColors,
+    nav: &Navigation,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
-    let segments = Rc::new(segments(root, folders, shades, direct, other));
-    let for_paint = Rc::clone(&segments);
+    let ChartColors {
+        shades,
+        direct,
+        other,
+        dark,
+    } = colors;
+    let sectors = Rc::new(segments(root, folders, shades, direct, other));
+    let count = sectors.len();
+    let focus = nav.focus.clone();
+    let keyboard_choice = nav.choice.min(count.saturating_sub(1));
+    let pointer = nav.active_pointer.clone();
     let bounds = Rc::new(Cell::<Option<Bounds<Pixels>>>::new(None));
-    let for_layout = Rc::clone(&bounds);
+    let for_layout = bounds.clone();
+    let for_paint = sectors.clone();
+    let for_tip = sectors.clone();
+    let for_keys = sectors.clone();
+    let path = root_path.to_owned();
+    let for_keys_root = path.clone();
+    let accessible_status = sectors.get(keyboard_choice).map_or_else(
+        || "No folder data".to_owned(),
+        |sector| {
+            let scope = if sector.ring == 0 {
+                "scanned folder"
+            } else {
+                "parent folder"
+            };
+            format!(
+                "{}; {}; {} of {scope}",
+                sector.accessible_name(root_path),
+                human_bytes(sector.bytes),
+                sector.share()
+            )
+        },
+    );
     div()
         .id("folder-rings")
+        .role(gpui::Role::Group)
+        .aria_label("Folder usage chart")
+        .aria_description(format!(
+            "{accessible_status}. Use arrows to inspect, Enter to open a folder."
+        ))
         .w_full()
         .h(px(224.))
-        .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
-            if matches!(click, ClickEvent::Keyboard(_)) {
+        .border_1()
+        .border_color(transparent_black())
+        .rounded(px(7.))
+        .focus_visible(move |s| s.border_color(rgb(if dark { 0xa8a8a0 } else { 0x575754 })))
+        .track_focus(&focus)
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            if count == 0 {
                 return;
             }
-            let Some(bounds) = bounds.get() else {
-                return;
-            };
-            let offset = click.position() - bounds.center();
-            let radius = radius(bounds);
-            if radius <= 0. {
+            match event.keystroke.key.as_str() {
+                "left" | "up" => {
+                    this.ring_navigation.choice = (keyboard_choice + count - 1) % count
+                }
+                "right" | "down" => this.ring_navigation.choice = (keyboard_choice + 1) % count,
+                "enter" | "space" => {
+                    if let Some(path) = for_keys[keyboard_choice].path.as_deref() {
+                        open_in_files(this, path, cx);
+                    }
+                }
+                "c" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
+                    let sector = &for_keys[keyboard_choice];
+                    let full = sector.full_path(&for_keys_root);
+                    if let Some(text) = full.to_str() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }))
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if matches!(event, ClickEvent::Keyboard(_)) {
                 return;
             }
-            let Some((ring, turn)) = ring_at(
-                f64::from(f32::from(offset.x)) / radius,
-                f64::from(f32::from(offset.y)) / radius,
-            ) else {
-                return;
-            };
-            let selected = segments.iter().find_map(|sector| {
-                let arc = inset(sector.arc);
-                (ring == sector.ring && turn >= arc.start && turn < arc.end)
-                    .then_some(sector.path.as_deref())
-                    .flatten()
-            });
-            if let Some(path) = selected {
-                open_in_files(this, path, cx);
+            if let Some(index) = bounds
+                .get()
+                .and_then(|b| hit(&sectors, b, event.position()))
+            {
+                this.ring_navigation.choice = index;
+                if let Some(path) = sectors[index].path.as_deref() {
+                    open_in_files(this, path, cx);
+                }
             }
         }))
         .child(
             canvas(
-                move |bounds, _, _| for_layout.set(Some(bounds)),
-                move |bounds, (), window, _| {
+                move |bounds, window, cx| {
+                    for_layout.set(Some(bounds));
+                    let clip = window.content_mask().bounds;
+                    let mouse = window.mouse_position();
+                    let keyboard = focus.is_focused(window) && window.last_input_was_keyboard();
+                    let hover = (window.is_window_active()
+                        && pointer.get()
+                        && !window.last_input_was_touch()
+                        && !window.last_input_was_keyboard()
+                        && clip.contains(&mouse))
+                    .then(|| hit(&for_tip, bounds, mouse))
+                    .flatten();
+                    let selected = if keyboard && keyboard_choice < for_tip.len() {
+                        Some(keyboard_choice)
+                    } else {
+                        hover
+                    };
+                    if let Some(index) = selected {
+                        let segment = &for_tip[index];
+                        let anchor = if keyboard {
+                            let (inner, outer) = INNER[segment.ring];
+                            spot(
+                                bounds.center(),
+                                radius(bounds) * (inner + outer) / 2.,
+                                (segment.arc.start + segment.arc.end) / 2.,
+                            )
+                        } else {
+                            mouse
+                        };
+                        if clip.contains(&anchor) {
+                            let margin = Edges::all(px(10.));
+                            let mut overlay = anchored()
+                                .attach(
+                                    Bounds::new(anchor, size(px(1.), px(1.))),
+                                    Anchor::BottomRight,
+                                )
+                                .offset(point(px(13.), px(13.)))
+                                .snap_to_window_with_margin(margin)
+                                .child(tooltip(segment, &path, TipStyle { dark, keyboard }))
+                                .into_any_element();
+                            overlay.layout_as_root(gpui::AvailableSpace::min_size(), window, cx);
+                            window.defer_draw(overlay, Point::default(), 1, None);
+                        }
+                    }
+                    (clip, hover, selected, pointer.clone())
+                },
+                move |bounds, (clip, hover, selected, pointer), window, _| {
                     let r = radius(bounds);
                     if r <= 0. {
                         return;
                     }
-                    let center = bounds.center();
-                    for sector in for_paint.iter() {
+                    for (index, sector) in for_paint.iter().enumerate() {
                         let arc = inset(sector.arc);
                         let (inner, outer) = INNER[sector.ring];
                         let slices = (((arc.end - arc.start) * 96.).ceil() as usize).max(1);
                         let at = |radius: f64, n: usize| {
                             let turn = arc.start + (arc.end - arc.start) * n as f64 / slices as f64;
-                            let angle = (turn - 0.25) * TAU;
-                            point(
-                                center.x + px((radius * r * angle.cos()) as f32),
-                                center.y + px((radius * r * angle.sin()) as f32),
-                            )
+                            spot(bounds.center(), radius * r, turn)
                         };
                         let mut path = PathBuilder::fill();
                         path.move_to(at(outer, 0));
@@ -166,9 +462,36 @@ pub(crate) fn chart(
                         }
                         path.close();
                         if let Ok(path) = path.build() {
-                            window.paint_path(path, rgb(sector.color));
+                            let color = if selected == Some(index) {
+                                tint(sector.color, if dark { 0xffffff } else { 0x000000 })
+                            } else {
+                                sector.color
+                            };
+                            window.paint_path(path, rgb(color));
                         }
                     }
+                    let move_pointer = pointer.clone();
+                    let for_hit = for_paint.clone();
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase == DispatchPhase::Capture {
+                            move_pointer.set(true);
+                            let next = clip
+                                .contains(&event.position)
+                                .then(|| hit(&for_hit, bounds, event.position))
+                                .flatten();
+                            if next != hover {
+                                window.refresh();
+                            }
+                        }
+                    });
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, window, _| {
+                        if phase == DispatchPhase::Capture {
+                            pointer.set(false);
+                            if hover.is_some() {
+                                window.refresh();
+                            }
+                        }
+                    });
                 },
             )
             .size_full(),
@@ -191,4 +514,66 @@ pub(crate) fn open_in_files(this: &mut Workspace, path: &Path, cx: &mut Context<
     this.page = Page::Files;
     this.set_files_folder(Some(path.to_owned()), cx);
     cx.notify();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pira_core::scan::{ScanOptions, scan};
+    use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn tooltip_shares_use_each_ring_scope_and_hits_ignore_gaps() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("Alpha/Inner/a", 6),
+            ("Alpha/direct", 2),
+            ("Beta/z", 1),
+            ("root", 1),
+        ] {
+            let file = dir.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, vec![b'x'; bytes]).unwrap();
+        }
+        let scan = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let folders = Folders::from_scan(&scan);
+        let root = folders.get(Path::new("")).unwrap();
+        let rows = segments(root, &folders, [0; 6], 0, 0);
+        let bounds = Bounds::new(Point::default(), size(px(300.), px(220.)));
+        let at = |part, turn| spot(bounds.center(), radius(bounds) * part, turn);
+        let alpha = &rows[hit(&rows, bounds, at(0.5, 0.25)).unwrap()];
+        assert_eq!(alpha.path.as_deref(), Some(Path::new("Alpha")));
+        assert_eq!(alpha.share(), "80.0%");
+        let inner = &rows[hit(&rows, bounds, at(0.82, 0.25)).unwrap()];
+        assert_eq!(
+            inner.path.as_deref(),
+            Some(Path::new("Alpha").join("Inner").as_path())
+        );
+        assert_eq!(inner.scope, Path::new("Alpha"));
+        assert_eq!(inner.bytes, 6);
+        assert_eq!(inner.share(), "75.0%");
+        let direct = &rows[hit(&rows, bounds, at(0.82, 0.7)).unwrap()];
+        assert!(matches!(direct.kind, Kind::Direct));
+        assert_eq!(direct.share(), "25.0%");
+        for (part, turn) in [
+            (0.0, 0.0),
+            (0.65, 0.25),
+            (0.5, 0.0),
+            (0.82, 0.6),
+            (0.82, 0.95),
+            (1.01, 0.1),
+        ] {
+            assert_eq!(hit(&rows, bounds, at(part, turn)), None, "{part}, {turn}");
+        }
+    }
+
+    #[test]
+    fn wrapped_paths_keep_the_recognizable_suffix_and_escape_controls() {
+        let path = wrap_path(Path::new("/somedir/test\u{202e}/یک‌نام.txt"), 10, 2);
+        assert_eq!(path.lines().count(), 2);
+        assert!(path.contains('…'));
+        assert!(path.contains(".txt"));
+        assert!(!path.contains('\u{202e}'));
+        assert!(wrap_path(Path::new("x\u{2028}y"), 60, 2).contains("<U+2028>"));
+    }
 }

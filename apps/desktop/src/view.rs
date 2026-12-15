@@ -384,8 +384,10 @@ fn category_chip(
 }
 
 fn folder_usage(
+    root_path: &Path,
     root: &crate::folders::Folder,
     folders: &crate::folders::Folders,
+    nav: &crate::folder_rings::Navigation,
     dark: bool,
     p: Palette,
     cx: &Context<Workspace>,
@@ -470,8 +472,14 @@ fn folder_usage(
         }
     }
     if root.total.bytes > 0 {
-        block = block.child(crate::folder_rings::chart(root, folders, shades, p.dim, p.border, cx))
-            .child(label("Inner ring: folders at the scanned root. Outer ring: their largest subfolders. The list below works with the keyboard.", p.muted));
+        let colors = crate::folder_rings::ChartColors {
+            shades,
+            direct: p.dim,
+            other: p.border,
+            dark,
+        };
+        block = block.child(crate::folder_rings::chart(root_path, root, folders, colors, nav, cx))
+            .child(label("Inner ring: scanned folder. Outer ring: subfolders. Hover a segment, or Tab to the chart and use the arrow keys.", p.muted));
     }
     if root.total.files == 0 {
         block.child(label(
@@ -2740,7 +2748,15 @@ impl Render for Workspace {
                     if let Some(index) = self.folders.as_ref()
                         && let Some(root) = index.get(Path::new(""))
                     {
-                        body = body.child(folder_usage(root, index, self.dark, p, cx));
+                        body = body.child(folder_usage(
+                            &s.root,
+                            root,
+                            index,
+                            &self.ring_navigation,
+                            self.dark,
+                            p,
+                            cx,
+                        ));
                     }
                     let mut largest = panel(p)
                         .child(heading("Largest files", p))
