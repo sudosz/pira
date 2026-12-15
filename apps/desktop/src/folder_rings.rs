@@ -6,8 +6,8 @@ use crate::{
 };
 use gpui::{
     Anchor, Bounds, ClickEvent, ClipboardItem, Context, DispatchPhase, Edges, FocusHandle,
-    FontWeight, KeyDownEvent, MouseExitEvent, MouseMoveEvent, PathBuilder, Pixels, Point, anchored,
-    canvas, div, point, prelude::*, px, rgb, size, transparent_black,
+    FontWeight, KeyDownEvent, MouseExitEvent, MouseMoveEvent, PathBuilder, Pixels, Point, Window,
+    anchored, canvas, div, point, prelude::*, px, rgb, size, transparent_black,
 };
 use pira_core::human_bytes;
 use std::{
@@ -364,7 +364,7 @@ pub(crate) fn chart(
         .rounded(px(7.))
         .focus_visible(move |s| s.border_color(rgb(if dark { 0xa8a8a0 } else { 0x575754 })))
         .track_focus(&focus)
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
             if count == 0 {
                 return;
             }
@@ -375,7 +375,7 @@ pub(crate) fn chart(
                 "right" | "down" => this.ring_navigation.choice = (keyboard_choice + 1) % count,
                 "enter" | "space" => {
                     if let Some(path) = for_keys[keyboard_choice].path.as_deref() {
-                        open_in_files(this, path, cx);
+                        open_in_files(this, path, window, cx);
                     }
                 }
                 "c" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
@@ -390,7 +390,7 @@ pub(crate) fn chart(
             cx.stop_propagation();
             cx.notify();
         }))
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if matches!(event, ClickEvent::Keyboard(_)) {
                 return;
             }
@@ -400,7 +400,7 @@ pub(crate) fn chart(
             {
                 this.ring_navigation.choice = index;
                 if let Some(path) = sectors[index].path.as_deref() {
-                    open_in_files(this, path, cx);
+                    open_in_files(this, path, window, cx);
                 }
             }
         }))
@@ -523,7 +523,13 @@ fn inset(arc: Arc) -> Arc {
     }
 }
 
-pub(crate) fn open_in_files(this: &mut Workspace, path: &Path, cx: &mut Context<Workspace>) {
+pub(crate) fn open_in_files(
+    this: &mut Workspace,
+    path: &Path,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    window.focus(&this.focus, cx);
     this.page = Page::Files;
     this.set_files_folder(Some(path.to_owned()), cx);
     cx.notify();

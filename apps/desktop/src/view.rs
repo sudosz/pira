@@ -497,8 +497,8 @@ fn folder_usage(
                         .flex_none()
                         .font_weight(FontWeight::SEMIBOLD),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    crate::folder_rings::open_in_files(this, &target, cx);
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    crate::folder_rings::open_in_files(this, &target, window, cx);
                 })),
         );
     }
@@ -1909,7 +1909,10 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
             "Browse folders",
             p,
             false,
-            |this, _, _, cx| this.set_files_folder(Some(Default::default()), cx),
+            |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.set_files_folder(Some(Default::default()), cx);
+            },
             cx,
         ));
     };
@@ -1936,7 +1939,10 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                     "All files",
                     p,
                     false,
-                    |this, _, _, cx| this.set_files_folder(None, cx),
+                    |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        this.set_files_folder(None, cx);
+                    },
                     cx,
                 ))
                 .when(!path.as_os_str().is_empty(), |row| {
@@ -1945,7 +1951,10 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                         "Up",
                         p,
                         false,
-                        |this, _, _, cx| this.files_folder_up(cx),
+                        |this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.files_folder_up(cx);
+                        },
                         cx,
                     ))
                     .child(action(
@@ -1953,7 +1962,10 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                         "Root",
                         p,
                         false,
-                        |this, _, _, cx| this.set_files_folder(Some(Default::default()), cx),
+                        |this, _, window, cx| {
+                            window.focus(&this.focus, cx);
+                            this.set_files_folder(Some(Default::default()), cx);
+                        },
                         cx,
                     ))
                 })
@@ -1999,7 +2011,9 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                                         )
                                     })
                                     .child(label("›", p.muted))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        // The row is removed when opening its child scope.
+                                        window.focus(&this.focus, cx);
                                         this.set_files_folder(Some(target.clone()), cx);
                                     }))
                             })
