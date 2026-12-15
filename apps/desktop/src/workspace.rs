@@ -9,6 +9,7 @@ use pira_core::{
     classify::Category,
     compare, duplicate, health, plan, providers,
     scan::{self, Entry, Scan, ScanOptions},
+    smart,
 };
 use std::{
     path::{Path, PathBuf},
@@ -94,6 +95,9 @@ pub struct Workspace {
     pub tools: Vec<providers::Provider>,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
+    pub smart_input: Entity<SearchInput>,
+    pub smart_pending: bool,
+    pub smart_result: Option<(PathBuf, Result<smart::Facts, smart::ProbeError>)>,
     health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
@@ -102,6 +106,9 @@ impl Workspace {
     fn new(bundled_fonts: bool, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let appearance = crate::appearance::load();
         let file_query = cx.new(|cx| SearchInput::new(appearance.dark, cx));
+        let smart_input = cx
+            .new(|cx| SearchInput::with_placeholder(appearance.dark, "/dev/sdX or /dev/nvmeN", cx));
+        cx.observe(&smart_input, |_, _, cx| cx.notify()).detach();
         cx.observe(&file_query, |this, field, cx| {
             let query = file_filter::normalized_query(field.read(cx).query());
             if query != this.query_value {
@@ -146,11 +153,36 @@ impl Workspace {
             tools: providers::discover(),
             health_result: None,
             health_pending: false,
+            smart_input,
+            smart_pending: false,
+            smart_result: None,
             health_generation: 0,
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),
         }
     }
+    pub fn read_smart(&mut self, allow_wake: bool, cx: &mut Context<Self>) {
+        let device = self.smart_input.read(cx).query().trim();
+        if !cfg!(target_os = "linux") || self.smart_pending || device.is_empty() {
+            return;
+        }
+        let path = PathBuf::from(device);
+        let target = path.clone();
+        self.smart_pending = true;
+        self.smart_result = None;
+        let probe = cx.background_spawn(async move { smart::read_device(&target, allow_wake) });
+        cx.spawn(async move |weak, cx| {
+            let result = probe.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.smart_result = Some((path, result));
+                this.smart_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn read_capacity(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.root.clone() else {
             return;
@@ -594,6 +626,10 @@ impl Workspace {
         if toggle_theme {
             self.dark = !self.dark;
             self.file_query.update(cx, |field, cx| {
+                field.dark = self.dark;
+                cx.notify();
+            });
+            self.smart_input.update(cx, |field, cx| {
                 field.dark = self.dark;
                 cx.notify();
             });

@@ -481,6 +481,105 @@ fn folder_usage(
     }
 }
 
+fn smart_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use pira_core::smart::Verdict;
+    let mut block = panel(p).child(heading("Drive diagnostics", p)).child(label(
+        "Device-reported SMART facts, not a prediction of drive life.",
+        p.muted,
+    ));
+    if !cfg!(target_os = "linux") {
+        return block.child(label(
+            "SMART is not available on this platform yet.",
+            p.muted,
+        ));
+    }
+    block = block.child(label("Enter a whole, directly attached SATA drive or NVMe controller. A system installation of smartctl is required.", p.muted));
+    let target = this.smart_input.read(cx).query().trim();
+    let nvme = target.starts_with("/dev/nvme");
+    block = block
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(200.))
+                        .child(this.smart_input.clone()),
+                )
+                .when(this.smart_pending, |row| {
+                    row.child(label("Reading device…", p.muted))
+                })
+                .when(!target.is_empty() && !this.smart_pending, |row| {
+                    row.child(action(
+                        "read-device-smart",
+                        if nvme {
+                            "Read SMART (may wake drive)"
+                        } else {
+                            "Read SMART"
+                        },
+                        p,
+                        false,
+                        move |this, _, _, cx| this.read_smart(nvme, cx),
+                        cx,
+                    ))
+                }),
+        )
+        .child(label(
+            "No background polling, self-tests, or administrator prompt.",
+            p.dim,
+        ));
+    if let Some((path, result)) = &this.smart_result {
+        block = block.child(label(typography::path_label(path), p.muted).truncate());
+        match result {
+            Ok(facts) => {
+                let verdict = match facts.verdict {
+                    Verdict::Passed => "Device reports passed",
+                    Verdict::Failing => "Device reports a warning; back up important data",
+                    Verdict::Unknown => "Not determined",
+                };
+                block = block.child(heading(verdict, p));
+                let mut readings = div().flex().flex_wrap().gap_3();
+                for (name, value) in [
+                    (
+                        "Temperature",
+                        facts.temperature_celsius.map(|v| format!("{v} °C")),
+                    ),
+                    (
+                        "Power-on hours",
+                        facts.power_on_hours.map(|v| v.to_string()),
+                    ),
+                    (
+                        "NVMe percentage used",
+                        facts.nvme_percentage_used.map(|v| format!("{v}%")),
+                    ),
+                    (
+                        "NVMe available spare",
+                        facts.nvme_available_spare_percent.map(|v| format!("{v}%")),
+                    ),
+                    (
+                        "NVMe media errors",
+                        facts.nvme_media_errors.map(|v| v.to_string()),
+                    ),
+                ] {
+                    if let Some(value) = value {
+                        readings = readings.child(label(format!("{name}: {value}"), p.text));
+                    }
+                }
+                block = block
+                    .child(readings)
+                    .when(facts.reported_command_errors, |panel| {
+                        panel.child(label("Some measurements could not be read.", p.muted))
+                    });
+            }
+            Err(error) => block = block.child(label(format!("Not measured: {error}"), p.muted)),
+        }
+    }
+    block
+}
+
 fn partial_snapshot(scan: &Scan, p: Palette) -> Option<Div> {
     let mut reasons = Vec::new();
     if scan.cancelled {
@@ -1673,11 +1772,7 @@ impl Render for Workspace {
                         p.muted,
                     ));
                 }
-                body = body.child(capacity).child(
-                    panel(p)
-                        .child(heading("Drive diagnostics", p))
-                        .child(label("Not measured here. Capacity is not hardware health. The Linux CLI can request read-only SMART facts for an explicitly selected device.", p.muted))
-                );
+                body = body.child(capacity).child(smart_panel(self, p, cx));
             }
             Page::Tools => {
                 body = body.child(

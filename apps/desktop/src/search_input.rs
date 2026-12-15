@@ -50,12 +50,16 @@ pub struct SearchInput {
 
 impl SearchInput {
     pub fn new(dark: bool, cx: &mut Context<Self>) -> Self {
+        Self::with_placeholder(dark, "Search by name or path", cx)
+    }
+
+    pub fn with_placeholder(dark: bool, placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             dark,
             scroll_x: px(0.),
             focus_handle: cx.focus_handle(),
             content: "".into(),
-            placeholder: "Search by name or path".into(),
+            placeholder: placeholder.into(),
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
