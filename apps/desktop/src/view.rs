@@ -1,4 +1,5 @@
 use crate::{
+    table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
     workspace::{Page, Workspace},
 };
@@ -6,7 +7,7 @@ use gpui::{
     Animation, AnimationExt, App, Context, Div, FontWeight, KeyBinding, Window, div, ease_in_out,
     prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
-use pira_core::{compare::Difference, human_bytes};
+use pira_core::human_bytes;
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
@@ -248,31 +249,66 @@ fn table_header(p: Palette) -> Div {
         )
 }
 
-fn compare_header(p: Palette) -> Div {
-    let column = |name, width| div().w(px(width)).flex_none().child(label(name, p.dim));
-    div()
+fn sort_header<C: Copy + Eq + 'static>(
+    columns: [(C, &'static str, Option<f32>); 3],
+    id: &'static str,
+    order: &TableOrder<C>,
+    p: Palette,
+    change_sort: fn(&mut Workspace, C, &mut Context<Workspace>),
+    cx: &Context<Workspace>,
+) -> Div {
+    let mut header = div()
         .flex()
         .gap_3()
+        .pb_1()
         .border_b_1()
-        .border_color(rgb(p.border))
-        .pb_2()
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(label("RELATIVE PATH", p.dim)),
-        )
-        .child(column("STATUS", 150.))
-        .child(column("FIRST / SECOND", 156.).text_right())
+        .border_color(rgb(p.border));
+    for (index, (column, title, width)) in columns.into_iter().enumerate() {
+        let selected = order.column == column;
+        let arrow = match (selected, order.direction) {
+            (false, _) => "↕",
+            (true, Direction::Ascending) => "↑",
+            (true, Direction::Descending) => "↓",
+        };
+        let mut cell = div()
+            .id((id, index))
+            .tab_index(0)
+            .border_1()
+            .border_color(transparent_black())
+            .focus_visible(move |style| style.border_color(rgb(p.focus)))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .gap_1()
+            .h(px(29.))
+            .cursor_pointer()
+            .hover(move |style| style.bg(rgb(p.active)))
+            .active(|style| style.opacity(0.78))
+            .text_size(px(11.))
+            .font_weight(if selected {
+                FontWeight::BOLD
+            } else {
+                FontWeight::MEDIUM
+            })
+            .text_color(rgb(if selected { p.text } else { p.muted }))
+            .child(div().truncate().child(title))
+            .child(div().flex_none().child(arrow))
+            .on_click(cx.listener(move |workspace, _, _, cx| change_sort(workspace, column, cx)));
+        cell = if let Some(width) = width {
+            cell.w(px(width)).flex_none()
+        } else {
+            cell.flex_1().min_w_0()
+        };
+        if index == columns.len() - 1 {
+            cell = cell.justify_end();
+        }
+        header = header.child(cell);
+    }
+    header
 }
 
 fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
-    let state = match row.difference {
-        Difference::LeftOnly => "First only",
-        Difference::RightOnly => "Second only",
-        Difference::SizeChanged => "Size differs",
-        Difference::SameSizeUnverified => "Same size, unverified",
-    };
+    let state = table_order::difference_label(&row.difference);
     let size = |bytes: Option<u64>| bytes.map(human_bytes).unwrap_or_else(|| "—".into());
     let sizes = format!("{} / {}", size(row.left_bytes), size(row.right_bytes));
     div()
@@ -295,7 +331,7 @@ fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
         )
 }
 
-fn compare_results(count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div {
+fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div {
     let base = panel(p)
         .child(heading(format!("{count} file paths"), p))
         .child(label(
@@ -310,14 +346,35 @@ fn compare_results(count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div
             return Vec::new();
         };
         range
-            .filter_map(|i| rows.get(i))
+            .filter_map(|i| {
+                this.compare_order
+                    .visible_index(i)
+                    .and_then(|index| rows.get(index))
+            })
             .map(|row| compare_row(row, p))
             .collect()
     });
     let list = uniform_list("compare-rows", count, render_rows)
+        .track_scroll(&this.compare_scroll)
         .flex_1()
         .w_full();
-    base.h(px(360.)).child(compare_header(p)).child(list)
+    base.h(px(360.))
+        .child(sort_header(
+            [
+                (CompareColumn::Path, "RELATIVE PATH", None),
+                (CompareColumn::Status, "STATUS", Some(150.)),
+                (CompareColumn::Sizes, "FIRST / SECOND", Some(156.)),
+            ],
+            "compare-sort",
+            &this.compare_order,
+            p,
+            Workspace::sort_comparison,
+            cx,
+        ))
+        .when(this.compare_order.pending, |panel| {
+            panel.child(label("Sorting…", p.dim))
+        })
+        .child(list)
 }
 
 fn duplicate_row(this: &Workspace, index: usize, p: Palette) -> Option<Div> {
@@ -734,7 +791,23 @@ impl Render for Workspace {
                         panel(p)
                             .h(px(440.))
                             .child(heading(format!("{} files", s.files.len()), p))
-                            .child(table_header(p))
+                            .when(!s.files.is_empty(), |panel| {
+                                panel.child(sort_header(
+                                    [
+                                        (FileColumn::Path, "NAME / PATH", None),
+                                        (FileColumn::Category, "CATEGORY", Some(105.)),
+                                        (FileColumn::Size, "LOGICAL SIZE", Some(104.)),
+                                    ],
+                                    "files-sort",
+                                    &self.file_order,
+                                    p,
+                                    Workspace::sort_files,
+                                    cx,
+                                ))
+                            })
+                            .when(self.file_order.pending, |panel| {
+                                panel.child(label("Sorting…", p.dim))
+                            })
                             .child(
                                 uniform_list(
                                     "files",
@@ -745,13 +818,18 @@ impl Render for Workspace {
                                                 return Vec::new();
                                             };
                                             range
-                                                .filter_map(|i| s.files.get(i))
+                                                .filter_map(|i| {
+                                                    this.file_order
+                                                        .visible_index(i)
+                                                        .and_then(|index| s.files.get(index))
+                                                })
                                                 .map(|e| {
                                                     file_row(
                                                         e.path
                                                             .strip_prefix(&s.root)
                                                             .unwrap_or(&e.path),
-                                                        format!("{:?}", e.category),
+                                                        table_order::category_label(e.category)
+                                                            .to_owned(),
                                                         e.bytes,
                                                         p,
                                                     )
@@ -760,6 +838,7 @@ impl Render for Workspace {
                                         },
                                     ),
                                 )
+                                .track_scroll(&self.files_scroll)
                                 .flex_1()
                                 .w_full(),
                             ),
@@ -877,7 +956,7 @@ impl Render for Workspace {
                     );
                 }
                 if let Some(rows) = &self.comparison {
-                    body = body.child(compare_results(rows.len(), p, cx));
+                    body = body.child(compare_results(self, rows.len(), p, cx));
                 } else if self.compare_right.is_none() {
                     body = body.child(empty(
                         "Choose the first folder, then select a second folder to compare.",

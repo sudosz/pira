@@ -1,6 +1,7 @@
+use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder};
 use gpui::{
-    App, Bounds, Context, FocusHandle, PathPromptOptions, TitlebarOptions, WindowBounds,
-    WindowOptions, px, size,
+    App, Bounds, Context, FocusHandle, PathPromptOptions, ScrollStrategy, TitlebarOptions,
+    UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
@@ -38,7 +39,7 @@ impl Page {
     pub fn description(self) -> &'static str {
         match self {
             Self::Overview => "Understand what occupies your storage.",
-            Self::Files => "Browse your indexed files, largest first.",
+            Self::Files => "Browse your indexed files by path, category or size.",
             Self::Cleanup => "Review potential caches and build artifacts.",
             Self::Duplicates => "Compare full-content fingerprints.",
             Self::Compare => "See how two folders differ without changing either.",
@@ -60,7 +61,11 @@ pub struct Workspace {
     pub duplicate_offsets: Vec<usize>,
     pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
-    pub comparison: Option<Vec<compare::Entry>>,
+    pub comparison: Option<Arc<Vec<compare::Entry>>>,
+    pub file_order: TableOrder<FileColumn>,
+    pub compare_order: TableOrder<CompareColumn>,
+    pub files_scroll: UniformListScrollHandle,
+    pub compare_scroll: UniformListScrollHandle,
     pub tools: Vec<providers::Provider>,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
@@ -83,6 +88,10 @@ impl Workspace {
             picker_open: false,
             compare_right: None,
             comparison: None,
+            file_order: TableOrder::new(FileColumn::Size, Direction::Descending),
+            compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
+            files_scroll: UniformListScrollHandle::new(),
+            compare_scroll: UniformListScrollHandle::new(),
             tools: providers::discover(),
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),
@@ -94,11 +103,15 @@ impl Workspace {
         }
         self.root = Some(root.clone());
         self.scan = None;
+        self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
+        self.files_scroll = UniformListScrollHandle::new();
         self.cleanup = None;
         self.duplicates = None;
         self.duplicate_offsets.clear();
         self.compare_right = None;
         self.comparison = None;
+        self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
+        self.compare_scroll = UniformListScrollHandle::new();
         self.message = "Scanning selected location…".into();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -259,6 +272,8 @@ impl Workspace {
             return;
         }
         self.comparison = None;
+        self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
+        self.compare_scroll = UniformListScrollHandle::new();
         self.compare_right = Some(right.clone());
         self.message = "Comparing folder inventories…".into();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -276,12 +291,88 @@ impl Workspace {
                         Ok(entries) => {
                             this.message =
                                 format!("Compared {} file paths · no changes made", entries.len());
-                            this.comparison = Some(entries);
+                            this.comparison = Some(Arc::new(entries));
                         }
                         Err(error) => this.message = format!("Comparison failed: {error}"),
                     }
                 }
                 cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn sort_files(&mut self, column: FileColumn, cx: &mut Context<Self>) {
+        let Some(scan) = self.scan.clone() else {
+            return;
+        };
+        if self.file_order.pending || scan.files.is_empty() {
+            return;
+        }
+        let initial = if column == FileColumn::Size {
+            Direction::Descending
+        } else {
+            Direction::Ascending
+        };
+        let direction = self.file_order.next_direction(column, initial);
+        self.file_order.pending = true;
+        let rows = scan.clone();
+        let job =
+            cx.background_spawn(
+                async move { table_order::sort_files(&rows.files, column, direction) },
+            );
+        cx.spawn(async move |weak, cx| {
+            let indices = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this
+                    .scan
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &scan))
+                {
+                    this.file_order.apply(column, direction, indices);
+                    this.files_scroll
+                        .scroll_to_item_strict(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn sort_comparison(&mut self, column: CompareColumn, cx: &mut Context<Self>) {
+        let Some(comparison) = self.comparison.clone() else {
+            return;
+        };
+        if self.compare_order.pending || comparison.is_empty() {
+            return;
+        }
+        let initial = if column == CompareColumn::Sizes {
+            Direction::Descending
+        } else {
+            Direction::Ascending
+        };
+        let direction = self.compare_order.next_direction(column, initial);
+        self.compare_order.pending = true;
+        let rows = comparison.clone();
+        let job =
+            cx.background_spawn(
+                async move { table_order::sort_comparison(&rows, column, direction) },
+            );
+        cx.spawn(async move |weak, cx| {
+            let indices = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this
+                    .comparison
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, &comparison))
+                {
+                    this.compare_order.apply(column, direction, indices);
+                    this.compare_scroll
+                        .scroll_to_item_strict(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
             });
         })
         .detach();

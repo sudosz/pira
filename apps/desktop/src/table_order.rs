@@ -1,0 +1,242 @@
+use pira_core::{classify::Category, compare, scan};
+use std::{cmp::Ordering, path::Path};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FileColumn {
+    Path,
+    Category,
+    Size,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CompareColumn {
+    Path,
+    Status,
+    Sizes,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Direction {
+    Ascending,
+    Descending,
+}
+
+impl Direction {
+    fn reverse(self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
+
+    fn apply(self, ordering: Ordering) -> Ordering {
+        match self {
+            Self::Ascending => ordering,
+            Self::Descending => ordering.reverse(),
+        }
+    }
+}
+
+pub struct TableOrder<C> {
+    pub column: C,
+    pub direction: Direction,
+    pub pending: bool,
+    indices: Option<Vec<usize>>,
+}
+
+impl<C: Copy + Eq> TableOrder<C> {
+    pub fn new(column: C, direction: Direction) -> Self {
+        Self {
+            column,
+            direction,
+            pending: false,
+            indices: None,
+        }
+    }
+
+    pub fn next_direction(&self, column: C, initial: Direction) -> Direction {
+        if self.column == column {
+            self.direction.reverse()
+        } else {
+            initial
+        }
+    }
+
+    pub fn visible_index(&self, index: usize) -> Option<usize> {
+        match &self.indices {
+            Some(indices) => indices.get(index).copied(),
+            None => Some(index),
+        }
+    }
+
+    pub fn apply(&mut self, column: C, direction: Direction, indices: Vec<usize>) {
+        self.column = column;
+        self.direction = direction;
+        self.pending = false;
+        self.indices = Some(indices);
+    }
+}
+
+pub fn category_label(category: Category) -> &'static str {
+    match category {
+        Category::Archive => "Archive",
+        Category::Audio => "Audio",
+        Category::Document => "Document",
+        Category::Executable => "Executable",
+        Category::Image => "Image",
+        Category::Other => "Other",
+        Category::Source => "Source",
+        Category::Temporary => "Temporary",
+        Category::Video => "Video",
+    }
+}
+
+pub fn difference_label(difference: &compare::Difference) -> &'static str {
+    match difference {
+        compare::Difference::LeftOnly => "First only",
+        compare::Difference::RightOnly => "Second only",
+        compare::Difference::SizeChanged => "Size differs",
+        compare::Difference::SameSizeUnverified => "Same size, unverified",
+    }
+}
+
+fn compare_sizes(a: Option<u64>, b: Option<u64>, direction: Direction) -> Ordering {
+    match (a, b) {
+        (Some(a), Some(b)) => direction.apply(a.cmp(&b)),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+fn sorted_indices<T>(
+    rows: &[T],
+    compare: impl Fn(&T, &T) -> Ordering,
+    path: impl Fn(&T) -> &Path,
+) -> Vec<usize> {
+    let mut indices: Vec<_> = (0..rows.len()).collect();
+    indices.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        compare(a, b)
+            .then_with(|| path(a).cmp(path(b)))
+            .then_with(|| i.cmp(&j))
+    });
+    indices
+}
+
+pub fn sort_files(rows: &[scan::Entry], column: FileColumn, direction: Direction) -> Vec<usize> {
+    sorted_indices(
+        rows,
+        |a, b| {
+            direction.apply(match column {
+                FileColumn::Path => a.path.cmp(&b.path),
+                FileColumn::Category => category_label(a.category).cmp(category_label(b.category)),
+                FileColumn::Size => a.bytes.cmp(&b.bytes),
+            })
+        },
+        |row| &row.path,
+    )
+}
+
+pub fn sort_comparison(
+    rows: &[compare::Entry],
+    column: CompareColumn,
+    direction: Direction,
+) -> Vec<usize> {
+    sorted_indices(
+        rows,
+        |a, b| match column {
+            CompareColumn::Path => direction.apply(a.relative_path.cmp(&b.relative_path)),
+            CompareColumn::Status => direction
+                .apply(difference_label(&a.difference).cmp(difference_label(&b.difference))),
+            CompareColumn::Sizes => compare_sizes(a.left_bytes, b.left_bytes, direction)
+                .then_with(|| compare_sizes(a.right_bytes, b.right_bytes, direction)),
+        },
+        |row| &row.relative_path,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_sizes_are_numeric_and_ties_use_path() {
+        let row = |path: &str, bytes, category| scan::Entry {
+            path: path.into(),
+            bytes,
+            allocated: None,
+            modified_secs: None,
+            category,
+        };
+        let rows = [
+            row("z", 2, Category::Image),
+            row("b", 10, Category::Archive),
+            row("a", 2, Category::Image),
+        ];
+        assert_eq!(
+            sort_files(&rows, FileColumn::Size, Direction::Ascending),
+            [2, 0, 1]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Size, Direction::Descending),
+            [1, 2, 0]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Category, Direction::Ascending),
+            [1, 2, 0]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Path, Direction::Descending),
+            [0, 1, 2]
+        );
+    }
+
+    #[test]
+    fn compared_sizes_use_both_sides_and_keep_missing_last() {
+        use compare::Difference::*;
+        let row = |path: &str, left_bytes, right_bytes, difference| compare::Entry {
+            relative_path: path.into(),
+            left_bytes,
+            right_bytes,
+            difference,
+        };
+        let rows = [
+            row("a", None, Some(20), RightOnly),
+            row("b", Some(3), Some(10), SizeChanged),
+            row("c", Some(3), None, LeftOnly),
+            row("d", Some(3), Some(2), SizeChanged),
+        ];
+        assert_eq!(
+            sort_comparison(&rows, CompareColumn::Sizes, Direction::Ascending),
+            [3, 1, 2, 0]
+        );
+        assert_eq!(
+            sort_comparison(&rows, CompareColumn::Sizes, Direction::Descending),
+            [1, 3, 2, 0]
+        );
+        assert_eq!(
+            sort_comparison(&rows, CompareColumn::Status, Direction::Ascending),
+            [2, 0, 1, 3]
+        );
+    }
+
+    #[test]
+    fn repeated_header_toggles_and_uses_the_new_index_mapping() {
+        let mut order = TableOrder::new(FileColumn::Size, Direction::Descending);
+        assert_eq!(order.visible_index(0), Some(0));
+        let direction = order.next_direction(FileColumn::Size, Direction::Descending);
+        assert_eq!(direction, Direction::Ascending);
+        order.apply(FileColumn::Size, direction, vec![2, 0, 1]);
+        assert_eq!(order.visible_index(0), Some(2));
+        assert_eq!(order.visible_index(3), None);
+        assert_eq!(
+            order.next_direction(FileColumn::Size, Direction::Descending),
+            Direction::Descending
+        );
+        assert_eq!(
+            order.next_direction(FileColumn::Path, Direction::Ascending),
+            Direction::Ascending
+        );
+    }
+}
