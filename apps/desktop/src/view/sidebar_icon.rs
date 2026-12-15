@@ -1,0 +1,153 @@
+//! Decorative 16 px navigation glyphs. The parent row owns focus and its label.
+use super::Page;
+use gpui::{
+    LineCap, LineJoin, PathBuilder, PathStyle, StrokeOptions, canvas, point, prelude::*, px, rgb,
+};
+
+pub(super) fn icon(page: Page, color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let mut ink =
+                PathBuilder::stroke(px(1.25)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 1.25,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                }));
+            let line = |pen: &mut PathBuilder, points: &[(f32, f32)]| {
+                let (&(x, y), rest) = points.split_first().unwrap();
+                pen.move_to(at(x, y));
+                for &(x, y) in rest {
+                    pen.line_to(at(x, y));
+                }
+            };
+            let rect = |pen: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32| {
+                pen.move_to(at(x + 1., y));
+                pen.line_to(at(x + w - 1., y));
+                pen.curve_to(at(x + w, y + 1.), at(x + w, y));
+                pen.line_to(at(x + w, y + h - 1.));
+                pen.curve_to(at(x + w - 1., y + h), at(x + w, y + h));
+                pen.line_to(at(x + 1., y + h));
+                pen.curve_to(at(x, y + h - 1.), at(x, y + h));
+                pen.line_to(at(x, y + 1.));
+                pen.curve_to(at(x + 1., y), at(x, y));
+                pen.close();
+            };
+            let arc = |pen: &mut PathBuilder, r: f32, x: f32, y: f32| {
+                pen.arc_to(point(px(r), px(r)), px(0.), true, true, at(x, y))
+            };
+            match page {
+                Page::Overview => {
+                    ink.move_to(at(6.5, 2.));
+                    ink.arc_to(point(px(6.), px(6.)), px(0.), true, false, at(14., 9.5));
+                    ink.line_to(at(6.5, 9.5));
+                    ink.close();
+                    ink.move_to(at(9., 1.5));
+                    ink.curve_to(at(14.5, 7.), at(14., 2.));
+                    ink.line_to(at(9., 7.));
+                    ink.close();
+                }
+                Page::Files => {
+                    line(&mut ink, &[(1.5, 6.), (1.5, 3.75)]);
+                    ink.curve_to(at(2.75, 2.5), at(1.5, 2.5));
+                    ink.line_to(at(6., 2.5));
+                    ink.line_to(at(7.75, 4.25));
+                    ink.line_to(at(13.25, 4.25));
+                    ink.curve_to(at(14.5, 5.5), at(14.5, 4.25));
+                    ink.line_to(at(14.5, 12.));
+                    ink.curve_to(at(13., 13.5), at(14.5, 13.5));
+                    ink.line_to(at(3., 13.5));
+                    ink.curve_to(at(1.5, 12.), at(1.5, 13.5));
+                    ink.close();
+                    line(&mut ink, &[(1.5, 6.75), (14.5, 6.75)]);
+                }
+                Page::Cleanup => {
+                    ink.move_to(at(6.5, 3.));
+                    for (x, y) in [(12., 8.5), (6.5, 14.), (1., 8.5), (6.5, 3.)] {
+                        ink.curve_to(at(x, y), at(6.5, 8.5));
+                    }
+                    ink.close();
+                    line(&mut ink, &[(12.5, 1.5), (12.5, 5.5)]);
+                    line(&mut ink, &[(10.5, 3.5), (14.5, 3.5)]);
+                }
+                Page::Duplicates => {
+                    rect(&mut ink, 5.5, 5.5, 8.5, 9.);
+                    line(
+                        &mut ink,
+                        &[(3., 10.5), (2., 10.5), (2., 1.5), (10.5, 1.5), (10.5, 3.)],
+                    );
+                }
+                Page::Compare => {
+                    line(&mut ink, &[(2., 5.), (14., 5.), (11., 2.)]);
+                    line(&mut ink, &[(14., 11.), (2., 11.), (5., 14.)]);
+                }
+                Page::Tools => {
+                    line(&mut ink, &[(14., 4.5), (11., 7.5), (8.5, 5.), (11.5, 2.)]);
+                    ink.arc_to(point(px(4.), px(4.)), px(0.), false, false, at(6.25, 7.5));
+                    ink.line_to(at(1.75, 12.));
+                    ink.curve_to(at(4., 14.25), at(1., 15.));
+                    ink.line_to(at(8.5, 9.75));
+                    ink.curve_to(at(14., 4.5), at(15., 11.));
+                }
+                Page::Health => line(
+                    &mut ink,
+                    &[
+                        (1., 8.5),
+                        (4., 8.5),
+                        (6.5, 1.75),
+                        (9.5, 14.25),
+                        (12., 7.5),
+                        (15., 7.5),
+                    ],
+                ),
+                Page::Catalog => {
+                    for (x, y) in [(2., 2.), (9., 2.), (2., 9.)] {
+                        rect(&mut ink, x, y, 4.5, 4.5);
+                    }
+                    ink.move_to(at(9., 11.));
+                    arc(&mut ink, 2., 13., 11.);
+                    arc(&mut ink, 2., 9., 11.);
+                    line(&mut ink, &[(12.5, 12.5), (14.5, 14.5)]);
+                }
+                Page::Backups => {
+                    rect(&mut ink, 1.5, 2.5, 13., 3.5);
+                    line(
+                        &mut ink,
+                        &[(2.75, 6.), (2.75, 13.5), (13.25, 13.5), (13.25, 6.)],
+                    );
+                    line(&mut ink, &[(6.5, 9.), (9.5, 9.)]);
+                }
+                Page::Remote => {
+                    for y in [2., 9.] {
+                        rect(&mut ink, 1.75, y, 12.5, 5.);
+                        line(&mut ink, &[(4., y + 2.5), (5., y + 2.5)]);
+                    }
+                }
+                Page::Organizer => {
+                    rect(&mut ink, 5.5, 1.5, 5., 4.);
+                    for x in [1.5, 10.] {
+                        rect(&mut ink, x, 10.5, 4.5, 4.);
+                    }
+                    line(&mut ink, &[(8., 5.5), (8., 8.)]);
+                    line(
+                        &mut ink,
+                        &[(3.75, 10.5), (3.75, 8.), (12.25, 8.), (12.25, 10.5)],
+                    );
+                }
+                Page::History => {
+                    line(&mut ink, &[(1.5, 2.5), (1.5, 6.), (5., 6.)]);
+                    ink.move_to(at(1.75, 6.));
+                    arc(&mut ink, 6.25, 2.5, 11.);
+                    line(&mut ink, &[(8., 4.75), (8., 8.), (10.5, 9.75)]);
+                }
+            }
+            if let Ok(path) = ink.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}

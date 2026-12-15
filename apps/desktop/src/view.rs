@@ -1,5 +1,6 @@
 mod appearance_controls;
 mod remote_panel;
+mod sidebar_icon;
 
 use crate::{
     file_filter::CATEGORIES,
@@ -2823,19 +2824,19 @@ impl Render for Workspace {
             )
             .child(div().h(px(if compact { 8. } else { 18. })))
             .child(caption("WORKSPACE", p));
-        for (index, page, mark) in [
-            (0, Page::Overview, "01"),
-            (1, Page::Files, "02"),
-            (2, Page::Cleanup, "03"),
-            (3, Page::Duplicates, "04"),
-            (4, Page::Compare, "05"),
-            (5, Page::Tools, "06"),
-            (6, Page::Health, "07"),
-            (7, Page::Catalog, "08"),
-            (8, Page::Backups, "09"),
-            (9, Page::Remote, "10"),
-            (10, Page::Organizer, "11"),
-            (11, Page::History, "12"),
+        for (index, page) in [
+            (0, Page::Overview),
+            (1, Page::Files),
+            (2, Page::Cleanup),
+            (3, Page::Duplicates),
+            (4, Page::Compare),
+            (5, Page::Tools),
+            (6, Page::Health),
+            (7, Page::Catalog),
+            (8, Page::Backups),
+            (9, Page::Remote),
+            (10, Page::Organizer),
+            (11, Page::History),
         ] {
             nav = nav.child(
                 div()
@@ -2865,14 +2866,10 @@ impl Render for Workspace {
                                 .bg(rgb(p.muted)),
                         )
                     })
-                    .child(
-                        div()
-                            .w(px(16.))
-                            .text_size(px(11.))
-                            .font_features(typography::tabular())
-                            .text_color(rgb(p.dim))
-                            .child(mark),
-                    )
+                    .child(sidebar_icon::icon(
+                        page,
+                        if self.page == page { p.text } else { p.muted },
+                    ))
                     .child(
                         div()
                             .text_size(px(14.))
