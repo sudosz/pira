@@ -58,4 +58,4 @@ Run `pira --help` for all commands. See [optional tools and safety](docs/optiona
 
 ## License
 
-Original Pira code is available under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. Third-party dependencies and [bundled fonts](apps/desktop/fonts/SOURCES.md) retain their own terms.
+Original Pira code at this revision is under [GPL-3.0-only](LICENSE). Earlier published revisions and third-party components keep their original licenses. See [licensing and corresponding source](docs/licensing.md).

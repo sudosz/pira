@@ -6,7 +6,7 @@ default-members = ["crates/core", "apps/cli"]
 [workspace.package]
 version = "0.1.0-alpha.1"
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-only"
 repository = "https://github.com/sudosz/pira"
 
 [workspace.dependencies]

@@ -24,6 +24,19 @@ allow = [
   "Zlib",
 ]
 
+# Keep the GPL exception limited to Pira workspace packages.
+[[licenses.exceptions]]
+name = "pira-core"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "pira-cli"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "pira-desktop"
+allow = ["GPL-3.0-only"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"

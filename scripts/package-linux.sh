@@ -35,9 +35,11 @@ install -Dm755 "$root/target/$profile/pira-desktop" "$stage/usr/bin/pira-desktop
 strip --strip-unneeded "$stage/usr/bin/pira" "$stage/usr/bin/pira-desktop"
 install -Dm644 packaging/linux/io.github.sudosz.pira.desktop "$stage/usr/share/applications/io.github.sudosz.pira.desktop"
 install -Dm644 packaging/linux/io.github.sudosz.pira.svg "$stage/usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg"
-for doc in README.md CHANGELOG.md LICENSE-APACHE LICENSE-MIT; do
+for doc in README.md CHANGELOG.md LICENSE LICENSE-APACHE; do
   install -Dm644 "$doc" "$stage/usr/share/doc/pira/$doc"
 done
+install -Dm644 docs/licenses/MIT-legacy.txt "$stage/usr/share/doc/pira/MIT-legacy.txt"
+install -Dm644 docs/licensing.md "$stage/usr/share/doc/pira/licensing.md"
 if [[ -d "$root/apps/desktop/fonts" ]]; then
   for notice in "$root"/apps/desktop/fonts/*LICENSE* "$root"/apps/desktop/fonts/*OFL*; do
     [[ -f "$notice" ]] || continue

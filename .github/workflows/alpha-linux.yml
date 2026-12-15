@@ -32,6 +32,24 @@ jobs:
           cd "$dest"
           sha256sum BUILD-INFO.txt >> SHA256SUMS
           sha256sum --strict --check SHA256SUMS
+      - name: Bundle corresponding source for the exact build
+        run: |
+          set -euo pipefail
+          dest="$RUNNER_TEMP/pira-dist"
+          source_stage="$(mktemp -d)"
+          trap 'rm -rf -- "$source_stage"' EXIT
+          git archive --format=tar --prefix=pira-source/ "$GITHUB_SHA" | tar -xf - -C "$source_stage"
+          cd "$source_stage/pira-source"
+          mkdir -p .cargo
+          test ! -e .cargo/config.toml && test ! -e .cargo/config
+          cargo vendor --locked --versioned-dirs vendor > .cargo/config.toml
+          cargo metadata --offline --locked --format-version 1 > /dev/null
+          cd "$source_stage"
+          epoch=$(git -C "$GITHUB_WORKSPACE" log -1 --format=%ct "$GITHUB_SHA")
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$epoch" -cf - pira-source | zstd -T1 -q -o "$dest/Pira-Source.tar.zst"
+          cd "$dest"
+          sha256sum Pira-Source.tar.zst >> SHA256SUMS
+          sha256sum --strict --check SHA256SUMS
       - name: Save immutable runner artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -39,6 +57,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pira-dist/*.deb
             ${{ runner.temp }}/pira-dist/*.tar.gz
+            ${{ runner.temp }}/pira-dist/Pira-Source.tar.zst
             ${{ runner.temp }}/pira-dist/SHA256SUMS
             ${{ runner.temp }}/pira-dist/BUILD-INFO.txt
           if-no-files-found: error
