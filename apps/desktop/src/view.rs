@@ -710,9 +710,19 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     body
 }
 
+fn catalog_store_privacy() -> &'static str {
+    if cfg!(unix) {
+        "Use a parent folder you control. The new store is created without group or other access."
+    } else {
+        "Use a parent only your account can access. The new store inherits that parent's permissions; Pira does not set or verify them."
+    }
+}
+
 fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.saved_catalog;
-    let ready = !model.pending && model.refreshing.is_none() && !this.picker_open;
+    let ready =
+        !model.pending && model.refreshing.is_none() && !this.picker_open && !model.store_pending;
+    let editable = ready && !model.store_form;
     let mut paths = div().flex().flex_wrap().gap_3();
     for (store, title, location, id, button) in [
         (
@@ -744,22 +754,97 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     )
                     .truncate(),
                 )
-                .when(ready, |slot| {
-                    slot.child(action(
-                        id,
-                        button,
-                        p,
-                        false,
-                        move |this, _, _, cx| this.choose_catalog_location(store, cx),
-                        cx,
-                    ))
+                .when(editable, |slot| {
+                    slot.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(action(
+                                id,
+                                button,
+                                p,
+                                false,
+                                move |this, _, _, cx| this.choose_catalog_location(store, cx),
+                                cx,
+                            ))
+                            .when(store && model.root.is_some(), |row| {
+                                row.child(action(
+                                    "catalog-store-open",
+                                    "New private store",
+                                    p,
+                                    false,
+                                    |this, _, _, cx| this.open_catalog_store_form(cx),
+                                    cx,
+                                ))
+                            }),
+                    )
                 }),
         );
     }
     let mut body = div().flex().flex_col().gap_4().child(paths);
+    if let Some(notice) = model.store_notice {
+        body = body.child(panel(p).child(label(notice, p.text)));
+    }
+    if model.store_pending {
+        return body.child(panel(p).child(label("Creating one empty folder…", p.muted)));
+    }
+    if let Some((path, root)) = model.reviewed_store() {
+        return body.child(
+            panel(p)
+                .child(heading("Review new catalog store", p))
+                .child(label("NEW FOLDER", p.dim))
+                .child(label(typography::path_label(path), p.text))
+                .child(label("INDEXED FOLDER", p.dim))
+                .child(label(typography::path_label(root), p.text))
+                .child(label(
+                    "Only this new folder will be created. No index or scan starts here.",
+                    p.muted,
+                ))
+                .child(label(catalog_store_privacy(), p.muted))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action(
+                            "catalog-store-create",
+                            "Create empty store",
+                            p,
+                            true,
+                            |this, _, _, cx| this.create_reviewed_catalog_store(cx),
+                            cx,
+                        ))
+                        .child(action(
+                            "catalog-store-edit",
+                            "Back to path",
+                            p,
+                            false,
+                            |this, _, _, cx| {
+                                this.saved_catalog.edit_store_review();
+                                cx.notify();
+                            },
+                            cx,
+                        )),
+                ),
+        );
+    }
+    if model.store_form {
+        return body.child(panel(p)
+            .child(heading("New catalog store", p))
+            .child(label("Enter the full path to a new folder under an existing parent. Pira will not open or change an existing item.", p.muted))
+            .child(label(catalog_store_privacy(), p.muted))
+            .child(model.store_input.clone())
+            .child(div().flex().flex_wrap().gap_2()
+                .when(model.can_review_store(cx), |row| row.child(action(
+                    "catalog-store-review", "Review new store", p, true,
+                    |this, _, _, cx| this.review_new_catalog_store(cx), cx)))
+                .child(action("catalog-store-cancel", "Cancel", p, false,
+                    |this, _, _, cx| { this.saved_catalog.close_store_form(); this.saved_catalog.store_notice = None; cx.notify(); }, cx))));
+    }
     if model.root.is_none() || model.store.is_none() {
         return body.child(panel(p).child(label(
-            "Choose a folder and an existing private store. Search a saved index or explicitly build one below.",
+            "Choose an indexed folder, then choose an existing private store or create an empty one.",
             p.muted,
         )));
     }
@@ -1873,6 +1958,7 @@ impl Render for Workspace {
                             }
                             if this.page == Page::Catalog {
                                 this.saved_catalog.refresh_confirm = false;
+                                this.saved_catalog.close_store_form();
                             }
                             if this.page == Page::Backups {
                                 this.saved_backup.dismiss_review();

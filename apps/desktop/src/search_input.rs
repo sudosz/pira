@@ -35,6 +35,7 @@ actions!(
 );
 
 pub struct SearchInput {
+    exact_path: bool,
     pub dark: bool,
     scroll_x: Pixels,
     focus_handle: FocusHandle,
@@ -56,6 +57,7 @@ impl SearchInput {
     pub fn with_placeholder(dark: bool, placeholder: &'static str, cx: &mut Context<Self>) -> Self {
         Self {
             dark,
+            exact_path: false,
             scroll_x: px(0.),
             focus_handle: cx.focus_handle(),
             content: "".into(),
@@ -67,6 +69,16 @@ impl SearchInput {
             last_bounds: None,
             is_selecting: false,
         }
+    }
+
+    pub fn with_path_placeholder(
+        dark: bool,
+        placeholder: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut input = Self::with_placeholder(dark, placeholder, cx);
+        input.exact_path = true;
+        input
     }
 
     pub fn query(&self) -> &str {
@@ -389,6 +401,9 @@ impl EntityInputHandler for SearchInput {
             .unwrap_or(self.selected_range.clone());
 
         let safe_text = bounded_line(new_text, self.content.len() - range.len());
+        if self.exact_path && (safe_text != new_text || new_text.chars().any(char::is_control)) {
+            return;
+        }
         let new_text = safe_text.as_str();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])
@@ -415,6 +430,9 @@ impl EntityInputHandler for SearchInput {
             .unwrap_or(self.selected_range.clone());
 
         let safe_text = bounded_line(new_text, self.content.len() - range.len());
+        if self.exact_path && (safe_text != new_text || new_text.chars().any(char::is_control)) {
+            return;
+        }
         let new_text = safe_text.as_str();
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..])

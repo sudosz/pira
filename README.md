@@ -130,11 +130,18 @@ Run `refresh` to see filesystem changes. By default, incomplete scans leave the 
 snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
 Only UTF-8 file paths are supported in this preview.
 
-In the desktop **Catalog** view, choose the same indexed folder and private store.
-Search, filter and copy original paths from the saved snapshot without rescanning.
-To rebuild from desktop, choose **Review refresh**, then **Scan and save index**.
-No scans start automatically. Cancel stops the refresh when possible; incomplete
-scans do not replace the previous catalog. The private store must already exist.
+In the desktop **Catalog** view, choose the folder to index. Select an existing
+private store or choose **New private store** and review the full path to an empty
+folder under an existing parent. Pira creates only that new folder, without
+changing an existing item or starting a scan. On Unix the new folder is created
+without group or other access. On Windows choose a parent only your account can
+access: the folder inherits its permissions, and Pira does not verify the ACL.
+
+Search, filter and copy original paths from a saved snapshot without rescanning.
+To build or rebuild the index, separately choose **Review refresh**, then **Scan
+and save index**. Cancel stops the refresh when possible; incomplete scans do not
+replace the previous catalog. A store inside the indexed folder is excluded from
+its own index.
 
 
 ## What the results mean

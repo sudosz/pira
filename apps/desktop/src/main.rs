@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 mod appearance;
 mod brand;
+mod catalog_store;
 mod file_filter;
 mod folder_rings;
 mod folders;

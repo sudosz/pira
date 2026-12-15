@@ -121,10 +121,20 @@ fn recovery_operation(root: &Path, action: RecoveryAction) -> std::io::Result<Re
     }
 }
 
+struct StoreReview {
+    path: PathBuf,
+    root: PathBuf,
+}
+
 pub struct SavedCatalog {
     pub root: Option<PathBuf>,
     pub store: Option<PathBuf>,
     pub query: Entity<SearchInput>,
+    pub store_input: Entity<SearchInput>,
+    pub store_form: bool,
+    store_review: Option<StoreReview>,
+    pub store_pending: bool,
+    pub store_notice: Option<&'static str>,
     pub category: Option<Category>,
     pub persian: bool,
     pub pending: bool,
@@ -134,6 +144,24 @@ pub struct SavedCatalog {
     pub result: Option<Result<(PathBuf, catalog::Results), String>>,
 }
 
+impl SavedCatalog {
+    pub fn reviewed_store(&self) -> Option<(&Path, &Path)> {
+        self.store_review
+            .as_ref()
+            .map(|review| (review.path.as_path(), review.root.as_path()))
+    }
+    pub fn can_review_store(&self, cx: &Context<Workspace>) -> bool {
+        self.root.is_some()
+            && crate::catalog_store::proposed_path(self.store_input.read(cx).query()).is_some()
+    }
+    pub fn close_store_form(&mut self) {
+        self.store_form = false;
+        self.store_review = None;
+    }
+    pub fn edit_store_review(&mut self) {
+        self.store_review = None;
+    }
+}
 fn refresh_selected_catalog(
     store: &Path,
     root: &Path,
@@ -219,6 +247,11 @@ impl Workspace {
             .new(|cx| SearchInput::with_placeholder(appearance.dark, "Paste a saved receipt", cx));
         let catalog_query =
             cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. report or گزارش", cx));
+        let catalog_store_input = cx.new(|cx| {
+            SearchInput::with_path_placeholder(appearance.dark, "Full path to a new folder", cx)
+        });
+        cx.observe(&catalog_store_input, |_, _, cx| cx.notify())
+            .detach();
         cx.observe(&catalog_query, |this, _, cx| {
             this.saved_catalog.result = None;
             cx.notify();
@@ -256,6 +289,11 @@ impl Workspace {
                 root: None,
                 store: None,
                 query: catalog_query,
+                store_input: catalog_store_input,
+                store_form: false,
+                store_review: None,
+                store_pending: false,
+                store_notice: None,
                 category: None,
                 persian: false,
                 pending: false,
@@ -299,7 +337,11 @@ impl Workspace {
         }
     }
     pub fn choose_catalog_location(&mut self, store: bool, cx: &mut Context<Self>) {
-        if self.picker_open || self.saved_catalog.pending || self.saved_catalog.refreshing.is_some()
+        if self.picker_open
+            || self.saved_catalog.pending
+            || self.saved_catalog.refreshing.is_some()
+            || self.saved_catalog.store_pending
+            || self.saved_catalog.store_form
         {
             return;
         }
@@ -333,6 +375,8 @@ impl Workspace {
                             this.saved_catalog.result = None;
                             this.saved_catalog.refresh_result = None;
                             this.saved_catalog.refresh_confirm = false;
+                            this.saved_catalog.store_notice = None;
+                            this.saved_catalog.close_store_form();
                         }
                     }
                     Ok(Ok(None)) => {}
@@ -348,9 +392,101 @@ impl Workspace {
         .detach();
     }
 
+    pub fn open_catalog_store_form(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if self.page != Page::Catalog
+            || self.picker_open
+            || model.pending
+            || model.refreshing.is_some()
+            || model.store_pending
+            || model.root.is_none()
+        {
+            return;
+        }
+        model.refresh_confirm = false;
+        model.store_notice = None;
+        model
+            .store_input
+            .update(cx, |input, cx| input.set_exact_line("", cx));
+        model.store_form = true;
+        cx.notify();
+    }
+
+    pub fn review_new_catalog_store(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if self.page != Page::Catalog
+            || !model.store_form
+            || model.store_review.is_some()
+            || self.picker_open
+            || model.pending
+            || model.refreshing.is_some()
+            || model.store_pending
+        {
+            return;
+        }
+        let (Some(root), Some(path)) = (
+            model.root.clone(),
+            crate::catalog_store::proposed_path(model.store_input.read(cx).query()),
+        ) else {
+            return;
+        };
+        model.store_notice = None;
+        model.store_review = Some(StoreReview { root, path });
+        cx.notify();
+    }
+
+    pub fn create_reviewed_catalog_store(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if self.page != Page::Catalog
+            || !model.store_form
+            || self.picker_open
+            || model.pending
+            || model.refreshing.is_some()
+            || model.store_pending
+        {
+            return;
+        }
+        let Some(StoreReview { root, path }) = model.store_review.take() else {
+            return;
+        };
+        model.store_pending = true;
+        let work = cx.background_spawn(async move { crate::catalog_store::create(&path, &root) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_catalog;
+                model.store_pending = false;
+                model.store_notice = Some(match result {
+                    Ok(store) => {
+                        model.store = Some(store);
+                        model.result = None;
+                        model.refresh_result = None;
+                        model.close_store_form();
+                        "Empty store created. No index was built. Review a refresh separately to start scanning."
+                    }
+                    Err(error) => match error.kind() {
+                        std::io::ErrorKind::AlreadyExists =>
+                            "That path already exists. The existing item was not changed. Choose a new folder name.",
+                        std::io::ErrorKind::NotFound =>
+                            "The parent and indexed folder must already exist. No folders were created.",
+                        std::io::ErrorKind::InvalidInput =>
+                            "Choose a new folder under a real parent, not through a link or in place of the indexed folder.",
+                        _ => "Could not create the store. Check that the parent folder is accessible and writable.",
+                    },
+                });
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
     pub fn query_saved_catalog(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_catalog;
-        if model.pending || model.refreshing.is_some() || self.picker_open {
+        if model.pending
+            || model.refreshing.is_some()
+            || self.picker_open
+            || model.store_form
+            || model.store_pending
+        {
             return;
         }
         let (Some(root), Some(store)) = (model.root.clone(), model.store.clone()) else {
@@ -391,7 +527,12 @@ impl Workspace {
 
     pub fn start_catalog_refresh(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_catalog;
-        if !model.refresh_confirm || model.pending || model.refreshing.is_some() || self.picker_open
+        if !model.refresh_confirm
+            || model.pending
+            || model.refreshing.is_some()
+            || self.picker_open
+            || model.store_form
+            || model.store_pending
         {
             return;
         }
@@ -944,6 +1085,7 @@ impl Workspace {
                 &self.cargo_name,
                 &self.cargo_receipt,
                 &self.saved_catalog.query,
+                &self.saved_catalog.store_input,
                 &self.saved_backup.target,
                 &self.saved_backup.source,
             ] {
