@@ -3208,7 +3208,7 @@ impl Render for Workspace {
                 let mut capacity = panel(p)
                     .child(heading("Filesystem capacity", p))
                     .child(label("The filesystem containing the selected folder, not the size of the folder itself.", p.muted));
-                if !cfg!(target_os = "linux") {
+                if !pira_core::health::SUPPORTED {
                     capacity = capacity.child(label(
                         "Filesystem capacity is not available on this platform yet.",
                         p.muted,
@@ -3239,19 +3239,19 @@ impl Render for Workspace {
                                         .child(metric(
                                             "TOTAL",
                                             human_bytes(sample.total_bytes),
-                                            "Filesystem capacity".into(),
+                                            "Reported capacity; may reflect account quotas".into(),
                                             p,
                                         ))
                                         .child(metric(
                                             "FREE",
                                             human_bytes(sample.free_bytes),
-                                            "Includes reserved blocks".into(),
+                                            "All free space reported".into(),
                                             p,
                                         ))
                                         .child(metric(
                                             "AVAILABLE",
                                             human_bytes(sample.available_bytes),
-                                            "Available without elevation".into(),
+                                            "Available to this account".into(),
                                             p,
                                         )),
                                 )
