@@ -16,6 +16,8 @@ mod ring_math;
 mod saved_backup;
 mod search_input;
 #[cfg(target_os = "linux")]
+mod smart_discovery;
+#[cfg(target_os = "linux")]
 mod smart_review;
 mod space_history;
 mod table_order;

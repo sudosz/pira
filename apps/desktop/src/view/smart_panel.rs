@@ -2,7 +2,7 @@
 use super::{Palette, action, caption, heading, label, panel};
 use crate::{typography, workspace::Workspace};
 use gpui::{Context, Div, Focusable, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
-use pira_core::smart::{DeviceKind, Facts, Verdict};
+use pira_core::smart::{DeviceKind, Facts, ProbeError, Verdict};
 
 fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
     let allowed = this.smart_review.allow_wake;
@@ -130,6 +130,166 @@ fn measurements(facts: &Facts, p: Palette) -> Div {
     card
 }
 
+fn kind_label(kind: DeviceKind) -> &'static str {
+    match kind {
+        DeviceKind::Sata => "SATA disk",
+        DeviceKind::Nvme => "NVMe controller",
+    }
+}
+
+fn candidate_picker(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let discovery = &this.smart_discovery;
+    let mut buttons = div().flex().flex_wrap().gap_2().items_center();
+    let mut picker = div().flex().flex_col().gap_2();
+    if discovery.result.is_some() && !discovery.open {
+        return picker.child(buttons.child(action(
+            "show-smart-candidates",
+            "Show device candidates",
+            p,
+            false,
+            |this, _, _, cx| {
+                this.smart_discovery.open = true;
+                cx.notify();
+            },
+            cx,
+        )));
+    }
+    buttons = buttons.child(action(
+        "find-smart-candidates",
+        if discovery.result.is_some() {
+            "Refresh candidates"
+        } else {
+            "Find compatible devices"
+        },
+        p,
+        false,
+        |this, _, _, cx| this.find_smart_devices(cx),
+        cx,
+    ));
+    if discovery.pending() {
+        return picker.child(buttons.child(label("Reading Linux device metadata…", p.muted)));
+    }
+    let Some(result) = &discovery.result else {
+        return picker.child(buttons.child(label(
+            "Reads Linux metadata only. No SMART checks or device wakes.",
+            p.muted,
+        )));
+    };
+    buttons = buttons.child(action(
+        "hide-smart-candidates",
+        "Hide candidates",
+        p,
+        false,
+        |this, _, window, cx| {
+            this.smart_discovery.open = false;
+            window.focus(&this.smart_input.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        },
+        cx,
+    ));
+    picker = picker.child(buttons);
+    let devices = match result {
+        Ok(devices) if devices.is_empty() => {
+            return picker.child(label("No compatible candidates found in Linux metadata. You can still enter a device path.", p.muted));
+        }
+        Ok(devices) => devices,
+        Err(error) => {
+            return picker.child(label(
+                if *error == ProbeError::PermissionDenied {
+                    "Linux denied access to device metadata. You can still enter an exact path."
+                } else {
+                    "Could not read Linux device metadata. You can still enter an exact path."
+                },
+                p.muted,
+            ));
+        }
+    };
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .p_2()
+        .bg(rgb(p.bg))
+        .border_1()
+        .border_color(rgb(p.border))
+        .rounded(px(7.))
+        .child(label(
+            format!("{} candidates · choose a path to review it", devices.len()),
+            p.muted,
+        ));
+    if discovery.pages() > 1 {
+        let mut pagination = div().flex().flex_wrap().items_center().gap_2().child(label(
+            format!("Page {} of {}", discovery.page + 1, discovery.pages()),
+            p.muted,
+        ));
+        if discovery.page > 0 {
+            pagination = pagination.child(action(
+                "previous-smart-candidates",
+                "Previous",
+                p,
+                false,
+                |this, _, window, cx| {
+                    this.smart_discovery.change_page(-1);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        if discovery.page + 1 < discovery.pages() {
+            pagination = pagination.child(action(
+                "next-smart-candidates",
+                "Next",
+                p,
+                false,
+                |this, _, window, cx| {
+                    this.smart_discovery.change_page(1);
+                    window.focus(&this.focus, cx);
+                    cx.notify();
+                },
+                cx,
+            ));
+        }
+        list = list.child(pagination);
+    }
+    for (index, device) in discovery.visible().iter().enumerate() {
+        let device = device.clone();
+        let path = typography::path_label(&device.path);
+        let accessible = format!("Review {path}, {}", kind_label(device.kind));
+        let editable = !this.smart_review.pending();
+        list = list.child(
+            div()
+                .id(("smart-candidate", index))
+                .role(Role::Button)
+                .aria_label(accessible)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .min_h(px(35.))
+                .px_2()
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(5.))
+                .child(label(path, p.text).font_weight(FontWeight::MEDIUM))
+                .child(label(kind_label(device.kind), p.muted).flex_1())
+                .child(label("Review", p.muted).flex_none())
+                .when(editable, |row| {
+                    row.tab_index(0)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(p.active)))
+                        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.review_found_smart_device(&device, cx) {
+                                window.focus(&this.smart_input.read(cx).focus_handle(cx), cx);
+                            }
+                        }))
+                }),
+        );
+    }
+    picker.child(list)
+}
+
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.smart_review;
     let input_has_text = !this.smart_input.read(cx).query().trim().is_empty();
@@ -143,7 +303,8 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                 "review-device-smart", "Review device", p, false,
                 |this, _, _, cx| this.review_smart_target(cx), cx,
             ))))
-        .child(label("No automatic checks, self-tests or administrator prompts.", p.dim));
+        .child(label("No automatic checks, self-tests or administrator prompts.", p.dim))
+        .child(candidate_picker(this, p, cx));
     if let Some(error) = state.selection_error {
         card = card.child(label(format!("Device not selected: {error}"), p.text));
     }
@@ -154,10 +315,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         ));
     }
     if let Some(device) = &state.device {
-        let kind = match device.kind {
-            DeviceKind::Sata => "SATA disk",
-            DeviceKind::Nvme => "NVMe controller",
-        };
+        let kind = kind_label(device.kind);
         let mut review = div()
             .bg(rgb(p.bg))
             .border_1()

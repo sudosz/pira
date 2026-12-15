@@ -249,6 +249,8 @@ pub struct Workspace {
     pub smart_input: Entity<SearchInput>,
     #[cfg(target_os = "linux")]
     pub smart_review: crate::smart_review::Review,
+    #[cfg(target_os = "linux")]
+    pub smart_discovery: crate::smart_discovery::Discovery,
     health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
@@ -372,6 +374,8 @@ impl Workspace {
             smart_input,
             #[cfg(target_os = "linux")]
             smart_review: Default::default(),
+            #[cfg(target_os = "linux")]
+            smart_discovery: Default::default(),
             health_generation: 0,
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),

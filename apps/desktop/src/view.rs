@@ -2851,6 +2851,7 @@ impl Render for Workspace {
                             #[cfg(target_os = "linux")]
                             if this.page == Page::Health {
                                 this.smart_review.invalidate();
+                                this.smart_discovery.leave();
                             }
                             #[cfg(target_os = "linux")]
                             if this.page == Page::Duplicates {
