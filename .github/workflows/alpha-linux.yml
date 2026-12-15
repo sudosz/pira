@@ -115,6 +115,7 @@ jobs:
           bash "$script" install "$GITHUB_WORKSPACE/pira-lifecycle-download" "$GITHUB_SHA"
           runuser -u nobody -- bash "$script" cli "$fixture"
           apt-get install -y --no-install-recommends xvfb xauth xdotool desktop-file-utils libglib2.0-bin
+          bash "$script" prepare-x11
           runuser -u nobody -- bash "$script" desktop "$fixture"
           bash "$script" purge
           runuser -u nobody -- bash "$script" retained "$fixture"

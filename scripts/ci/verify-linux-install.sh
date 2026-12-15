@@ -78,6 +78,19 @@ case "$phase" in
     grep -Eq '"truncated"[[:space:]]*:[[:space:]]*false([,[:space:]]|$)' "$fixture/installed-scan.json"
     grep -Eq '"error_count"[[:space:]]*:[[:space:]]*0([,[:space:]]|$)' "$fixture/installed-scan.json"
     ;;
+  prepare-x11)
+    disposable_root
+    socket_dir=/tmp/.X11-unix
+    # Ubuntu containers do not run systemd-tmpfiles before starting Xvfb.
+    [[ ! -L /tmp && -d /tmp && $(stat -c '%u:%g:%a' -- /tmp) == 0:0:1777 ]] ||
+      fail 'Expected a root-owned sticky /tmp in the disposable container.'
+    if [[ ! -e "$socket_dir" && ! -L "$socket_dir" ]]; then
+      mkdir -m 1777 -- "$socket_dir"
+    fi
+    [[ ! -L "$socket_dir" && -d "$socket_dir" &&
+       $(stat -c '%u:%g:%a' -- "$socket_dir") == 0:0:1777 ]] ||
+      fail "Expected a root-owned sticky X11 socket directory at $socket_dir."
+    ;;
   desktop)
     fixture_env "$@"
     desktop-file-validate "$desktop"
