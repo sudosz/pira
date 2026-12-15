@@ -204,7 +204,13 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
         writable_permissions.set_mode(original_permissions.mode() | 0o200);
     }
     #[cfg(windows)]
-    writable_permissions.set_readonly(false);
+    #[expect(
+        clippy::permissions_set_readonly_false,
+        reason = "This Windows-only test clears FILE_ATTRIBUTE_READONLY on its disposable pack; Unix changes only the owner-write bit above"
+    )]
+    {
+        writable_permissions.set_readonly(false);
+    }
     fs::set_permissions(&pack, writable_permissions).unwrap();
     fs::write(&pack, &damaged).unwrap();
     fs::set_permissions(&pack, original_permissions).unwrap();
