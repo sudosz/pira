@@ -25,6 +25,7 @@ gpui::actions!(
         PreviousControl,
         CloseFileDetails,
         FocusFileSearch,
+        GoToParentFolder,
         CloseCategoryChooser
     ]
 );
@@ -35,8 +36,18 @@ pub fn bind(cx: &mut App) {
     } else {
         "ctrl-f"
     };
+    let parent = if cfg!(target_os = "macos") {
+        "cmd-up"
+    } else {
+        "alt-up"
+    };
     cx.bind_keys([
         KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
+        KeyBinding::new(
+            parent,
+            GoToParentFolder,
+            Some("PiraFiles && !CategoryChooser && !FileDetails"),
+        ),
         KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
@@ -1735,6 +1746,9 @@ impl Render for Workspace {
             )
             .on_action(cx.listener(|this, _: &FocusFileSearch, window, cx| {
                 window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoToParentFolder, _, cx| {
+                this.files_folder_up(cx);
             }))
             .on_action(cx.listener(|this, _: &CloseCategoryChooser, window, cx| {
                 this.categories_open = false;
