@@ -2267,6 +2267,16 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
         .files_in_folder()
         .map_or(0, |folder| folder.children.len());
     div()
+        .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {
+            // Scope buttons/rows can disappear after moving to their parent.
+            // Only intercept the shortcut in this subtree: search and other
+            // stable controls handle it at the workspace without losing focus.
+            if this.folder_path.as_deref().and_then(Path::parent).is_some() {
+                window.focus(&this.focus, cx);
+                this.files_folder_up(cx);
+            }
+            cx.stop_propagation();
+        }))
         .flex()
         .flex_col()
         .gap_2()

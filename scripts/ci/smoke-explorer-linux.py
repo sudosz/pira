@@ -88,6 +88,28 @@ def check_page_scroll(window, image):
     wait_for(window, image, "Overview", region=title)
 
 
+def check_folder_hotkey_focus(window, image):
+    click(window, wait_for(window, image, "Atlas"))
+    wait_for(window, image, "Boreal")
+    run("xdotool", "key", "ctrl+f")
+    # Search follows the single Boreal row, Root, then Up in reverse Tab order.
+    run("xdotool", "key", "--delay", "110", "shift+Tab", "shift+Tab", "shift+Tab")
+    run("xdotool", "key", "alt+Up")
+    wait_for(window, image, "South.txt", absent="Beacon.txt")
+    run("xdotool", "key", "ctrl+f")
+    run("xdotool", "type", "quartz")
+    wait_for(window, image, "matches")
+
+    run("xdotool", "key", "ctrl+a", "BackSpace")
+    click(window, wait_for(window, image, "Atlas"))
+    wait_for(window, image, "Boreal")
+    run("xdotool", "key", "ctrl+f", "alt+Up")
+    wait_for(window, image, "South.txt", absent="Beacon.txt")
+    # If search owned focus before moving up, it should still accept typing.
+    run("xdotool", "type", "quartz")
+    wait_for(window, image, "matches")
+
+
 def fixture_digest(root):
     return [
         (str(p.relative_to(root)), hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
@@ -158,6 +180,7 @@ def main():
                 wait_for(window, image, "Beacon.txt", absent="North.txt")
                 click(window, wait_for(window, image, "Root"))
                 wait_for(window, image, "South.txt", absent="Beacon.txt")
+                check_folder_hotkey_focus(window, image)
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
             except Exception:
