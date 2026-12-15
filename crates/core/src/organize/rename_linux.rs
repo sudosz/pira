@@ -1,5 +1,7 @@
-//! One-file rename or manual hold/restore with durable no-clobber intent.
+//! Linux rename and manual hold/restore with durable no-clobber intent.
+mod batch;
 use super::{Options, Status, chosen_folder, invalid, portable, preview_at};
+pub(super) use batch::{batch_receipt, rename_batch};
 use rustix::fs::{self as nix, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -14,7 +16,7 @@ const JOURNAL: &str = super::RECOVERY_DIR;
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 const MAX_JOURNAL: u64 = 4096;
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stamp {
     dev: u64,
@@ -48,7 +50,7 @@ impl Stamp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Payload {
     stamp: Stamp,
@@ -77,7 +79,7 @@ impl Operation {
     }
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Plan {
     schema: u8,
@@ -88,6 +90,8 @@ struct Plan {
     // Omit the default so legacy rename JSON, receipt ID and undo tokens stay identical.
     #[serde(default, skip_serializing_if = "Operation::is_rename")]
     operation: Operation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    batch: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -453,6 +457,7 @@ fn plan(folder: &Folder, source: &str, options: &Options<'_>) -> io::Result<Plan
         proposed: row.proposed_name.clone(),
         payload: payload(&folder.dir, source)?,
         operation: Operation::Rename,
+        batch: None,
     })
 }
 
@@ -502,6 +507,7 @@ fn manual_plan(folder: &Folder, source: &str) -> io::Result<Plan> {
         proposed,
         payload,
         operation: Operation::Quarantine,
+        batch: None,
     })
 }
 
@@ -512,6 +518,10 @@ fn verify_plan(folder: &Folder, plan: &Plan, id: &str, expected: Operation) -> i
         || !portable(&plan.original)
         || !portable(&plan.proposed)
         || plan.operation != expected
+        || plan
+            .batch
+            .as_ref()
+            .is_some_and(|id| expected != Operation::Rename || !valid_id(id))
     {
         return Err(invalid(
             "receipt does not match this directory or operation",
@@ -645,8 +655,7 @@ fn with_quarantine_fields(mut reply: Value, plan: &Plan) -> Value {
 }
 
 fn result(folder: &Folder, plan: &Plan, id: &str, observed: Observation) -> Value {
-    with_quarantine_fields(
-        json!({
+    let mut reply = json!({
             "state": observed.state.name(plan.operation),
             "receipt": id,
             "folder": folder.path,
@@ -656,9 +665,11 @@ fn result(folder: &Folder, plan: &Plan, id: &str, observed: Observation) -> Valu
             "saved_catalogs": "Refresh saved catalogs explicitly; no index was updated.",
             "overwrite": false,
             "permanent_deletion": false,
-        }),
-        plan,
-    )
+    });
+    if let Some(batch) = &plan.batch {
+        reply["batch_receipt"] = json!(batch);
+    }
+    with_quarantine_fields(reply, plan)
 }
 
 fn operation_error(
@@ -725,19 +736,33 @@ fn apply(
         ));
     }
 
-    // No bulk, overwrite or fallback rename exists. Record the intent before
-    // taking any step that changes a user file's name.
+    // Record exact intent before taking any step that changes a file's name.
     let journal = folder.journal(true).map_err(|error| {
         io::Error::other(format!(
             "could not open a private durable journal ({error}); receipt {id}; no file moved",
         ))
     })?;
+    apply_prepared(&folder, &journal, &prepared, &id, || {
+        if prepare(&folder)? != prepared {
+            return Err(invalid("reviewed names changed after preparing the intent"));
+        }
+        Ok(())
+    })
+}
+
+fn apply_prepared(
+    folder: &Folder,
+    journal: &File,
+    prepared: &Plan,
+    id: &str,
+    revalidate_names: impl FnOnce() -> io::Result<()>,
+) -> io::Result<Value> {
     let intent_name = format!("{id}.intent.json");
-    let bytes = serde_json::to_vec(&prepared).map_err(io::Error::other)?;
-    (|| match read_record(&journal, &intent_name)? {
+    let bytes = serde_json::to_vec(prepared).map_err(io::Error::other)?;
+    (|| match read_record(journal, &intent_name)? {
         Some(found) if found == bytes => journal.sync_all(),
         Some(_) => Err(invalid("intent conflicts with the existing receipt")),
-        None => save_record(&journal, &intent_name, &bytes),
+        None => save_record(journal, &intent_name, &bytes),
     })()
     .map_err(|error| {
         io::Error::other(format!(
@@ -745,49 +770,49 @@ fn apply(
         ))
     })?;
     let execution = (|| {
-        let observed = observe(&folder, &journal, &prepared, &id)?;
+        let observed = observe(folder, journal, prepared, id)?;
         if observed.state != State::PendingRename {
             return Err(invalid("existing receipt is not pending the reviewed move"));
         }
         folder.verify_scope()?;
-        folder.verify_journal(&journal)?;
-        if prepare(&folder)? != prepared
-            || payload(&folder.dir, &prepared.original)? != prepared.payload
-        {
+        folder.verify_journal(journal)?;
+        revalidate_names()?;
+        if payload(&folder.dir, &prepared.original)? != prepared.payload {
             return Err(invalid(
                 "source or destination changed after preparing the intent",
             ));
         }
         sync_payload(&folder.dir, &prepared.original, &prepared.payload)?;
-        folder.verify_journal(&journal)?;
+        folder.verify_scope()?;
+        folder.verify_journal(journal)?;
         move_no_clobber(
             &folder.dir,
             &prepared.original,
-            proposed_dir(&folder, &journal, &prepared),
+            proposed_dir(folder, journal, prepared),
             &prepared.proposed,
         )?;
-        if observe(&folder, &journal, &prepared, &id)?.state != State::RenamedRecovered {
+        if observe(folder, journal, prepared, id)?.state != State::RenamedRecovered {
             return Err(invalid(
                 "destination does not match the reviewed file; no automatic rollback was attempted",
             ));
         }
-        sync_move_parents(&folder, &journal, &prepared, false)?;
-        mark(&journal, &format!("{id}.renamed"), &id)?;
+        sync_move_parents(folder, journal, prepared, false)?;
+        mark(journal, &format!("{id}.renamed"), id)?;
         folder.verify_scope()?;
-        folder.verify_journal(&journal)?;
-        observe(&folder, &journal, &prepared, &id)
+        folder.verify_journal(journal)?;
+        observe(folder, journal, prepared, id)
     })()
-    .map_err(|error| operation_error(&folder, &journal, &prepared, &id, error))?;
+    .map_err(|error| operation_error(folder, journal, prepared, id, error))?;
     if execution.state != State::Renamed {
         return Err(operation_error(
-            &folder,
-            &journal,
-            &prepared,
-            &id,
+            folder,
+            journal,
+            prepared,
+            id,
             invalid("the move changed during completion"),
         ));
     }
-    Ok(result(&folder, &prepared, &id, execution))
+    Ok(result(folder, prepared, id, execution))
 }
 
 pub(super) fn receipt(path: &Path, id: &str, undo: Option<&str>) -> io::Result<Value> {

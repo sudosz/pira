@@ -104,6 +104,25 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Review or apply 2–4 same-folder renames without overwrite (Linux; not atomic).
+    OrganizeBatch {
+        folder: PathBuf,
+        #[arg(long)]
+        prefix: String,
+        #[arg(long, default_value_t = 1)]
+        start: u32,
+        #[arg(long, default_value_t = 3)]
+        digits: u8,
+        #[arg(long, value_enum, default_value_t = OrganizeOrder::Selection)]
+        order: OrganizeOrder,
+        /// Apply only the exact reviewed batch. Omit to review without writing.
+        #[arg(long)]
+        approve: Option<String>,
+        #[arg(required = true)]
+        files: Vec<String>,
+    },
+    /// Inspect exact per-file states after a completed or interrupted batch (Linux).
+    OrganizeBatchReceipt { folder: PathBuf, receipt: String },
     /// Inspect a rename receipt, or undo it with an exact fresh approval (Linux).
     OrganizeReceipt {
         folder: PathBuf,
@@ -347,6 +366,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
             approve.as_deref(),
         )?,
+        Command::OrganizeBatch {
+            folder,
+            prefix,
+            start,
+            digits,
+            order,
+            approve,
+            files,
+        } => {
+            let (report, success) = organize::rename_batch(
+                &folder,
+                &files,
+                &organize::Options {
+                    prefix: &prefix,
+                    start,
+                    digits,
+                    order: match order {
+                        OrganizeOrder::Selection => organize::Order::Selection,
+                        OrganizeOrder::Name => organize::Order::Name,
+                    },
+                },
+                approve.as_deref(),
+            )?;
+            complete = success;
+            report
+        }
+        Command::OrganizeBatchReceipt { folder, receipt } => {
+            organize::batch_receipt(&folder, &receipt)?
+        }
         Command::OrganizeReceipt {
             folder,
             receipt,

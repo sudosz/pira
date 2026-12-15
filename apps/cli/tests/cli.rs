@@ -609,3 +609,76 @@ fn cli_manual_quarantine_holds_private_bytes_and_restores_without_clobber() {
     assert_eq!(fs::read(root.join("separate")).unwrap(), b"new occupant");
     assert!(!held_path.exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_organizer_batch_round_trips_exact_names_and_never_overwrites() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let area = tempfile::Builder::new()
+        .prefix("pira-batch-cli-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = area.path().join("private");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let outside = area.path().join("outside.txt");
+    fs::write(&outside, b"not selected").unwrap();
+    let originals = ["گزارش.tar.gz", "B.JPG"];
+    let targets = ["مرتب-۱۰-007.gz", "مرتب-۱۰-008.JPG"];
+    let bytes = [b"binary\0\xff".as_slice(), b"independent data".as_slice()];
+    for (file, data) in originals.iter().zip(bytes) {
+        fs::write(root.join(file), data).unwrap();
+    }
+    let command = [
+        "organize-batch",
+        path(&root),
+        "--prefix",
+        "مرتب-۱۰",
+        "--start",
+        "7",
+        originals[0],
+        originals[1],
+    ];
+    let review = json(run(&command));
+    assert_eq!(review["state"], "review_only");
+    assert_eq!(review["atomic"], false);
+    assert_eq!(review["rows"][0]["proposed"], targets[0]);
+    assert_eq!(review["rows"][1]["proposed"], targets[1]);
+    assert!(!root.join(".pira-organizer").exists());
+    let batch = review["approval"].as_str().unwrap();
+    let mut apply = command.to_vec();
+    apply.extend(["--approve", batch]);
+
+    fs::write(root.join(targets[1]), b"first destination collision").unwrap();
+    assert!(!run(&apply).status.success());
+    assert!(!root.join(".pira-organizer").exists());
+    assert_eq!(fs::read(root.join(originals[0])).unwrap(), bytes[0]);
+    fs::remove_file(root.join(targets[1])).unwrap();
+
+    let applied = json(run(&apply));
+    assert_eq!(applied["state"], "completed");
+    let inspected = json(run(&["organize-batch-receipt", path(&root), batch]));
+    for (i, row) in inspected["rows"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(row["state"], "renamed");
+        assert_eq!(row["batch_receipt"], batch);
+        assert_eq!(fs::read(root.join(targets[i])).unwrap(), bytes[i]);
+
+        let receipt = row["receipt"].as_str().unwrap();
+        let token = row["undo_approval"].as_str().unwrap();
+        let undo = ["organize-receipt", path(&root), receipt, "--undo", token];
+        fs::write(root.join(originals[i]), b"late original occupant").unwrap();
+        assert!(!run(&undo).status.success());
+        assert_eq!(fs::read(root.join(targets[i])).unwrap(), bytes[i]);
+        assert_eq!(
+            fs::read(root.join(originals[i])).unwrap(),
+            b"late original occupant"
+        );
+        fs::rename(root.join(originals[i]), root.join(format!("occupant-{i}"))).unwrap();
+
+        assert_eq!(json(run(&undo))["state"], "restored");
+        assert_eq!(fs::read(root.join(originals[i])).unwrap(), bytes[i]);
+        assert!(!root.join(targets[i]).exists());
+    }
+    assert_eq!(fs::read(outside).unwrap(), b"not selected");
+}

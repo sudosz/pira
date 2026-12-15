@@ -311,6 +311,43 @@ fn preview_at(
 #[cfg(target_os = "linux")]
 mod rename_linux;
 
+/// Review or explicitly apply a bounded, non-atomic no-clobber batch on Linux.
+pub fn rename_batch(
+    folder: &Path,
+    selected: &[String],
+    options: &Options<'_>,
+    approval: Option<&str>,
+) -> io::Result<(serde_json::Value, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::rename_batch(folder, selected, options, approval)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, selected, options, approval);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Organizer batch execution currently requires Linux",
+        ))
+    }
+}
+
+/// Read observed per-file batch states; no writes or automatic recovery.
+pub fn batch_receipt(folder: &Path, id: &str) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::batch_receipt(folder, id)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, id);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Organizer batch receipts currently require Linux",
+        ))
+    }
+}
+
 /// Review one no-clobber rename or apply it using its exact review fingerprint.
 pub fn rename_one(
     folder: &Path,

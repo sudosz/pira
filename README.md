@@ -152,6 +152,29 @@ will not replace a new file at the original name. If either name or its
 identity is inconsistent, inspect the receipt; Pira does not guess, delete,
 or automatically roll back. Saved catalogs require a separate explicit refresh.
 
+### Rename a small reviewed batch on Linux
+
+```sh
+pira organize-batch /path/to/private-folder --prefix Trip --start 9 front.JPG side.JPG
+pira organize-batch /path/to/private-folder --prefix Trip --start 9 front.JPG side.JPG --approve BATCH_FINGERPRINT
+pira organize-batch-receipt /path/to/private-folder BATCH_FINGERPRINT
+pira organize-receipt /path/to/private-folder FILE_RECEIPT --undo UNDO_FINGERPRINT
+```
+
+Choose 2–4 files in one private directory under the same limits as one-file
+rename. Review shows exact numbered destinations, keeping each final
+extension. Sort by selection order (default) or pass `--order name`. No
+destination may match another selected name or an existing entry. Save the
+batch fingerprint before applying.
+
+Apply records private intent before the first move, then proceeds one file
+at a time. **This is not atomic:** a failure or interruption can leave a
+subset renamed. Pira stops at the first problem without resuming or rolling
+back automatically. Reopen the batch receipt to inspect each observed state.
+To undo a moved file, use its individual receipt and the fresh undo
+fingerprint, if available. Undo never replaces an occupied name. Refresh
+saved catalogs separately. Desktop multi-file operations remain preview-only.
+
 ### Manually hold one reviewed file on Linux
 
 ```sh
