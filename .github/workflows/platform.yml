@@ -74,6 +74,7 @@ jobs:
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-desktop.sh target/debug/pira-desktop
       - name: Exercise interactive Explorer on Linux (experimental)
+        id: explorer_smoke
         if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
         continue-on-error: true
         timeout-minutes: 4
@@ -85,6 +86,24 @@ jobs:
           else
             echo 'Interactive Explorer smoke: failed (see the named step)' >> "$GITHUB_STEP_SUMMARY"
             exit 1
+          fi
+      - name: Record actual Explorer smoke result
+        if: ${{ always() && steps.explorer_smoke.outcome != 'skipped' && steps.explorer_smoke.outcome != '' }}
+        env:
+          OUTCOME: ${{ steps.explorer_smoke.outcome }}
+        run: |
+          if [[ "$OUTCOME" == success ]]; then
+            printf '::notice title=Explorer interaction::Verified overview drill-down, folder scope, search, category, and unchanged fixture.\n'
+          else
+            printf '::warning title=Explorer interaction::The native interaction smoke did not pass (outcome: %s). See the experimental step.\n' "$OUTCOME"
+            result="$RUNNER_TEMP/pira-explorer-smoke.log"
+            if [[ -s "$result" ]]; then
+              detail=$(grep -E 'RuntimeError:|CalledProcessError:|ModuleNotFoundError:|not found|timed out' "$result" | tail -1 || true)
+              if [[ -n "$detail" ]]; then
+                detail=$(printf '%s' "$detail" | cut -c1-320 | sed 's/%/%25/g')
+                printf '::warning title=Explorer smoke detail::%s\n' "$detail"
+              fi
+            fi
           fi
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'
