@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, history, packages, plan, providers, remote,
+    compare, duplicate, history, packages, plan, providers, python_cache, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -53,6 +53,14 @@ enum Command {
     },
     /// Restore one quarantined Cargo file without replacing a newer file (Linux).
     RestoreCargo { project: PathBuf, receipt: String },
+    /// Inspect one timestamp-based CPython cache and its companion source, without changing either (Linux).
+    ReviewPythonCache {
+        project: PathBuf,
+        cache: PathBuf,
+        /// Re-run a saved read-only inspection and reject a changed result.
+        #[arg(long)]
+        expect_fingerprint: Option<String>,
+    },
     /// Save a storage inventory, not file contents.
     Snapshot { root: PathBuf, output: PathBuf },
     /// Record or read local space totals, never file details.
@@ -224,6 +232,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             approve,
         } => cargo_cleanup::quarantine(&project, &name, approve.as_deref())?,
         Command::RestoreCargo { project, receipt } => cargo_cleanup::restore(&project, &receipt)?,
+        Command::ReviewPythonCache {
+            project,
+            cache,
+            expect_fingerprint,
+        } => {
+            let reviewed = match expect_fingerprint {
+                Some(expected) => python_cache::revalidate(&project, &cache, &expected)?,
+                None => python_cache::preview(&project, &cache)?,
+            };
+            serde_json::to_value(reviewed)?
+        }
         Command::Snapshot { root, output } => {
             let data = Snapshot::from(&scan::scan(&root, &ScanOptions::default(), &cancel)?);
             let parent = output

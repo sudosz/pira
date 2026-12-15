@@ -11,6 +11,7 @@ pub mod history;
 pub mod packages;
 pub mod plan;
 pub mod providers;
+pub mod python_cache;
 pub mod remote;
 pub mod scan;
 pub mod smart;

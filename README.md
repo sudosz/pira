@@ -104,6 +104,21 @@ filesystem confinement is enforced by the server account, not by Pira.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
 
+### Review one Python cache on Linux
+
+```sh
+pira review-python-cache /path/to/project pkg/__pycache__/example.cpython-311.pyc
+```
+
+This only inspects a selected cache and its neighboring `example.py` in a project
+with a regular `pyproject.toml`. It supports bounded timestamp-based caches from
+stable CPython 3.11–3.14 with a matching header. It does not import Python or load
+the bytecode. A matching header is not proof of who produced the bytecode.
+Pass `--expect-fingerprint` with the prior result to detect changes to either
+file or its inspected scope. Pira moves and deletes nothing and reports zero
+reclaimed bytes. Hash-based, unsupported versions and source-less caches are
+not reviewed. The command requires Linux with `openat2` and `/proc/self/fd`.
+
 ### Record space history
 
 Space history is opt-in and local. Create a private directory, then save or read aggregate
