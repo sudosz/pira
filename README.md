@@ -1,5 +1,7 @@
 # Pira
 
+[![CI on the alpha branch](https://github.com/sudosz/pira/actions/workflows/ci.yml/badge.svg?branch=feat%2Fpira-alpha-compare&event=push)](https://github.com/sudosz/pira/actions/workflows/ci.yml?query=branch%3Afeat%2Fpira-alpha-compare) [![Stage: alpha](docs/badges/stage.svg)](#try-the-alpha) [![License: GPL-3.0-only](docs/badges/license.svg)](LICENSE)
+
 **See what takes up space before you change anything.**
 
 Pira is a native storage workspace for inspecting folders, finding duplicate candidates, and comparing two locations. It runs locally, with no account, and leaves your files untouched when you scan.
