@@ -35,50 +35,38 @@ pub fn capacity(path: &Path) -> io::Result<Capacity> {
 }
 
 #[cfg(windows)]
-fn windows_directory_name(path: &Path) -> Vec<u16> {
-    use std::{os::windows::ffi::OsStrExt, path::Prefix};
+fn require_local_drive(path: &Path) -> io::Result<()> {
+    use std::path::{Component, Prefix};
 
-    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-    if matches!(
-        path.components().next(),
-        Some(std::path::Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..))
-    ) && !wide.ends_with(&[u16::from(b'\\')])
+    if path.is_absolute()
+        && matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
     {
-        // GetDiskFreeSpaceExW requires a trailing backslash for UNC paths.
-        wide.push(u16::from(b'\\'));
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Windows capacity requires an absolute local drive path; network shares are unsupported",
+        ))
     }
-    wide.push(0);
-    wide
 }
 
 #[cfg(windows)]
 pub fn capacity(path: &Path) -> io::Result<Capacity> {
-    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-
-    // Canonicalize the selected existing path so long and Unicode names reach
-    // the Win32 API unchanged, including extended-length and UNC prefixes.
-    let directory = windows_directory_name(&path.canonicalize()?);
-    let mut sample = Capacity {
-        total_bytes: 0,
-        free_bytes: 0,
-        available_bytes: 0,
-    };
-    // SAFETY: canonicalize rejects interior NUL. The UTF-16 buffer is NUL-terminated
-    // and lives through the call, and the three mutable u64 outputs do not alias.
-    let ok = unsafe {
-        GetDiskFreeSpaceExW(
-            directory.as_ptr(),
-            &mut sample.available_bytes,
-            &mut sample.total_bytes,
-            &mut sample.free_bytes,
-        )
-    };
-    if ok == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(sample)
-    }
+    require_local_drive(path)?;
+    let resolved = path.canonicalize()?;
+    require_local_drive(&resolved)?;
+    // fs4 safely resolves the containing volume, then reads its byte counts.
+    // Canonicalizing rejects missing paths before Win32 can use a parent drive.
+    let stats = fs4::statvfs(resolved)?;
+    Ok(Capacity {
+        total_bytes: stats.total_space(),
+        free_bytes: stats.free_space(),
+        available_bytes: stats.available_space(),
+    })
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
@@ -125,16 +113,36 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn windows_directory_names_preserve_unicode_and_complete_unc_paths() {
-        for (input, expected) in [
-            (r"C:\Users\capacity-اندازه", r"C:\Users\capacity-اندازه"),
-            (r"\\server\share", r"\\server\share\"),
-            (r"\\?\UNC\server\share", r"\\?\UNC\server\share\"),
-            (r"\\?\UNC\server\share\", r"\\?\UNC\server\share\"),
+    fn windows_nonlocal_names_are_rejected_before_access() {
+        for path in [
+            r"\\server\share\folder",
+            r"\\?\UNC\server\share\folder",
+            r"C:relative",
         ] {
-            let wide = windows_directory_name(Path::new(input));
-            assert_eq!(wide, expected.encode_utf16().chain([0]).collect::<Vec<_>>());
+            assert_eq!(
+                capacity(Path::new(path)).unwrap_err().kind(),
+                io::ErrorKind::Unsupported
+            );
         }
+        assert!(require_local_drive(Path::new(r"C:\folder")).is_ok());
+        assert!(require_local_drive(Path::new(r"\\?\C:\capacity-اندازه")).is_ok());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_a_long_unicode_local_path() {
+        use std::os::windows::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut path = dir.path().canonicalize().unwrap();
+        let name = "اندازه".repeat(10);
+        while path.as_os_str().encode_wide().count() < 300 {
+            path.push(&name);
+            std::fs::create_dir(&path).unwrap();
+        }
+        let capacity = capacity(&path).unwrap();
+        assert!(capacity.total_bytes > 0);
+        assert!(capacity.available_bytes <= capacity.free_bytes);
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
