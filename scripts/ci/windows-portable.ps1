@@ -105,8 +105,15 @@ try {
         $out = (New-Item -ItemType Directory -Path (Join-Path $work 'artifact')).FullName
         $sources = Join-Path $work 'pira-source'
         $gitTar = Join-Path $work 'git.tar'
-        Invoke-Checked git @('-C', $root, 'archive', '--format=tar', "--output=$gitTar", '--prefix=pira-source/', $Commit)
+        # Git archive can apply the host's checkout line endings even though
+        # it reads a commit. Keep committed LF bytes in both Windows artifacts.
+        Invoke-Checked git @('-C', $root, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+            'archive', '--format=tar', "--output=$gitTar", '--prefix=pira-source/', $Commit)
         Invoke-Checked tar @('-xf', $gitTar, '-C', $work)
+        foreach ($gitPath in @($notices.Values) + @('Cargo.lock')) {
+            Assert-ExactGitFile (Join-Path $sources $gitPath) $gitPath
+        }
+        Write-Output 'Staged notices and Cargo.lock match the exact Git commit.'
         Push-Location $sources
         try {
             if ((Test-Path '.cargo/config') -or (Test-Path '.cargo/config.toml')) { throw 'Unexpected Cargo configuration' }
