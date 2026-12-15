@@ -273,12 +273,31 @@ fn category_text(category: Category) -> &'static str {
     }
 }
 
+/// Literal by default; the optional Persian mode equates only yeh and kaf variants.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SearchMode {
+    #[default]
+    Literal,
+    Persian,
+}
+
 pub fn search(
     store: &Path,
     root: &Path,
     query: &str,
     category: Option<Category>,
     limit: u16,
+) -> io::Result<Results> {
+    search_with_mode(store, root, query, category, limit, SearchMode::Literal)
+}
+
+pub fn search_with_mode(
+    store: &Path,
+    root: &Path,
+    query: &str,
+    category: Option<Category>,
+    limit: u16,
+    mode: SearchMode,
 ) -> io::Result<Results> {
     if !(1..=1000).contains(&limit) || query.len() > 4096 {
         return Err(invalid(
@@ -303,17 +322,29 @@ pub fn search(
             },
         )
         .map_err(database_error)?;
-    let mut stmt = tx.prepare(if category.is_some() {
-        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr(folded,?1)>0) AND category=?2 ORDER BY bytes DESC,path LIMIT ?3"
+    let mut key = query.to_lowercase();
+    let persian = mode == SearchMode::Persian && key.contains(['ي', 'ی', 'ك', 'ک']);
+    if persian {
+        key = key.replace('ي', "ی").replace('ك', "ک");
+    }
+    // Keep legacy index rows and returned paths untouched. Only the comparison
+    // sees aliases; no database migration or recompilation of old snapshots.
+    let folded = if persian {
+        "replace(replace(folded,'ي','ی'),'ك','ک')"
     } else {
-        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr(folded,?1)>0) AND ?2 IS NULL ORDER BY bytes DESC,path LIMIT ?3"
-    }).map_err(database_error)?;
+        "folded"
+    };
+    let category_sql = if category.is_some() {
+        "category=?2"
+    } else {
+        "?2 IS NULL"
+    };
+    let sql = format!(
+        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr({folded},?1)>0) AND {category_sql} ORDER BY bytes DESC,path LIMIT ?3"
+    );
+    let mut stmt = tx.prepare(&sql).map_err(database_error)?;
     let mut rows = stmt
-        .query(params![
-            query.to_lowercase(),
-            category.map(category_text),
-            limit
-        ])
+        .query(params![key, category.map(category_text), limit])
         .map_err(database_error)?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next().map_err(database_error)? {
@@ -414,6 +445,65 @@ mod tests {
         assert!(search(&store, root, "", None, 0).is_err());
         cancel.store(true, Ordering::Relaxed);
         assert!(refresh(&store, root, &normal, false, &cancel).is_err());
+    }
+
+    #[test]
+    fn persian_alias_mode_retains_exact_distinct_paths_and_half_space() {
+        let (root, store) = fixture();
+        let root = root.path();
+        let classic = "كوييز-۱.pdf";
+        let persian = "کوییز-۱.pdf";
+        fs::write(root.join(classic), b"arabic variants").unwrap();
+        fs::write(root.join(persian), b"persian").unwrap();
+        fs::write(root.join("حل‌تمرین.tex"), b"tex").unwrap();
+        fs::write(root.join("کوییز-۱.png"), b"image").unwrap();
+        fs::write(root.join("کوییز%۲.txt"), b"percent").unwrap();
+        refresh(
+            &store,
+            root,
+            &ScanOptions::default(),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+
+        let docs = |q, mode| {
+            search_with_mode(&store, root, q, Some(Category::Document), 50, mode)
+                .unwrap()
+                .matches
+        };
+        assert_eq!(
+            docs("کوییز-۱", SearchMode::Literal)[0].relative_path,
+            persian
+        );
+        assert_eq!(docs("کوییز-۱", SearchMode::Literal).len(), 1);
+        for q in ["کوییز-۱", "كوييز-۱"] {
+            let found = docs(q, SearchMode::Persian);
+            assert_eq!(found.len(), 2);
+            assert_eq!(found[0].relative_path, classic);
+            assert_eq!(found[1].relative_path, persian);
+            for hit in found {
+                let original = fs::read(root.join(hit.relative_path)).unwrap();
+                assert_eq!(original.len() as u64, hit.logical_bytes);
+            }
+        }
+        assert!(
+            search_with_mode(&store, root, "حلتمرین", None, 50, SearchMode::Persian)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+        assert_eq!(
+            search_with_mode(&store, root, "حل‌تمرین", None, 50, SearchMode::Persian)
+                .unwrap()
+                .matches[0]
+                .relative_path,
+            "حل‌تمرین.tex"
+        );
+        assert_eq!(
+            docs("كوييز%", SearchMode::Persian)[0].relative_path,
+            "کوییز%۲.txt"
+        );
     }
 
     #[cfg(target_os = "linux")]

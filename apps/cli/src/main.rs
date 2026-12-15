@@ -159,6 +159,9 @@ enum CatalogAction {
         category: Option<Category>,
         #[arg(long, default_value_t = 50)]
         limit: u16,
+        /// Match Persian and Arabic spellings of yeh and kaf without changing file paths.
+        #[arg(long)]
+        persian: bool,
     },
 }
 
@@ -260,7 +263,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 query,
                 category,
                 limit,
-            } => serde_json::to_value(catalog::search(&store, &root, &query, category, limit)?)?,
+                persian,
+            } => serde_json::to_value(catalog::search_with_mode(
+                &store,
+                &root,
+                &query,
+                category,
+                limit,
+                if persian {
+                    catalog::SearchMode::Persian
+                } else {
+                    catalog::SearchMode::Literal
+                },
+            )?)?,
         },
         Command::Diff { before, after } => {
             let a: Snapshot = serde_json::from_reader(fs::File::open(before)?)?;

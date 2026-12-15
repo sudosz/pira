@@ -88,6 +88,8 @@ pira catalog --store ./pira-index search /path/to/folder report --category docum
 ```
 
 Search is a case-insensitive literal substring match over the last snapshot, ordered by size.
+Add `--persian` to match Persian and Arabic variants of ی and ک. The original paths and
+half-spaces are preserved, and existing catalogs do not need to be rebuilt.
 Run `refresh` to see filesystem changes. By default, incomplete scans leave the previous
 snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
 Only UTF-8 file paths are supported in this preview.

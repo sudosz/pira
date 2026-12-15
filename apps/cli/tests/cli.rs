@@ -406,11 +406,13 @@ fn cli_catalog_search_uses_last_snapshot_and_keeps_incomplete_refresh_opt_in() {
     builder.create(&store).unwrap();
     fs::write(root.path().join("Overview.TXT"), b"contents").unwrap();
     fs::write(root.path().join("other.png"), b"img").unwrap();
+    fs::write(root.path().join("کوییز-۱.pdf"), b"first").unwrap();
+    fs::write(root.path().join("كوييز-۱.pdf"), b"second").unwrap();
     let r = path(root.path());
     let s = path(&store);
     assert_eq!(
         json(run(&["catalog", "--store", s, "refresh", r]))["entries"],
-        2
+        4
     );
     let search = || {
         json(run(&[
@@ -426,12 +428,24 @@ fn cli_catalog_search_uses_last_snapshot_and_keeps_incomplete_refresh_opt_in() {
     };
     assert_eq!(search()["matches"][0]["relative_path"], "Overview.TXT");
     assert_eq!(search()["matches"][0]["logical_bytes"], 8);
+    let compatible = json(run(&[
+        "catalog",
+        "--store",
+        s,
+        "search",
+        r,
+        "کوییز",
+        "--persian",
+    ]));
+    assert_eq!(compatible["matches"][0]["relative_path"], "كوييز-۱.pdf");
+    assert_eq!(compatible["matches"][1]["relative_path"], "کوییز-۱.pdf");
+
     assert!(
         !run(&["catalog", "--store", s, "refresh", r, "--max-entries", "1"])
             .status
             .success()
     );
     fs::remove_file(root.path().join("Overview.TXT")).unwrap();
-    assert_eq!(search()["summary"]["entries"], 2);
+    assert_eq!(search()["summary"]["entries"], 4);
     assert_eq!(search()["matches"][0]["relative_path"], "Overview.TXT");
 }
