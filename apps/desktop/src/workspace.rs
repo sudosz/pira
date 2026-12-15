@@ -59,6 +59,56 @@ pub struct FileInspection {
     pub copied: bool,
 }
 
+#[derive(Clone)]
+pub enum RecoveryAction {
+    Review(String),
+    Quarantine(String, String, u64),
+    Restore(String),
+}
+
+pub enum RecoveryOutcome {
+    Review {
+        name: String,
+        token: String,
+        bytes: u64,
+    },
+    Quarantined {
+        receipt: String,
+        bytes: u64,
+    },
+    Restored,
+}
+
+fn recovery_operation(root: &Path, action: RecoveryAction) -> std::io::Result<RecoveryOutcome> {
+    use pira_core::cargo_cleanup::{quarantine, restore};
+    let failed = || std::io::Error::other("Unexpected response from Cargo recovery");
+    match action {
+        RecoveryAction::Review(name) => {
+            let result = quarantine(root, &name, None)?;
+            Ok(RecoveryOutcome::Review {
+                name,
+                token: result["approval"].as_str().ok_or_else(failed)?.to_owned(),
+                bytes: result["logical_bytes"].as_u64().ok_or_else(failed)?,
+            })
+        }
+        RecoveryAction::Quarantine(name, token, bytes) => {
+            let result = quarantine(root, &name, Some(&token))?;
+            let receipt = result["receipt"].as_str().ok_or_else(failed)?.to_owned();
+            Ok(RecoveryOutcome::Quarantined { receipt, bytes })
+        }
+        RecoveryAction::Restore(receipt) => {
+            restore(root, &receipt).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::new(error.kind(), "The original path is occupied. Nothing was overwritten; your receipt is still valid.")
+                } else {
+                    error
+                }
+            })?;
+            Ok(RecoveryOutcome::Restored)
+        }
+    }
+}
+
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
@@ -75,6 +125,11 @@ pub struct Workspace {
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
+    pub cargo_name: Entity<SearchInput>,
+    pub cargo_receipt: Entity<SearchInput>,
+    pub recovery_pending: bool,
+    pub recovery_result: Option<(PathBuf, RecoveryOutcome)>,
+    pub recovery_error: Option<(PathBuf, String)>,
     pub duplicates: Option<duplicate::Duplicates>,
     pub duplicate_offsets: Vec<usize>,
     pub picker_open: bool,
@@ -108,6 +163,12 @@ impl Workspace {
         let file_query = cx.new(|cx| SearchInput::new(appearance.dark, cx));
         let smart_input = cx
             .new(|cx| SearchInput::with_placeholder(appearance.dark, "/dev/sdX or /dev/nvmeN", cx));
+        let cargo_name =
+            cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. pira.d", cx));
+        let cargo_receipt = cx
+            .new(|cx| SearchInput::with_placeholder(appearance.dark, "Paste a saved receipt", cx));
+        cx.observe(&cargo_name, |_, _, cx| cx.notify()).detach();
+        cx.observe(&cargo_receipt, |_, _, cx| cx.notify()).detach();
         cx.observe(&smart_input, |_, _, cx| cx.notify()).detach();
         cx.observe(&file_query, |this, field, cx| {
             let query = file_filter::normalized_query(field.read(cx).query());
@@ -133,6 +194,11 @@ impl Workspace {
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
+            cargo_name,
+            cargo_receipt,
+            recovery_pending: false,
+            recovery_result: None,
+            recovery_error: None,
             duplicates: None,
             duplicate_offsets: Vec::new(),
             picker_open: false,
@@ -161,6 +227,43 @@ impl Workspace {
             message: "Choose a location to begin. No background scanning.".into(),
         }
     }
+    pub fn recover_cargo(
+        &mut self,
+        target: PathBuf,
+        action: RecoveryAction,
+        cx: &mut Context<Self>,
+    ) {
+        if !cfg!(target_os = "linux")
+            || self.recovery_pending
+            || self.root.as_ref() != Some(&target)
+        {
+            return;
+        }
+        if let RecoveryAction::Quarantine(name, token, _) = &action
+            && (!matches!(&self.recovery_result, Some((path, RecoveryOutcome::Review { name: reviewed, token: approval, .. })) if *path == target && reviewed == name && approval == token)
+                || self.cargo_name.read(cx).query().trim() != name)
+        {
+            return;
+        }
+        self.recovery_pending = true;
+        self.recovery_error = None;
+        let root = target.clone();
+        let work = cx.background_spawn(async move { recovery_operation(&root, action) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.recovery_pending = false;
+                match result {
+                    Ok(outcome) => this.recovery_result = Some((target, outcome)),
+                    Err(err) => this.recovery_error = Some((target, err.to_string())),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn read_smart(&mut self, allow_wake: bool, cx: &mut Context<Self>) {
         let device = self.smart_input.read(cx).query().trim();
         if !cfg!(target_os = "linux") || self.smart_pending || device.is_empty() {
@@ -629,6 +732,12 @@ impl Workspace {
                 field.dark = self.dark;
                 cx.notify();
             });
+            for input in [&self.cargo_name, &self.cargo_receipt] {
+                input.update(cx, |field, cx| {
+                    field.dark = self.dark;
+                    cx.notify();
+                });
+            }
             self.smart_input.update(cx, |field, cx| {
                 field.dark = self.dark;
                 cx.notify();
@@ -711,4 +820,74 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod recovery_tests {
+    use super::{RecoveryAction, RecoveryOutcome, recovery_operation};
+    use std::fs;
+
+    #[test]
+    fn recovery_is_read_first_and_no_overwrite_even_after_reopening() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let profile = root.join("target/debug");
+        fs::create_dir_all(&profile).unwrap();
+        fs::create_dir(root.join("src")).unwrap();
+        let manifest = root.join("Cargo.toml");
+        let source = root.join("src/lib.rs");
+        fs::write(&manifest, b"[workspace]\n").unwrap();
+        fs::write(&source, b"pub fn keep() {}\n").unwrap();
+        fs::write(
+            root.join("target/CACHEDIR.TAG"),
+            b"Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        fs::write(profile.join(".cargo-lock"), b"").unwrap();
+        let artifact = profile.join("fixture.d");
+        fs::write(&artifact, b"dep-info").unwrap();
+
+        let RecoveryOutcome::Review { name, token, bytes } =
+            recovery_operation(root, RecoveryAction::Review("fixture.d".into())).unwrap()
+        else {
+            panic!("expected review")
+        };
+        assert_eq!(bytes, 8);
+        assert!(!profile.join(".pira-quarantine").exists());
+        assert_eq!(fs::read(&artifact).unwrap(), b"dep-info");
+
+        let RecoveryOutcome::Quarantined { receipt, bytes } =
+            recovery_operation(root, RecoveryAction::Quarantine(name, token, bytes)).unwrap()
+        else {
+            panic!("expected quarantine")
+        };
+        assert_eq!(bytes, 8);
+        assert!(!artifact.exists());
+
+        fs::write(&artifact, b"new artifact").unwrap();
+        let err = recovery_operation(root, RecoveryAction::Restore(receipt.clone()))
+            .err()
+            .unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&artifact).unwrap(), b"new artifact");
+        assert_eq!(
+            fs::read(
+                profile
+                    .join(".pira-quarantine")
+                    .join(&receipt)
+                    .join("payload")
+            )
+            .unwrap(),
+            b"dep-info"
+        );
+        fs::rename(&artifact, root.join("saved")).unwrap();
+        assert!(matches!(
+            recovery_operation(root, RecoveryAction::Restore(receipt)).unwrap(),
+            RecoveryOutcome::Restored
+        ));
+        assert_eq!(fs::read(&artifact).unwrap(), b"dep-info");
+        assert_eq!(fs::read(root.join("saved")).unwrap(), b"new artifact");
+        assert_eq!(fs::read(source).unwrap(), b"pub fn keep() {}\n");
+        assert_eq!(fs::read(manifest).unwrap(), b"[workspace]\n");
+    }
 }

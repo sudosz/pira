@@ -14,6 +14,7 @@
 - Overview shows a ranked logical-size map of indexed folders with direct navigation to Files.
 - Browse folders represented in Files without rereading the disk. Overview and Files keep partial-scan warnings visible.
 - Cleanup previews reuse Cargo project checks within a scan; Compare stops on incomplete inventory or cancellation.
+- Linux desktop Cleanup can review and quarantine one Cargo debug dep-info artifact, then recover it using a receipt without overwriting a replacement or claiming reclaimed space.
 - Search and category filters over existing Files results, with clickable sort and a read-only details panel.
 - Short file-details transition that honors reduced motion, and stronger heading/selection typography.
 - Visitor quick start, privacy-conscious contribution forms, and a reproducible scan benchmark.

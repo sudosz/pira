@@ -481,6 +481,148 @@ fn folder_usage(
     }
 }
 
+fn cargo_recovery_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::workspace::{RecoveryAction, RecoveryOutcome};
+    let mut card = panel(p).child(heading("Cargo quarantine & recovery", p));
+    if !cfg!(target_os = "linux") {
+        return card.child(label("This tool is available only on Linux.", p.muted));
+    }
+    let Some(root) = this.root.clone() else {
+        return card.child(label("Open a Cargo project folder first.", p.muted));
+    };
+    card = card
+        .child(label("Review one generated .d file in target/debug. Moving it does not free disk space or delete it.", p.muted))
+        .child(label(typography::path_label(&root), p.dim).truncate())
+        .child(label("Artifact filename", p.text))
+        .child(this.cargo_name.clone());
+    let name = this.cargo_name.read(cx).query().trim().to_owned();
+    if this.recovery_pending {
+        return card.child(label("Working…", p.muted));
+    }
+    if !name.is_empty() {
+        let path = root.clone();
+        let name = name.clone();
+        card = card.child(action(
+            "cargo-review",
+            "Review artifact",
+            p,
+            false,
+            move |this, _, _, cx| {
+                this.recover_cargo(path.clone(), RecoveryAction::Review(name.clone()), cx);
+            },
+            cx,
+        ));
+    }
+    if let Some((path, outcome)) = &this.recovery_result {
+        match outcome {
+            RecoveryOutcome::Review {
+                name: reviewed,
+                token,
+                bytes,
+            } if path == &root && reviewed == &name => {
+                let path = path.clone();
+                let operation = RecoveryAction::Quarantine(name, token.clone(), *bytes);
+                card = card
+                    .child(label(
+                        format!(
+                            "Eligible: {} · Moved: 0 B · Reclaimed: 0 B",
+                            human_bytes(*bytes)
+                        ),
+                        p.text,
+                    ))
+                    .child(action(
+                        "cargo-apply",
+                        "Move to quarantine",
+                        p,
+                        true,
+                        move |this, _, _, cx| {
+                            this.recover_cargo(path.clone(), operation.clone(), cx);
+                        },
+                        cx,
+                    ));
+            }
+            RecoveryOutcome::Quarantined { receipt, bytes } => {
+                let copy = receipt.clone();
+                card = card
+                    .child(label(
+                        format!(
+                            "Moved to quarantine: {} · Reclaimed: 0 B",
+                            human_bytes(*bytes)
+                        ),
+                        p.text,
+                    ))
+                    .child(
+                        label(
+                            format!("Receipt for {}", typography::path_label(path)),
+                            p.muted,
+                        )
+                        .truncate(),
+                    )
+                    .child(action(
+                        "cargo-copy-receipt",
+                        "Copy recovery receipt",
+                        p,
+                        false,
+                        move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                            this.message = "Recovery receipt copied.".into();
+                            cx.notify();
+                        },
+                        cx,
+                    ));
+                if path == &root {
+                    let path = path.clone();
+                    let operation = RecoveryAction::Restore(receipt.clone());
+                    card = card.child(action(
+                        "cargo-undo",
+                        "Restore quarantined file",
+                        p,
+                        false,
+                        move |this, _, _, cx| {
+                            this.recover_cargo(path.clone(), operation.clone(), cx);
+                        },
+                        cx,
+                    ));
+                }
+            }
+            RecoveryOutcome::Restored if path == &root => {
+                card = card.child(label(
+                    "File restored. Refresh the scan to update the file list.",
+                    p.text,
+                ));
+            }
+            _ => {}
+        }
+    }
+    card = card
+        .child(label(
+            "Restore after reopening: select the same project and paste its receipt.",
+            p.muted,
+        ))
+        .child(this.cargo_receipt.clone());
+    let receipt = this.cargo_receipt.read(cx).query().trim().to_owned();
+    if !receipt.is_empty() {
+        let path = root.clone();
+        let operation = RecoveryAction::Restore(receipt);
+        card = card.child(action(
+            "cargo-restore-receipt",
+            "Restore from receipt",
+            p,
+            false,
+            move |this, _, _, cx| {
+                this.recover_cargo(path.clone(), operation.clone(), cx);
+            },
+            cx,
+        ));
+    }
+    if let Some((path, error)) = &this.recovery_error
+        && path == &root
+    {
+        card = card.child(label(error.clone(), p.text));
+    }
+    card
+}
+
 fn smart_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use pira_core::smart::Verdict;
     let mut block = panel(p).child(heading("Drive diagnostics", p)).child(label(
@@ -1258,7 +1400,7 @@ impl Render for Workspace {
                 .flex_col()
                 .gap_2()
                 .child(label("LOCAL & PRIVATE", p.dim))
-                .child(label("Read-only alpha", p.muted))
+                .child(label("Preview-first alpha", p.muted))
                 .child(action(
                     "theme",
                     if self.dark {
@@ -1590,6 +1732,7 @@ impl Render for Workspace {
                 }
             }
             Page::Cleanup => {
+                body = body.child(cargo_recovery_panel(self, p, cx));
                 if let Some(plan) = &self.cleanup {
                     let mut list = panel(p)
                         .child(heading(
@@ -1601,7 +1744,7 @@ impl Render for Workspace {
                             p,
                         ))
                         .child(label(
-                            "Read-only suggestions. Cleanup execution is not yet available.",
+                            "Read-only suggestions. These candidates are not approved for removal.",
                             p.muted,
                         ));
                     for c in plan.candidates.iter().take(50) {
