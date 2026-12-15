@@ -7,7 +7,7 @@ use gpui::{
 use gpui::{AppContext, TaskExt};
 use pira_core::{
     classify::Category,
-    compare, duplicate, plan, providers,
+    compare, duplicate, health, plan, providers,
     scan::{self, Entry, Scan, ScanOptions},
 };
 use std::{
@@ -25,6 +25,7 @@ pub enum Page {
     Cleanup,
     Duplicates,
     Compare,
+    Health,
     Tools,
 }
 impl Page {
@@ -35,6 +36,7 @@ impl Page {
             Self::Cleanup => "Cleanup",
             Self::Duplicates => "Duplicates",
             Self::Compare => "Compare",
+            Self::Health => "Health",
             Self::Tools => "Tools",
         }
     }
@@ -45,6 +47,7 @@ impl Page {
             Self::Cleanup => "Review potential caches and build artifacts.",
             Self::Duplicates => "Compare full-content fingerprints.",
             Self::Compare => "See how two folders differ without changing either.",
+            Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
         }
     }
@@ -89,6 +92,9 @@ pub struct Workspace {
     pub files_scroll: UniformListScrollHandle,
     pub compare_scroll: UniformListScrollHandle,
     pub tools: Vec<providers::Provider>,
+    pub health_result: Option<Result<health::Capacity, String>>,
+    pub health_pending: bool,
+    health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
 }
@@ -138,15 +144,48 @@ impl Workspace {
             files_scroll: UniformListScrollHandle::new(),
             compare_scroll: UniformListScrollHandle::new(),
             tools: providers::discover(),
+            health_result: None,
+            health_pending: false,
+            health_generation: 0,
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),
         }
     }
+    pub fn read_capacity(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.root.clone() else {
+            return;
+        };
+        if self.health_pending {
+            return;
+        }
+        self.health_pending = true;
+        let generation = self.health_generation;
+        let job = cx.background_spawn(async move {
+            health::capacity(&path).map_err(|error| error.to_string())
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.health_generation != generation {
+                    return;
+                }
+                this.health_result = Some(result);
+                this.health_pending = false;
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn scan_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.cancel.is_some() {
             return;
         }
         self.root = Some(root.clone());
+        self.health_result = None;
+        self.health_pending = false;
+        self.health_generation = self.health_generation.wrapping_add(1);
         self.scan = None;
         self.folders = None;
         self.folder_path = None;

@@ -1113,6 +1113,7 @@ impl Render for Workspace {
             (3, Page::Duplicates, "04"),
             (4, Page::Compare, "05"),
             (5, Page::Tools, "06"),
+            (6, Page::Health, "07"),
         ] {
             nav = nav.child(
                 div()
@@ -1611,6 +1612,78 @@ impl Render for Workspace {
                         p,
                     ));
                 }
+            }
+            Page::Health => {
+                let mut capacity = panel(p)
+                    .child(heading("Filesystem capacity", p))
+                    .child(label("The filesystem containing the selected folder, not the size of the folder itself.", p.muted));
+                if !cfg!(target_os = "linux") {
+                    capacity = capacity.child(label(
+                        "Filesystem capacity is not available on this platform yet.",
+                        p.muted,
+                    ));
+                } else if self.root.is_some() {
+                    let mut controls = div().flex().flex_wrap().gap_2().items_center();
+                    if self.health_pending {
+                        controls = controls.child(label("Reading capacity…", p.muted));
+                    } else {
+                        controls = controls.child(action(
+                            "read-capacity",
+                            "Read capacity",
+                            p,
+                            true,
+                            |this, _, _, cx| this.read_capacity(cx),
+                            cx,
+                        ));
+                    }
+                    capacity = capacity.child(controls);
+                    if let Some(result) = &self.health_result {
+                        match result {
+                            Ok(sample) => {
+                                capacity = capacity.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap_3()
+                                        .child(metric(
+                                            "TOTAL",
+                                            human_bytes(sample.total_bytes),
+                                            "Filesystem capacity".into(),
+                                            p,
+                                        ))
+                                        .child(metric(
+                                            "FREE",
+                                            human_bytes(sample.free_bytes),
+                                            "Includes reserved blocks".into(),
+                                            p,
+                                        ))
+                                        .child(metric(
+                                            "AVAILABLE",
+                                            human_bytes(sample.available_bytes),
+                                            "Available without elevation".into(),
+                                            p,
+                                        )),
+                                )
+                            }
+                            Err(error) => {
+                                capacity = capacity.child(label(
+                                    format!("Could not read capacity: {error}"),
+                                    p.muted,
+                                ))
+                            }
+                        }
+                    }
+                } else {
+                    capacity = capacity.child(label(
+                        "Choose a local folder to select a filesystem.",
+                        p.muted,
+                    ));
+                }
+                body = body.child(capacity).child(
+                    panel(p)
+                        .child(heading("Drive diagnostics", p))
+                        .child(label("Not measured. Free space does not indicate hardware health; SMART and NVMe readings are not available yet.", p.muted))
+                );
             }
             Page::Tools => {
                 body = body.child(
