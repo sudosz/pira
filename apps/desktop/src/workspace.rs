@@ -1,5 +1,5 @@
 use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder};
-use crate::{file_filter, search_input::SearchInput};
+use crate::{file_filter, folders::Folders, search_input::SearchInput};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
     TitlebarOptions, UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
@@ -11,7 +11,7 @@ use pira_core::{
     scan::{self, Entry, Scan, ScanOptions},
 };
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -64,6 +64,9 @@ pub struct Workspace {
     pub motion_epoch: u64,
     pub root: Option<PathBuf>,
     pub scan: Option<Arc<Scan>>,
+    pub folders: Option<Arc<Folders>>,
+    pub folder_path: Option<PathBuf>,
+    pub folder_scroll: UniformListScrollHandle,
     pub file_inspection: Option<FileInspection>,
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
@@ -110,6 +113,9 @@ impl Workspace {
             motion_epoch: 0,
             root: None,
             scan: None,
+            folders: None,
+            folder_path: None,
+            folder_scroll: UniformListScrollHandle::new(),
             file_inspection: None,
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
@@ -142,6 +148,9 @@ impl Workspace {
         }
         self.root = Some(root.clone());
         self.scan = None;
+        self.folders = None;
+        self.folder_path = None;
+        self.folder_scroll = UniformListScrollHandle::new();
         self.filter_task = None;
         self.matched_files = None;
         self.filter_pending = false;
@@ -161,7 +170,8 @@ impl Workspace {
         let job = cx.background_spawn(async move {
             scan::scan(&root, &ScanOptions::default(), &cancel).map(|s| {
                 let p = plan::propose(&s);
-                (Arc::new(s), p)
+                let folders = Arc::new(Folders::from_scan(&s));
+                (Arc::new(s), p, folders)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -169,7 +179,7 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.cancel = None;
                 match result {
-                    Ok((s, p)) => {
+                    Ok((s, p, folders)) => {
                         this.message = if s.cancelled || s.truncated || s.error_count > 0 {
                             format!(
                                 "Partial scan · {} errors · {} files",
@@ -184,6 +194,7 @@ impl Workspace {
                             )
                         };
                         this.scan = Some(s);
+                        this.folders = Some(folders);
                         this.filter_files(cx);
                         this.cleanup = Some(p);
                     }
@@ -347,13 +358,43 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn set_files_folder(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
+        if self.folder_path == path
+            || path.as_ref().is_some_and(|path| {
+                self.folders
+                    .as_ref()
+                    .and_then(|index| index.get(path))
+                    .is_none()
+            })
+        {
+            return;
+        }
+        self.file_inspection = None;
+        self.folder_path = path;
+        self.folder_scroll
+            .scroll_to_item_strict(0, ScrollStrategy::Top);
+        self.filter_files(cx);
+        cx.notify();
+    }
+
+    pub fn files_in_folder(&self) -> Option<&crate::folders::Folder> {
+        self.folders.as_ref()?.get(self.folder_path.as_deref()?)
+    }
+
+    pub fn files_folder_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = self.folder_path.as_deref().and_then(Path::parent) {
+            self.set_files_folder(Some(path.to_owned()), cx);
+        }
+    }
+
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
         self.filter_task = None;
         self.filter_pending = false;
         let Some(scan) = self.scan.clone() else {
             return;
         };
-        if self.query_value.is_empty() && self.file_category.is_none() {
+        if self.query_value.is_empty() && self.file_category.is_none() && self.folder_path.is_none()
+        {
             self.matched_files = None;
             self.files_scroll
                 .scroll_to_item_strict(0, ScrollStrategy::Top);
@@ -361,6 +402,12 @@ impl Workspace {
             return;
         }
         self.filter_pending = true;
+        let folder = self.folder_path.clone().zip(self.folders.clone());
+        if folder.is_some() {
+            self.matched_files = Some(Vec::new());
+        }
+        let column = self.file_order.column;
+        let direction = self.file_order.direction;
         let query = self.query_value.clone();
         let category = self.file_category;
         let order = self.file_order.indices();
@@ -369,6 +416,15 @@ impl Workspace {
             .timer(std::time::Duration::from_millis(90));
         let job = cx.background_spawn(async move {
             timer.await;
+            if let Some((path, folders)) = folder {
+                if let Some(folder) = folders.get(&path) {
+                    let mut matches =
+                        file_filter::matching_indices(&scan, Some(&folder.files), &query, category);
+                    table_order::sort_file_subset(&scan.files, &mut matches, column, direction);
+                    return matches;
+                }
+                return Vec::new();
+            }
             file_filter::matching_indices(
                 &scan,
                 order.as_deref().map(Vec::as_slice),

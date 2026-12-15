@@ -129,17 +129,28 @@ fn sorted_indices<T>(
 }
 
 pub fn sort_files(rows: &[scan::Entry], column: FileColumn, direction: Direction) -> Vec<usize> {
-    sorted_indices(
-        rows,
-        |a, b| {
-            direction.apply(match column {
+    let mut indices: Vec<_> = (0..rows.len()).collect();
+    sort_file_subset(rows, &mut indices, column, direction);
+    indices
+}
+
+pub fn sort_file_subset(
+    rows: &[scan::Entry],
+    indices: &mut [usize],
+    column: FileColumn,
+    direction: Direction,
+) {
+    indices.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        direction
+            .apply(match column {
                 FileColumn::Path => a.path.cmp(&b.path),
                 FileColumn::Category => category_label(a.category).cmp(category_label(b.category)),
                 FileColumn::Size => a.bytes.cmp(&b.bytes),
             })
-        },
-        |row| &row.path,
-    )
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| i.cmp(&j))
+    });
 }
 
 pub fn sort_comparison(
