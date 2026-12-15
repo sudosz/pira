@@ -430,6 +430,9 @@ fn browse_prepared(
                 "--sftp-pin-host-key=false",
                 "--sftp-server-command=",
                 "--sftp-subsystem=sftp",
+                // Hide server-reported symlinks instead of requesting their
+                // target metadata. This does not confine an explicit path.
+                "--sftp-skip-links",
                 "--sftp-shell-type=none",
                 "--sftp-disable-hashcheck",
             ]);
