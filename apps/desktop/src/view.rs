@@ -1693,7 +1693,7 @@ impl Render for Workspace {
                 body = body.child(capacity).child(
                     panel(p)
                         .child(heading("Drive diagnostics", p))
-                        .child(label("Not measured. Free space does not indicate hardware health; SMART and NVMe readings are not available yet.", p.muted))
+                        .child(label("Not measured here. Capacity is not hardware health. The Linux CLI can request read-only SMART facts for an explicitly selected device.", p.muted))
                 );
             }
             Page::Tools => {

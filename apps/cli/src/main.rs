@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, compare, duplicate, packages, plan, providers, remote,
     scan::{self, ScanOptions},
+    smart,
     snapshot::{self, Snapshot},
     sync, transfer,
 };
@@ -93,6 +94,13 @@ enum Command {
         #[arg(long)]
         orphans: bool,
     },
+    /// Read SMART facts from one explicit Linux device without starting a self-test.
+    Smart {
+        device: PathBuf,
+        /// Permit an explicit NVMe controller query that can wake the device.
+        #[arg(long)]
+        allow_wake: bool,
+    },
     /// Detect available optional tools without executing them.
     Doctor,
 }
@@ -129,6 +137,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut complete = true;
     let value = match Cli::parse().command {
+        Command::Smart { device, allow_wake } => {
+            serde_json::to_value(smart::read_device(&device, allow_wake)?)?
+        }
         Command::Scan {
             root,
             max_entries,

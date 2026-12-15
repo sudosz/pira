@@ -11,6 +11,7 @@ pub mod plan;
 pub mod providers;
 pub mod remote;
 pub mod scan;
+pub mod smart;
 pub mod snapshot;
 pub mod sync;
 pub mod transfer;

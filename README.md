@@ -57,6 +57,8 @@ Run `pira --help` for all commands. Use `pira scan /path/to/folder --exclude-dir
 
 See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 
+An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
+
 ## What the results mean
 
 - **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.

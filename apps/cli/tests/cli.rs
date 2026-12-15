@@ -340,3 +340,15 @@ fn cli_scan_reports_excluded_folders_and_leaves_them_untouched() {
     assert!(!invalid.status.success());
     assert!(invalid.stdout.is_empty());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_smart_refuses_non_devices_and_requires_nvme_wake_consent() {
+    let bad = run(&["smart", "/dev/sda1"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("InvalidDevice"));
+    let nvme = run(&["smart", "/dev/nvme9999999"]);
+    assert!(!nvme.status.success());
+    assert!(String::from_utf8_lossy(&nvme.stderr).contains("WakeConsentRequired"));
+    assert!(bad.stdout.is_empty() && nvme.stdout.is_empty());
+}
