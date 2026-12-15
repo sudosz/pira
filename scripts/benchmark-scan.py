@@ -75,9 +75,12 @@ def verify_semantics(binaries, workspace):
         blocked.chmod(0o700)
 
 
-def generate(root, files, extensions):
+def generate(root, files, extensions, reserve_bytes):
     for i in range(files):
         if i % 128 == 0:
+            space = os.statvfs(root)
+            if space.f_bavail * space.f_frsize < reserve_bytes + 8 * 1024 * 1024:
+                raise SystemExit("scratch free space approaches reserve; stopped before generating more files")
             directory = root / f"branch-{i // 16384:05d}" / f"leaf-{i // 128:05d}"
             directory.mkdir(parents=True)
         file_with_size(directory / f"file-{i:07d}{extensions[i % len(extensions)]}", i % 4096 + 1)
@@ -115,7 +118,11 @@ def main():
     parser.add_argument("--files", type=int, default=10000, help="files per fixture; max 1000000")
     parser.add_argument("--runs", type=int, default=7, help="measured warm runs per fixture and binary")
     parser.add_argument("--scratch", type=Path, default=None, help="parent directory for isolated fixture; defaults to the OS temp directory")
+    parser.add_argument("--reserve-mib", type=int, default=1024, help="minimum free scratch space to preserve in MiB")
     args = parser.parse_args()
+    if args.reserve_mib < 0:
+        parser.error("reserve-mib cannot be negative")
+    reserve_bytes = args.reserve_mib * 1024 * 1024
     if platform.system() != "Linux" or not Path("/usr/bin/time").is_file():
         parser.error("requires Linux and GNU time at /usr/bin/time")
     if not 1 <= args.files <= 1_000_000 or not 1 <= args.runs <= 100:
@@ -131,8 +138,8 @@ def main():
         required_inodes = args.files + math.ceil(args.files / 128) + math.ceil(args.files / 16384)
         if capacity.f_files and capacity.f_favail < required_inodes + 1024:
             parser.error("not enough free inodes for this fixture")
-        if capacity.f_bavail * capacity.f_frsize < 64 * 1024 * 1024 + required_inodes * 1024:
-            parser.error("not enough free scratch space for fixture metadata")
+        if capacity.f_bavail * capacity.f_frsize < reserve_bytes + 64 * 1024 * 1024 + required_inodes * 1024:
+            parser.error("not enough free scratch space for fixture metadata and requested reserve")
         cpu = next((s.partition(":")[2].strip() for s in Path("/proc/cpuinfo").read_text().splitlines() if s.startswith("model name")), None)
         report = {
             "host": {"os": platform.platform(), "cpu": cpu, "available_cpu_count": len(os.sched_getaffinity(0)), "filesystem_stat_type": filesystem},
@@ -148,7 +155,7 @@ def main():
         for name, extensions in (("mixed_extensions", MIXED), ("uniform_unknown_extension", (".unknown",))):
             with tempfile.TemporaryDirectory(prefix="fixture-", dir=work) as fixture:
                 root = Path(fixture)
-                generate(root, args.files, extensions)
+                generate(root, args.files, extensions, reserve_bytes)
                 usage = work / "time-output"
                 samples = {name: [] for name in binaries}
                 order = list(binaries.items())
@@ -163,4 +170,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

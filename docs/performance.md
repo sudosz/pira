@@ -1,6 +1,6 @@
 # Measuring scan performance
 
-Pira's scan benchmark runs the real release CLI over disposable sparse files, without touching user data. Run as a normal user on Linux with GNU time and enough free inodes and disk space:
+Pira's scan benchmark runs the real release CLI over disposable sparse files, without touching user data. Run as a normal user on Linux with GNU time and enough free inodes and disk space. The script reserves 1024 MiB by default; use `--reserve-mib` to increase that floor:
 
 ```sh
 cargo build --release --locked -p pira-cli
