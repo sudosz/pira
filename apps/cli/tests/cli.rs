@@ -352,3 +352,40 @@ fn cli_smart_refuses_non_devices_and_requires_nvme_wake_consent() {
     assert!(String::from_utf8_lossy(&nvme.stderr).contains("WakeConsentRequired"));
     assert!(bad.stdout.is_empty() && nvme.stdout.is_empty());
 }
+
+#[test]
+fn cli_history_records_and_lists_aggregate_growth_without_exposing_file_names() {
+    let source = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(store.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let record = || {
+        [
+            "history",
+            "--store",
+            path(store.path()),
+            "record",
+            path(source.path()),
+        ]
+    };
+    let file = source.path().join("private-file-name.txt");
+    fs::write(&file, b"1").unwrap();
+    assert_eq!(json(run(&record()))["logical_bytes"], 1);
+    fs::write(&file, b"1234").unwrap();
+    assert_eq!(json(run(&record()))["logical_bytes"], 4);
+    fs::write(&file, b"not yet recorded").unwrap();
+    let output = run(&[
+        "history",
+        "--store",
+        path(store.path()),
+        "list",
+        path(source.path()),
+    ]);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("private-file-name"));
+    let points = json(output);
+    assert_eq!(points[1]["logical_change_bytes"], 3);
+    assert_eq!(points[1]["logical_bytes"], 4);
+}

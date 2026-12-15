@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Local storage scan and file categorization.
+- Opt-in local space history via the CLI, with no per-file data and no growth deltas across incomplete scans.
 - Explicit relative directory exclusions and optional filesystem boundary crossing in the CLI.
 - Two interactive folder-size rings with a keyboard-accessible ranked alternative.
 - On-demand SMART diagnostics for supported Linux SATA and NVMe devices; no automatic probes. Explicit wake consent is required for NVMe.

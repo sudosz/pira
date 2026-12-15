@@ -59,6 +59,22 @@ Run `pira --help` for all commands. See [optional tools and safety](docs/optiona
 
 An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
 
+### Record space history
+
+Space history is opt-in and local. Create a private directory, then save or read aggregate
+samples for a root:
+
+```sh
+mkdir -m 700 ./pira-history
+pira history --store ./pira-history record /path/to/folder
+pira history --store ./pira-history list /path/to/folder
+```
+
+No file names or contents are saved in history. Incomplete samples are visible, but do
+not produce a growth delta. The store is skipped if it is inside the scanned root.
+Use a directory only your account can access; on Windows set its access permissions
+before recording. This is aggregate history, not a persistent file-search index.
+
 ## What the results mean
 
 - **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.

@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
-    backup, cargo_cleanup, compare, duplicate, packages, plan, providers, remote,
+    backup, cargo_cleanup, compare, duplicate, history, packages, plan, providers, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -53,6 +53,13 @@ enum Command {
     RestoreCargo { project: PathBuf, receipt: String },
     /// Save a storage inventory, not file contents.
     Snapshot { root: PathBuf, output: PathBuf },
+    /// Record or read local space totals, never file details.
+    History {
+        #[arg(long)]
+        store: PathBuf,
+        #[command(subcommand)]
+        action: HistoryAction,
+    },
     /// Compare complete inventories of the same root.
     Diff { before: PathBuf, after: PathBuf },
     /// Copy a file, verify its bytes, never overwrite.
@@ -108,6 +115,14 @@ enum Command {
 enum PackageProvider {
     Dpkg,
     Pacman,
+}
+
+#[derive(Subcommand)]
+enum HistoryAction {
+    /// Scan a root and explicitly save its aggregate totals.
+    Record { root: PathBuf },
+    /// Read previous samples without a recursive scan.
+    List { root: PathBuf },
 }
 
 #[derive(Subcommand)]
@@ -182,6 +197,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             tmp.persist_noclobber(&output).map_err(|e| e.error)?;
             serde_json::json!({"snapshot": output, "complete":data.complete})
         }
+        Command::History { store, action } => match action {
+            HistoryAction::Record { root } => {
+                serde_json::to_value(history::record(&store, &root, &cancel)?)?
+            }
+            HistoryAction::List { root } => serde_json::to_value(history::list(&store, &root)?)?,
+        },
         Command::Diff { before, after } => {
             let a: Snapshot = serde_json::from_reader(fs::File::open(before)?)?;
             let b: Snapshot = serde_json::from_reader(fs::File::open(after)?)?;
