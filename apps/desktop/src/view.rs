@@ -1,24 +1,25 @@
 use crate::{
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
-    workspace::{Page, Workspace},
+    workspace::{FileInspection, Page, Workspace},
 };
 use gpui::{
-    Animation, AnimationExt, App, Context, Div, FontWeight, KeyBinding, Window, div, ease_in_out,
-    prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
+    Animation, AnimationExt, App, ClipboardItem, Context, Div, FontWeight, KeyBinding, Window, div,
+    ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
-use pira_core::human_bytes;
+use pira_core::{human_bytes, scan::Entry};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
 };
 
-gpui::actions!(pira, [NextControl, PreviousControl]);
+gpui::actions!(pira, [NextControl, PreviousControl, CloseFileDetails]);
 
 pub fn bind(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
+        KeyBinding::new("escape", CloseFileDetails, Some("Pira && FileDetails")),
     ]);
 }
 
@@ -247,6 +248,182 @@ fn table_header(p: Palette) -> Div {
                 .text_right()
                 .child(label("LOGICAL SIZE", p.dim)),
         )
+}
+
+fn file_details_button(
+    entry: &Entry,
+    selected: bool,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let mut hash = DefaultHasher::new();
+    entry.path.hash(&mut hash);
+    let id = hash.finish() as usize;
+    let entry = entry.clone();
+    div()
+        .id(("file-details", id))
+        .tab_index(0)
+        .w(px(32.))
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(rgb(p.border))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .text_color(rgb(p.text))
+        .text_size(px(14.))
+        .font_weight(FontWeight::BOLD)
+        .when(selected, |b| b.bg(rgb(p.active)))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: "File details".into(),
+                palette: p,
+            })
+            .into()
+        })
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.file_inspection = Some(FileInspection {
+                entry: entry.clone(),
+                return_focus: window.focused(cx),
+                copied: false,
+            });
+            this.inspector_epoch = this.inspector_epoch.wrapping_add(1);
+            window.focus(&this.inspector_close_focus, cx);
+            cx.notify();
+        }))
+        .child("ⓘ")
+}
+
+fn close_file_details(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(details) = this.file_inspection.take() {
+        window.focus(details.return_focus.as_ref().unwrap_or(&this.focus), cx);
+        cx.notify();
+    }
+}
+
+fn indexed_modified(secs: Option<u64>) -> String {
+    secs.and_then(|value| i64::try_from(value).ok())
+        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
+        .map_or_else(
+            || "Unavailable".into(),
+            |value| {
+                format!(
+                    "{} {:02}:{:02} UTC",
+                    value.date(),
+                    value.hour(),
+                    value.minute()
+                )
+            },
+        )
+}
+
+fn file_details(
+    this: &Workspace,
+    details: &FileInspection,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let entry = &details.entry;
+    let clipboard_path = entry.path.to_str().map(str::to_owned);
+    let metadata = |name, value: String| {
+        div()
+            .flex_1()
+            .min_w_0()
+            .child(label(name, p.dim))
+            .child(label(value, p.text).font_weight(FontWeight::SEMIBOLD))
+    };
+    let close = div()
+        .id("close-file-details")
+        .track_focus(&this.inspector_close_focus)
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .cursor_pointer()
+        .rounded(px(6.))
+        .px_3()
+        .py_1()
+        .text_size(px(13.))
+        .on_click(cx.listener(|this, _, window, cx| close_file_details(this, window, cx)))
+        .child("Close");
+    let inspector = panel(p)
+        .id("file-inspector")
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(heading("File details", p))
+                .child(close),
+        )
+        .child(label(
+            "Indexed metadata · may change after the scan",
+            p.muted,
+        ))
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(path_cell(&entry.path, p))
+                .when_some(clipboard_path, |row, value| {
+                    row.child(action(
+                        "copy-inspected-path",
+                        if details.copied {
+                            "Copied"
+                        } else {
+                            "Copy path"
+                        },
+                        p,
+                        false,
+                        move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                            if let Some(details) = this.file_inspection.as_mut() {
+                                details.copied = true;
+                            }
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                }),
+        )
+        .child(
+            div()
+                .flex()
+                .gap_3()
+                .child(metadata(
+                    "Category (by extension)",
+                    format!("{:?}", entry.category),
+                ))
+                .child(metadata("Logical size", format!("{} bytes", entry.bytes)))
+                .child(metadata(
+                    "Allocated on disk",
+                    entry
+                        .allocated
+                        .map_or_else(|| "Unavailable".into(), human_bytes),
+                ))
+                .child(metadata("Modified", indexed_modified(entry.modified_secs))),
+        );
+    if this.motion && !cx.reduce_motion() {
+        inspector
+            .with_animation(
+                ("file-inspector-reveal", this.inspector_epoch),
+                Animation::new(std::time::Duration::from_millis(120))
+                    .with_easing(ease_in_out)
+                    .with_max_fps(45.0),
+                |panel, progress| panel.opacity(0.91 + 0.09 * progress),
+            )
+            .into_any_element()
+    } else {
+        inspector.into_any_element()
+    }
 }
 
 fn sort_header<C: Copy + Eq + 'static>(
@@ -563,6 +740,7 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.page != page {
                             this.page = page;
+                            this.file_inspection = None;
                             this.motion_epoch = this.motion_epoch.wrapping_add(1);
                             cx.notify();
                         }
@@ -787,23 +965,29 @@ impl Render for Workspace {
             }
             Page::Files => {
                 if let Some(s) = &self.scan {
+                    if let Some(details) = &self.file_inspection {
+                        body = body.child(file_details(self, details, p, cx));
+                    }
                     body = body.child(
                         panel(p)
                             .h(px(440.))
                             .child(heading(format!("{} files", s.files.len()), p))
                             .when(!s.files.is_empty(), |panel| {
-                                panel.child(sort_header(
-                                    [
-                                        (FileColumn::Path, "NAME / PATH", None),
-                                        (FileColumn::Category, "CATEGORY", Some(105.)),
-                                        (FileColumn::Size, "LOGICAL SIZE", Some(104.)),
-                                    ],
-                                    "files-sort",
-                                    &self.file_order,
-                                    p,
-                                    Workspace::sort_files,
-                                    cx,
-                                ))
+                                panel.child(
+                                    sort_header(
+                                        [
+                                            (FileColumn::Path, "NAME / PATH", None),
+                                            (FileColumn::Category, "CATEGORY", Some(105.)),
+                                            (FileColumn::Size, "LOGICAL SIZE", Some(104.)),
+                                        ],
+                                        "files-sort",
+                                        &self.file_order,
+                                        p,
+                                        Workspace::sort_files,
+                                        cx,
+                                    )
+                                    .child(div().w(px(32.)).flex_none()),
+                                )
                             })
                             .when(self.file_order.pending, |panel| {
                                 panel.child(label("Sorting…", p.dim))
@@ -813,7 +997,7 @@ impl Render for Workspace {
                                     "files",
                                     s.files.len(),
                                     cx.processor(
-                                        move |this, range: std::ops::Range<usize>, _, _| {
+                                        move |this, range: std::ops::Range<usize>, _, cx| {
                                             let Some(s) = &this.scan else {
                                                 return Vec::new();
                                             };
@@ -833,6 +1017,14 @@ impl Render for Workspace {
                                                         e.bytes,
                                                         p,
                                                     )
+                                                    .child(file_details_button(
+                                                        e,
+                                                        this.file_inspection.as_ref().is_some_and(
+                                                            |d| d.entry.path == e.path,
+                                                        ),
+                                                        p,
+                                                        cx,
+                                                    ))
                                                 })
                                                 .collect::<Vec<_>>()
                                         },
@@ -999,7 +1191,14 @@ impl Render for Workspace {
         };
         div()
             .id("pira")
-            .key_context("Pira")
+            .key_context(if self.file_inspection.is_some() {
+                "Pira FileDetails"
+            } else {
+                "Pira"
+            })
+            .on_action(cx.listener(|this, _: &CloseFileDetails, window, cx| {
+                close_file_details(this, window, cx)
+            }))
             .track_focus(&self.focus)
             .tab_group()
             .tab_stop(false)
@@ -1043,5 +1242,18 @@ impl Render for Workspace {
                             .child(label("LOCAL PREVIEW", p.dim)),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod file_detail_tests {
+    use super::indexed_modified;
+
+    #[test]
+    fn indexed_modification_is_utc_or_unavailable() {
+        assert_eq!(indexed_modified(Some(0)), "1970-01-01 00:00 UTC");
+        assert_eq!(indexed_modified(Some(1712345678)), "2024-04-05 19:34 UTC");
+        assert_eq!(indexed_modified(Some(u64::MAX)), "Unavailable");
+        assert_eq!(indexed_modified(None), "Unavailable");
     }
 }

@@ -6,7 +6,7 @@ use gpui::{
 use gpui::{AppContext, TaskExt};
 use pira_core::{
     compare, duplicate, plan, providers,
-    scan::{self, Scan, ScanOptions},
+    scan::{self, Entry, Scan, ScanOptions},
 };
 use std::{
     path::PathBuf,
@@ -47,6 +47,12 @@ impl Page {
         }
     }
 }
+pub struct FileInspection {
+    pub entry: Entry,
+    pub return_focus: Option<FocusHandle>,
+    pub copied: bool,
+}
+
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
@@ -56,6 +62,9 @@ pub struct Workspace {
     pub motion_epoch: u64,
     pub root: Option<PathBuf>,
     pub scan: Option<Arc<Scan>>,
+    pub file_inspection: Option<FileInspection>,
+    pub inspector_close_focus: FocusHandle,
+    pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
     pub duplicates: Option<duplicate::Duplicates>,
     pub duplicate_offsets: Vec<usize>,
@@ -71,7 +80,7 @@ pub struct Workspace {
     pub message: String,
 }
 impl Workspace {
-    fn new(bundled_fonts: bool, focus: FocusHandle) -> Self {
+    fn new(bundled_fonts: bool, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let appearance = crate::appearance::load();
         Self {
             page: Page::Overview,
@@ -82,6 +91,9 @@ impl Workspace {
             motion_epoch: 0,
             root: None,
             scan: None,
+            file_inspection: None,
+            inspector_close_focus: cx.focus_handle(),
+            inspector_epoch: 0,
             cleanup: None,
             duplicates: None,
             duplicate_offsets: Vec::new(),
@@ -105,6 +117,7 @@ impl Workspace {
         self.scan = None;
         self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
         self.files_scroll = UniformListScrollHandle::new();
+        self.file_inspection = None;
         self.cleanup = None;
         self.duplicates = None;
         self.duplicate_offsets.clear();
@@ -458,7 +471,7 @@ pub fn run() {
                     cx.new(|cx| {
                         let focus = cx.focus_handle();
                         window.focus(&focus, cx);
-                        let mut app = Workspace::new(bundled_fonts, focus);
+                        let mut app = Workspace::new(bundled_fonts, focus, cx);
                         match (root, compare) {
                             (Some(left), Some(right)) => {
                                 app.page = Page::Compare;
