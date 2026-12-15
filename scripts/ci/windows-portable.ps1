@@ -14,6 +14,7 @@ $artifact = [IO.Path]::GetFullPath($ArtifactDirectory)
 $binaryDir = [IO.Path]::GetFullPath($Binaries)
 $zipName = 'Pira-Windows-x64-debug.zip'
 $sourceName = 'Pira-Source.tar.gz'
+$sourceHelper = Join-Path $PSScriptRoot 'windows-source.py'
 $infoName = 'BUILD-INFO.json'
 $manifests = @($zipName, $sourceName, $infoName)
 $exeNames = @('pira.exe', 'pira-desktop.exe')
@@ -114,9 +115,7 @@ try {
             [IO.File]::WriteAllLines((Join-Path $sources '.cargo/config.toml'), [string[]]@($config))
             Invoke-Checked cargo @('metadata', '--offline', '--locked', '--format-version', '1') | Out-Null
         } finally { Pop-Location }
-        Push-Location $work
-        try { Invoke-Checked tar @('-czf', 'source.tar.gz', 'pira-source') } finally { Pop-Location }
-        Move-Item -LiteralPath (Join-Path $work 'source.tar.gz') -Destination (Join-Path $out $sourceName)
+        Invoke-Checked python @($sourceHelper, 'pack', $gitTar, $sources, (Join-Path $out $sourceName))
         $info = Join-Path $out $infoName
         [ordered]@{
             commit = $Commit
@@ -166,18 +165,7 @@ try {
     foreach ($name in $exeNames) { Assert-X64PE (Join-Path $extract $name) }
     foreach ($name in $notices.Keys) { Assert-ExactGitFile (Join-Path $extract $name) $notices[$name] }
 
-    Push-Location $artifact
-    try {
-        $sourceEntries = Invoke-Checked tar @('-tzf', $sourceName)
-        $required = @('pira-source/Cargo.lock', 'pira-source/LICENSE', 'pira-source/.cargo/config.toml')
-        foreach ($path in $required) {
-            if (@($sourceEntries -ceq $path).Count -ne 1) { throw "Missing or duplicate source archive entry: $path" }
-        }
-        if (!($sourceEntries -cmatch '^pira-source/vendor/[^/]+/Cargo\.toml$')) { throw 'Missing Cargo vendor sources' }
-        Invoke-Checked tar @('-xzf', $sourceName, '-C', $work, 'pira-source/Cargo.lock', 'pira-source/LICENSE')
-    } finally { Pop-Location }
-    Assert-ExactGitFile (Join-Path $work 'pira-source/Cargo.lock') 'Cargo.lock'
-    Assert-ExactGitFile (Join-Path $work 'pira-source/LICENSE') 'LICENSE'
+    Invoke-Checked python @($sourceHelper, 'verify', (Join-Path $artifact $sourceName), $Commit)
     Write-Output 'Windows archive and corresponding source passed the exact-commit and architecture checks.'
 
     if ($Mode -eq 'Verify') {
