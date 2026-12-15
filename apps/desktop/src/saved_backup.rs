@@ -90,6 +90,20 @@ struct CreateReview {
     source: PathBuf,
 }
 
+struct CheckReview {
+    id: u64,
+    repository: PathBuf,
+    password: PathBuf,
+}
+
+impl CheckReview {
+    fn matches(&self, id: u64, repository: Option<&Path>, password: Option<&Path>) -> bool {
+        self.id == id
+            && repository == Some(self.repository.as_path())
+            && password == Some(self.password.as_path())
+    }
+}
+
 pub struct SavedBackup {
     pub repository: Option<PathBuf>,
     pub password: Option<PathBuf>,
@@ -97,6 +111,8 @@ pub struct SavedBackup {
     pub source: Entity<SearchInput>,
     pub creating: bool,
     create_review: Option<CreateReview>,
+    check_review: Option<CheckReview>,
+    check_epoch: u64,
     pub results: Option<Vec<Snapshot>>,
     pub selected: Option<String>,
     pub page: usize,
@@ -121,6 +137,8 @@ impl SavedBackup {
             source,
             creating: false,
             create_review: None,
+            check_review: None,
+            check_epoch: 0,
             results: None,
             selected: None,
             page: 0,
@@ -138,9 +156,15 @@ impl SavedBackup {
             .as_ref()
             .map(|review| (review.source.as_path(), review.repository.as_path()))
     }
+    pub fn check_details(&self) -> Option<(u64, &Path)> {
+        self.check_review
+            .as_ref()
+            .map(|review| (review.id, review.repository.as_path()))
+    }
     pub fn dismiss_review(&mut self) {
         self.review = None;
         self.create_review = None;
+        self.check_review = None;
     }
     pub fn possible_source(&self, cx: &Context<Workspace>) -> bool {
         source_folder(self.source.read(cx).query()).is_some()
@@ -195,12 +219,33 @@ fn create_notice(result: io::Result<Value>) -> &'static str {
     }
 }
 
+fn check_notice(result: io::Result<()>) -> &'static str {
+    match result {
+        Ok(()) => {
+            "Repository verification passed. Restic checked the stored data. This does not show whether the original backup omitted files."
+        }
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            "Repository verification timed out. No passed result was recorded. Check for a remaining restic lock before retrying; use the CLI for a longer check."
+        }
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => {
+            "Repository verification refused. Select a real repository folder and a separate private password file."
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            "Repository verification could not start. A selected path or the restic executable was not found."
+        }
+        Err(_) => {
+            "Repository verification did not pass. Restic could not confirm integrity. Check the repository, password file and restic installation."
+        }
+    }
+}
+
 impl Workspace {
     pub fn choose_backup_location(&mut self, location: Location, cx: &mut Context<Self>) {
         if self.picker_open
             || self.saved_backup.busy.is_some()
             || self.saved_backup.review.is_some()
             || self.saved_backup.create_review.is_some()
+            || self.saved_backup.check_review.is_some()
             || (location == Location::Source) != self.saved_backup.creating
         {
             return;
@@ -260,7 +305,12 @@ impl Workspace {
 
     pub fn list_backup_snapshots(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
-        if self.picker_open || model.busy.is_some() || model.review.is_some() || model.creating {
+        if self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.check_review.is_some()
+            || model.creating
+        {
             return;
         }
         let (Some(repository), Some(password)) = (model.repository.clone(), model.password.clone())
@@ -292,12 +342,72 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn review_backup_check(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.check_review.is_some()
+            || model.creating
+        {
+            return;
+        }
+        let (Some(repository), Some(password)) = (model.repository.clone(), model.password.clone())
+        else {
+            return;
+        };
+        // Reviewing shows the selection only, without running restic or reading the password.
+        model.check_epoch = model.check_epoch.wrapping_add(1);
+        model.check_review = Some(CheckReview {
+            id: model.check_epoch,
+            repository,
+            password,
+        });
+        model.notice = None;
+        cx.notify();
+    }
+
+    pub fn run_backup_check(&mut self, id: u64, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || !model.check_review.as_ref().is_some_and(|review| {
+                review.matches(id, model.repository.as_deref(), model.password.as_deref())
+            })
+        {
+            return;
+        }
+        let Some(review) = model.check_review.take() else {
+            return;
+        };
+        model.busy = Some("Verifying stored repository data…");
+        // Keep the snapshot results and restored-folder evidence intact;
+        // this action does not create or restore a snapshot.
+        let work = cx.background_spawn(async move {
+            backup::check_bounded(&review.repository, &review.password)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                model.busy = None;
+                model.notice = Some(check_notice(result));
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn open_backup_create(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
             || model.review.is_some()
+            || model.check_review.is_some()
             || model.repository.is_none()
             || model.password.is_none()
         {
@@ -377,6 +487,7 @@ impl Workspace {
             || self.picker_open
             || model.busy.is_some()
             || model.review.is_some()
+            || model.check_review.is_some()
             || model.creating
         {
             return;
@@ -456,6 +567,26 @@ impl Workspace {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repository_review_binds_only_the_current_token_and_selection() {
+        let repository = PathBuf::from("reviewed-repository");
+        let password = PathBuf::from("private-password");
+        let review = CheckReview {
+            id: 5,
+            repository: repository.clone(),
+            password: password.clone(),
+        };
+        assert!(review.matches(5, Some(&repository), Some(&password)));
+        assert!(!review.matches(4, Some(&repository), Some(&password)));
+        assert!(!review.matches(5, Some(Path::new("other-repo")), Some(&password)));
+        assert!(!review.matches(5, Some(&repository), Some(Path::new("other-password"))));
+        assert!(!review.matches(5, Some(&repository), None));
+        let notice = check_notice(Err(io::Error::other("/private/password with realpath")));
+        assert!(notice.contains("did not pass"));
+        assert!(!notice.contains("/private/"));
+        assert!(check_notice(Ok(())).contains("omitted files"));
+    }
 
     #[test]
     fn partial_and_generic_errors_never_use_the_success_notice() {

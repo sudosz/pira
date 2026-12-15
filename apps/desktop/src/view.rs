@@ -1333,7 +1333,10 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     use crate::saved_backup::{Location, PAGE_SIZE};
     let model = &this.saved_backup;
     let ready = !this.picker_open && model.busy.is_none();
-    let editable = ready && model.review_target().is_none() && !model.creating;
+    let editable = ready
+        && model.review_target().is_none()
+        && model.check_details().is_none()
+        && !model.creating;
     let overview = panel(p)
         .child(heading("Local restic repository", p))
         .child(
@@ -1396,6 +1399,14 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                                 |this, _, _, cx| this.open_backup_create(cx),
                                 cx,
                             ))
+                            .child(action(
+                                "backup-check-review",
+                                "Check repository",
+                                p,
+                                false,
+                                |this, _, _, cx| this.review_backup_check(cx),
+                                cx,
+                            ))
                         },
                     ),
             )
@@ -1403,6 +1414,18 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let mut body = div().flex().flex_col().gap_4().child(overview);
     if let Some(status) = model.busy.or(model.notice) {
         body = body.child(panel(p).child(label(status, p.text)));
+    }
+    if let Some((review_id, repository)) = model.check_details() {
+        return body.child(panel(p)
+            .child(heading("Review repository verification", p))
+            .child(label("EXISTING REPOSITORY", p.dim))
+            .child(label(typography::path_label(repository), p.text))
+            .child(label("Restic verifies the stored data and may create a temporary lock. Larger repositories may time out after two minutes; use the CLI for a longer check. Integrity does not tell you whether the original backup omitted files.", p.muted))
+            .child(div().flex().flex_wrap().gap_2()
+                .child(action("backup-check-confirm", "Verify stored data", p, true,
+                    move |this, _, _, cx| this.run_backup_check(review_id, cx), cx))
+                .child(action("backup-check-back", "Back to snapshots", p, false,
+                    |this, _, _, cx| { this.saved_backup.dismiss_review(); cx.notify(); }, cx))));
     }
     if let Some((source, repository)) = model.create_details() {
         return body.child(panel(p)

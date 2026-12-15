@@ -59,7 +59,10 @@ Listing a snapshot does not verify its contents. **Restore verified** means rest
 checked the restored files against that snapshot; it does not mean the original
 backup included unreadable source files. If a restore fails after writing begins,
 inspect the unverified folder and use a new destination for a retry. Repository
-initialization and full repository checks remain CLI operations.
+initialization remains a CLI operation. Choose **Check repository** to review
+the current selection and explicitly verify the stored repository data. Restic
+may create a temporary lock. Larger checks may hit the two-minute desktop
+limit; use the CLI for longer checks.
 
 ### CLI quick start
 

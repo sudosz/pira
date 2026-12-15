@@ -4,6 +4,8 @@ use std::{
     fmt, fs, io,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 pub enum Operation<'a> {
@@ -85,7 +87,10 @@ fn report(output: Output) -> io::Result<Value> {
     })))
 }
 
-pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
+fn local_command(
+    repository: &Path,
+    password_file: &Path,
+) -> io::Result<(Command, PathBuf, PathBuf)> {
     let repo = existing(repository, true)?;
     let pass = existing(password_file, false)?;
     if pass.starts_with(&repo) {
@@ -116,6 +121,45 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         .arg("--password-file")
         .arg(&pass)
         .stdin(Stdio::null());
+    Ok((command, repo, pass))
+}
+
+/// A non-interactive desktop check. Restic checks stored repository data; it
+/// may take a repository lock and does not know which source files were omitted.
+pub fn check_bounded(repository: &Path, password_file: &Path) -> io::Result<()> {
+    let (mut command, _, _) = local_command(repository, password_file)?;
+    command.args(["check", "--read-data"]);
+    bounded_check(command, Duration::from_secs(120))
+}
+
+fn bounded_check(mut command: Command, limit: Duration) -> io::Result<()> {
+    // Avoid unbounded output and never surface a provider's private paths.
+    let start = Instant::now();
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let error = loop {
+        let remaining = limit.saturating_sub(start.elapsed());
+        if remaining.is_zero() {
+            break io::Error::new(io::ErrorKind::TimedOut, "restic repository check timed out");
+        }
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => return Ok(()),
+            Ok(Some(_)) => return Err(io::Error::other("restic repository check failed")),
+            Ok(None) => thread::sleep(remaining.min(Duration::from_millis(40))),
+            Err(error) => break error,
+        }
+    };
+    // Only trusted restic is launched, without a shell or a password command.
+    // Reap it before reporting. A timed-out check may leave a repository lock.
+    let _ = child.kill();
+    child.wait()?;
+    Err(error)
+}
+
+pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
+    let (mut command, repo, pass) = local_command(repository, password_file)?;
     let creating = matches!(operation, Operation::Create(_));
     let mut restore_target = None;
     match operation {
@@ -191,4 +235,22 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
     } else {
         result
     })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn desktop_check_requires_success_and_enforces_deadline() {
+        bounded_check(Command::new("true"), Duration::from_secs(1)).unwrap();
+        let failed = bounded_check(Command::new("false"), Duration::from_secs(1)).unwrap_err();
+        assert_eq!(failed.to_string(), "restic repository check failed");
+        let mut blocked = Command::new("sleep");
+        blocked.arg("10");
+        let start = Instant::now();
+        let error = bounded_check(blocked, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 }

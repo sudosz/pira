@@ -98,6 +98,7 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     json(backup(&["init"]));
     json(backup(&["create", path(&source)]));
     json(backup(&["check"]));
+    pira_core::backup::check_bounded(&repo, &password).unwrap();
     let snapshots = json(backup(&["list"]));
     let id = snapshots[0]["id"].as_str().unwrap();
     assert_eq!(id.len(), 64);
@@ -182,6 +183,33 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
             json(backup(&["check"]));
         }
     }
+
+    // Damage only a disposable pack and require the desktop helper to refuse
+    // success without repairing or rewriting the pack.
+    let pack = fs::read_dir(repo.join("data"))
+        .unwrap()
+        .map(Result::unwrap)
+        .flat_map(|bucket| fs::read_dir(bucket.path()).unwrap())
+        .map(Result::unwrap)
+        .next()
+        .unwrap()
+        .path();
+    let mut damaged = fs::read(&pack).unwrap();
+    damaged[0] ^= 1;
+    let original_permissions = fs::metadata(&pack).unwrap().permissions();
+    let mut writable_permissions = original_permissions.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        writable_permissions.set_mode(original_permissions.mode() | 0o200);
+    }
+    #[cfg(windows)]
+    writable_permissions.set_readonly(false);
+    fs::set_permissions(&pack, writable_permissions).unwrap();
+    fs::write(&pack, &damaged).unwrap();
+    fs::set_permissions(&pack, original_permissions).unwrap();
+    assert!(pira_core::backup::check_bounded(&repo, &password).is_err());
+    assert_eq!(fs::read(&pack).unwrap(), damaged);
 }
 
 fn find_fixture(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
