@@ -1,22 +1,39 @@
 use crate::{
+    file_filter::CATEGORIES,
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
     workspace::{FileInspection, Page, Workspace},
 };
 use gpui::{
-    Animation, AnimationExt, App, ClipboardItem, Context, Div, FontWeight, KeyBinding, Window, div,
-    ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
+    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
+    Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
-use pira_core::{human_bytes, scan::Entry};
+use pira_core::{classify::Category, human_bytes, scan::Entry};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
 };
 
-gpui::actions!(pira, [NextControl, PreviousControl, CloseFileDetails]);
+gpui::actions!(
+    pira,
+    [
+        NextControl,
+        PreviousControl,
+        CloseFileDetails,
+        FocusFileSearch,
+        CloseCategoryChooser
+    ]
+);
 
 pub fn bind(cx: &mut App) {
+    let find = if cfg!(target_os = "macos") {
+        "cmd-f"
+    } else {
+        "ctrl-f"
+    };
     cx.bind_keys([
+        KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
+        KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
         KeyBinding::new("escape", CloseFileDetails, Some("Pira && FileDetails")),
@@ -308,6 +325,119 @@ fn file_details_button(
                 .text_size(px(11.))
                 .child("i"),
         )
+}
+
+fn category_chip(
+    category: Option<Category>,
+    active: bool,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let name = category.map_or("All categories", table_order::category_label);
+    div()
+        .id(name)
+        .tab_index(0)
+        .px_2()
+        .py_1()
+        .rounded(px(5.))
+        .text_size(px(12.))
+        .font_weight(if active {
+            FontWeight::SEMIBOLD
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(rgb(p.text))
+        .border_1()
+        .border_color(rgb(if active { p.focus } else { p.border }))
+        .when(active, |d| d.bg(rgb(p.active)))
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.file_category = category;
+            this.categories_open = false;
+            this.filter_files(cx);
+            window.focus(&this.category_focus, cx);
+        }))
+        .child(if active {
+            format!("{name} · Selected")
+        } else {
+            name.to_owned()
+        })
+}
+
+fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
+    let query_has_text = !this.file_query.read(cx).query().is_empty();
+    let category = this
+        .file_category
+        .map_or("All categories", table_order::category_label);
+    let category_toggle = div()
+        .id("toggle-file-categories")
+        .track_focus(&this.category_focus)
+        .tab_index(0)
+        .h(px(34.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(7.))
+        .px_3()
+        .border_1()
+        .border_color(rgb(if this.categories_open {
+            p.focus
+        } else {
+            p.border
+        }))
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .cursor_pointer()
+        .text_size(px(13.))
+        .child(if this.categories_open {
+            format!("{category} – Hide")
+        } else {
+            format!("{category} ▾")
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.categories_open = !this.categories_open;
+            cx.notify();
+        }));
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .flex()
+                .gap_2()
+                .items_center()
+                .child(div().flex_1().min_w_0().child(this.file_query.clone()))
+                .when(query_has_text, |row| {
+                    row.child(action(
+                        "clear-file-search",
+                        "Clear",
+                        p,
+                        false,
+                        |this, _, window, cx| {
+                            this.file_query
+                                .update(cx, |field, cx| field.reset(window, cx));
+                            window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
+                        },
+                        cx,
+                    ))
+                })
+                .child(category_toggle),
+        )
+        .when(this.categories_open, |bar| {
+            bar.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .child(category_chip(None, this.file_category.is_none(), p, cx))
+                    .children(CATEGORIES.into_iter().map(|category| {
+                        category_chip(Some(category), this.file_category == Some(category), p, cx)
+                    })),
+            )
+        })
 }
 
 fn close_file_details(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -757,6 +887,7 @@ impl Render for Workspace {
                         if this.page != page {
                             this.page = page;
                             this.file_inspection = None;
+                            this.categories_open = false;
                             this.motion_epoch = this.motion_epoch.wrapping_add(1);
                             cx.notify();
                         }
@@ -984,10 +1115,23 @@ impl Render for Workspace {
                     if let Some(details) = &self.file_inspection {
                         body = body.child(file_details(self, details, p, compact, cx));
                     }
+                    let count = self.visible_file_count(s);
+                    let filtered = self.matched_files.is_some() || self.filter_pending;
                     body = body.child(
                         panel(p)
                             .h(px(440.))
-                            .child(heading(format!("{} files", s.files.len()), p))
+                            .child(heading(
+                                if filtered {
+                                    format!("{count} of {} files", s.files.len())
+                                } else {
+                                    format!("{} files", s.files.len())
+                                },
+                                p,
+                            ))
+                            .child(files_toolbar(self, p, cx))
+                            .when(self.filter_pending, |panel| {
+                                panel.child(label("Updating file results…", p.dim))
+                            })
                             .when(!s.files.is_empty(), |panel| {
                                 panel.child(
                                     sort_header(
@@ -1008,48 +1152,61 @@ impl Render for Workspace {
                             .when(self.file_order.pending, |panel| {
                                 panel.child(label("Sorting…", p.dim))
                             })
-                            .child(
-                                uniform_list(
-                                    "files",
-                                    s.files.len(),
-                                    cx.processor(
-                                        move |this, range: std::ops::Range<usize>, _, cx| {
-                                            let Some(s) = &this.scan else {
-                                                return Vec::new();
-                                            };
-                                            range
-                                                .filter_map(|i| {
-                                                    this.file_order
-                                                        .visible_index(i)
-                                                        .and_then(|index| s.files.get(index))
-                                                })
-                                                .map(|e| {
-                                                    file_row(
-                                                        e.path
-                                                            .strip_prefix(&s.root)
-                                                            .unwrap_or(&e.path),
-                                                        table_order::category_label(e.category)
-                                                            .to_owned(),
-                                                        e.bytes,
-                                                        p,
-                                                    )
-                                                    .child(file_details_button(
-                                                        e,
-                                                        this.file_inspection.as_ref().is_some_and(
-                                                            |d| d.entry.path == e.path,
-                                                        ),
-                                                        p,
-                                                        cx,
-                                                    ))
-                                                })
-                                                .collect::<Vec<_>>()
-                                        },
-                                    ),
+                            .when(count == 0, |panel| {
+                                panel.child(label(
+                                    if s.files.is_empty() {
+                                        "No files in this snapshot."
+                                    } else {
+                                        "No matching files. Try a different name, path or category."
+                                    },
+                                    p.muted,
+                                ))
+                            })
+                            .when(count != 0, |panel| {
+                                panel.child(
+                                    uniform_list(
+                                        "files",
+                                        count,
+                                        cx.processor(
+                                            move |this, range: std::ops::Range<usize>, _, cx| {
+                                                let Some(s) = &this.scan else {
+                                                    return Vec::new();
+                                                };
+                                                range
+                                                    .filter_map(|i| {
+                                                        this.visible_file_index(i)
+                                                            .and_then(|index| s.files.get(index))
+                                                    })
+                                                    .map(|e| {
+                                                        file_row(
+                                                            e.path
+                                                                .strip_prefix(&s.root)
+                                                                .unwrap_or(&e.path),
+                                                            table_order::category_label(e.category)
+                                                                .to_owned(),
+                                                            e.bytes,
+                                                            p,
+                                                        )
+                                                        .child(file_details_button(
+                                                            e,
+                                                            this.file_inspection
+                                                                .as_ref()
+                                                                .is_some_and(|d| {
+                                                                    d.entry.path == e.path
+                                                                }),
+                                                            p,
+                                                            cx,
+                                                        ))
+                                                    })
+                                                    .collect::<Vec<_>>()
+                                            },
+                                        ),
+                                    )
+                                    .track_scroll(&self.files_scroll)
+                                    .flex_1()
+                                    .w_full(),
                                 )
-                                .track_scroll(&self.files_scroll)
-                                .flex_1()
-                                .w_full(),
-                            ),
+                            }),
                     );
                 } else {
                     body = body.child(empty("Scan a folder first.", p));
@@ -1207,11 +1364,27 @@ impl Render for Workspace {
         };
         div()
             .id("pira")
-            .key_context(if self.file_inspection.is_some() {
-                "Pira FileDetails"
-            } else {
-                "Pira"
-            })
+            .key_context(
+                match (
+                    self.page == Page::Files && self.scan.is_some(),
+                    self.categories_open,
+                    self.file_inspection.is_some(),
+                ) {
+                    (true, true, true) => "Pira PiraFiles CategoryChooser FileDetails",
+                    (true, true, false) => "Pira PiraFiles CategoryChooser",
+                    (true, false, true) => "Pira PiraFiles FileDetails",
+                    (true, false, false) => "Pira PiraFiles",
+                    _ => "Pira",
+                },
+            )
+            .on_action(cx.listener(|this, _: &FocusFileSearch, window, cx| {
+                window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseCategoryChooser, window, cx| {
+                this.categories_open = false;
+                window.focus(&this.category_focus, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &CloseFileDetails, window, cx| {
                 close_file_details(this, window, cx)
             }))

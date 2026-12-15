@@ -1,5 +1,5 @@
 use pira_core::{classify::Category, compare, scan};
-use std::{cmp::Ordering, path::Path};
+use std::{cmp::Ordering, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileColumn {
@@ -41,7 +41,7 @@ pub struct TableOrder<C> {
     pub column: C,
     pub direction: Direction,
     pub pending: bool,
-    indices: Option<Vec<usize>>,
+    indices: Option<Arc<Vec<usize>>>,
 }
 
 impl<C: Copy + Eq> TableOrder<C> {
@@ -69,11 +69,15 @@ impl<C: Copy + Eq> TableOrder<C> {
         }
     }
 
+    pub fn indices(&self) -> Option<Arc<Vec<usize>>> {
+        self.indices.clone()
+    }
+
     pub fn apply(&mut self, column: C, direction: Direction, indices: Vec<usize>) {
         self.column = column;
         self.direction = direction;
         self.pending = false;
-        self.indices = Some(indices);
+        self.indices = Some(Arc::new(indices));
     }
 }
 

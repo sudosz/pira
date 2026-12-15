@@ -1,10 +1,12 @@
 use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder};
+use crate::{file_filter, search_input::SearchInput};
 use gpui::{
-    App, Bounds, Context, FocusHandle, PathPromptOptions, ScrollStrategy, TitlebarOptions,
-    UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
+    App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
+    TitlebarOptions, UniformListScrollHandle, WindowBounds, WindowOptions, px, size,
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
+    classify::Category,
     compare, duplicate, plan, providers,
     scan::{self, Entry, Scan, ScanOptions},
 };
@@ -72,6 +74,14 @@ pub struct Workspace {
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Arc<Vec<compare::Entry>>>,
     pub file_order: TableOrder<FileColumn>,
+    pub file_query: Entity<SearchInput>,
+    query_value: String,
+    pub file_category: Option<Category>,
+    pub categories_open: bool,
+    pub category_focus: FocusHandle,
+    pub matched_files: Option<Vec<usize>>,
+    pub filter_pending: bool,
+    filter_task: Option<Task<()>>,
     pub compare_order: TableOrder<CompareColumn>,
     pub files_scroll: UniformListScrollHandle,
     pub compare_scroll: UniformListScrollHandle,
@@ -82,6 +92,15 @@ pub struct Workspace {
 impl Workspace {
     fn new(bundled_fonts: bool, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let appearance = crate::appearance::load();
+        let file_query = cx.new(|cx| SearchInput::new(appearance.dark, cx));
+        cx.observe(&file_query, |this, field, cx| {
+            let query = file_filter::normalized_query(field.read(cx).query());
+            if query != this.query_value {
+                this.query_value = query;
+                this.filter_files(cx);
+            }
+        })
+        .detach();
         Self {
             page: Page::Overview,
             dark: appearance.dark,
@@ -101,6 +120,14 @@ impl Workspace {
             compare_right: None,
             comparison: None,
             file_order: TableOrder::new(FileColumn::Size, Direction::Descending),
+            file_query,
+            query_value: String::new(),
+            file_category: None,
+            categories_open: false,
+            category_focus: cx.focus_handle(),
+            matched_files: None,
+            filter_pending: false,
+            filter_task: None,
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             files_scroll: UniformListScrollHandle::new(),
             compare_scroll: UniformListScrollHandle::new(),
@@ -115,6 +142,9 @@ impl Workspace {
         }
         self.root = Some(root.clone());
         self.scan = None;
+        self.filter_task = None;
+        self.matched_files = None;
+        self.filter_pending = false;
         self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
         self.files_scroll = UniformListScrollHandle::new();
         self.file_inspection = None;
@@ -154,6 +184,7 @@ impl Workspace {
                             )
                         };
                         this.scan = Some(s);
+                        this.filter_files(cx);
                         this.cleanup = Some(p);
                     }
                     Err(e) => this.message = format!("Scan failed: {e}"),
@@ -316,6 +347,61 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn filter_files(&mut self, cx: &mut Context<Self>) {
+        self.filter_task = None;
+        self.filter_pending = false;
+        let Some(scan) = self.scan.clone() else {
+            return;
+        };
+        if self.query_value.is_empty() && self.file_category.is_none() {
+            self.matched_files = None;
+            self.files_scroll
+                .scroll_to_item_strict(0, ScrollStrategy::Top);
+            cx.notify();
+            return;
+        }
+        self.filter_pending = true;
+        let query = self.query_value.clone();
+        let category = self.file_category;
+        let order = self.file_order.indices();
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(90));
+        let job = cx.background_spawn(async move {
+            timer.await;
+            file_filter::matching_indices(
+                &scan,
+                order.as_deref().map(Vec::as_slice),
+                &query,
+                category,
+            )
+        });
+        self.filter_task = Some(cx.spawn(async move |weak, cx| {
+            let indices = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.filter_pending = false;
+                this.matched_files = Some(indices);
+                this.files_scroll
+                    .scroll_to_item_strict(0, ScrollStrategy::Top);
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    pub fn visible_file_count(&self, scan: &Scan) -> usize {
+        self.matched_files
+            .as_ref()
+            .map_or(scan.files.len(), Vec::len)
+    }
+
+    pub fn visible_file_index(&self, index: usize) -> Option<usize> {
+        match &self.matched_files {
+            Some(indices) => indices.get(index).copied(),
+            None => self.file_order.visible_index(index),
+        }
+    }
+
     pub fn sort_files(&mut self, column: FileColumn, cx: &mut Context<Self>) {
         let Some(scan) = self.scan.clone() else {
             return;
@@ -344,6 +430,7 @@ impl Workspace {
                     .is_some_and(|current| Arc::ptr_eq(current, &scan))
                 {
                     this.file_order.apply(column, direction, indices);
+                    this.filter_files(cx);
                     this.files_scroll
                         .scroll_to_item_strict(0, ScrollStrategy::Top);
                     cx.notify();
@@ -411,6 +498,10 @@ impl Workspace {
     pub fn change_appearance(&mut self, toggle_theme: bool, cx: &mut Context<Self>) {
         if toggle_theme {
             self.dark = !self.dark;
+            self.file_query.update(cx, |field, cx| {
+                field.dark = self.dark;
+                cx.notify();
+            });
             self.motion_epoch = self.motion_epoch.wrapping_add(1);
         } else {
             self.motion = !self.motion;
@@ -453,6 +544,7 @@ pub fn run() {
         .with_assets(crate::brand::BrandAssets)
         .run(move |cx: &mut App| {
             crate::view::bind(cx);
+            crate::search_input::bind(cx);
             let bundled_fonts = crate::typography::load(cx);
             let bounds = Bounds::centered(None, size(px(1160.), px(800.)), cx);
             cx.open_window(
