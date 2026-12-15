@@ -76,15 +76,15 @@ pub fn create(proposed: &Path, root: &Path) -> io::Result<PathBuf> {
             "the new store must not be or contain the indexed folder",
         ));
     }
-    let mut builder = fs::DirBuilder::new();
+    // Deliberately non-recursive. Never adopt/chmod a preexisting directory,
+    // regular file, or link, including one created after the UI review.
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        builder.mode(0o700);
+        fs::DirBuilder::new().mode(0o700).create(&target)?;
     }
-    // Deliberately non-recursive. Never adopt/chmod a preexisting directory,
-    // regular file, or link, including one created after the UI review.
-    builder.create(&target)?;
+    #[cfg(not(unix))]
+    fs::create_dir(&target)?;
     Ok(target)
 }
 
