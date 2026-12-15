@@ -51,12 +51,12 @@ jobs:
         run: cargo test --locked -p pira-core -p pira-cli
       - name: Lint core and CLI
         run: cargo clippy --locked -p pira-core -p pira-cli --all-targets -- -D warnings
+      - name: Install native Linux dependencies and restic
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/linux-deps.sh platform
       - name: Test real restic on a disposable fixture
         if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends restic
-          cargo test --locked -p pira-cli --test cli cli_restic_round_trip -- --ignored
+        run: cargo test --locked -p pira-cli --test cli cli_restic_round_trip -- --ignored
       - name: Test real rclone and pinned loopback SFTP
         if: runner.os == 'Linux'
         run: |
@@ -69,9 +69,6 @@ jobs:
           cargo test --locked -p pira-cli --test cli cli_rclone_browses -- --ignored
           cargo build --locked -p pira-cli
           bash scripts/ci/smoke-sftp.sh target/debug/pira
-      - name: Install native Linux dependencies
-        if: runner.os == 'Linux'
-        run: bash scripts/ci/linux-deps.sh
       - name: Test desktop
         run: cargo test --locked -p pira-desktop
       - name: Lint desktop
@@ -87,7 +84,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 4
         run: |
-          sudo apt-get install -y --no-install-recommends imagemagick tesseract-ocr
+          bash scripts/ci/linux-deps.sh explorer
           result="$RUNNER_TEMP/pira-explorer-smoke.log"
           if xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop 2>&1 | tee "$result"; then
             echo 'Interactive Explorer smoke: passed' >> "$GITHUB_STEP_SUMMARY"
