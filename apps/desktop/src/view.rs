@@ -429,6 +429,49 @@ fn category_chip(
         })
 }
 
+// Keep the breadcrumb and its adjacent commands on one control grid.
+// Different fills convey state and emphasis, not different geometry.
+fn chart_control() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .min_w_0()
+        .h(px(36.))
+        .px_3()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(transparent_black())
+        .text_size(px(13.))
+        .line_height(px(19.))
+}
+
+fn chart_button(
+    id: impl Into<gpui::ElementId>,
+    p: Palette,
+    handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &Context<Workspace>,
+) -> gpui::Stateful<Div> {
+    chart_control()
+        .id(id)
+        .role(gpui::Role::Button)
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+        .on_click(cx.listener(handler))
+}
+
+fn chart_crumb(item: impl IntoElement, separator: Option<&'static str>, p: Palette) -> Div {
+    // Wrap the whole crumb, so a divider is never stranded at the end of a row.
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .when_some(separator, |piece, text| piece.child(label(text, p.dim)))
+        .child(item)
+}
+
 fn chart_breadcrumbs(
     root_path: &Path,
     this: &Workspace,
@@ -448,45 +491,37 @@ fn chart_breadcrumbs(
         .items_center()
         .gap_2();
     for (position, path) in ancestors.into_iter().enumerate() {
-        if omitted && position == 1 {
-            trail = trail.child(label("…", p.muted));
-        }
+        let separator = match position {
+            0 => None,
+            1 if omitted => Some("…"),
+            _ => Some("›"),
+        };
         let title = path.file_name().map_or_else(
             || "Chart root".to_owned(),
             |name| typography::path_label(Path::new(name)),
         );
         let full_path = typography::path_label(&root_path.join(&path));
         let aria = format!("Show chart for {full_path}");
-        trail = trail
-            .child(
-                div()
-                    .id(("chart-ancestor", position))
-                    .role(gpui::Role::Button)
-                    .aria_label(aria)
-                    .tab_index(0)
-                    .max_w(px(160.))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .rounded(px(5.))
-                    .px_2()
-                    .py_1()
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(p.active)))
-                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| FullPathTip {
-                            value: full_path.clone(),
-                            palette: p,
-                        })
-                        .into()
-                    })
-                    .on_click(
-                        cx.listener(move |this, _, window, cx| drill_into(this, &path, window, cx)),
-                    )
-                    .child(label(title, p.muted).truncate()),
-            )
-            .child(label("›", p.dim));
+        let crumb = chart_button(
+            ("chart-ancestor", position),
+            p,
+            move |this, _, window, cx| drill_into(this, &path, window, cx),
+            cx,
+        )
+        .aria_label(aria)
+        .max_w(px(160.))
+        .hover(move |style| style.bg(rgb(p.active)))
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: full_path.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .child(label(title, p.muted).min_w_0().truncate());
+        trail = trail.child(chart_crumb(crumb, separator, p));
     }
+
     let title = if at_root {
         "Chart root".to_owned()
     } else {
@@ -497,48 +532,53 @@ fn chart_breadcrumbs(
     } else {
         typography::path_label(&root_path.join(scope))
     };
+    let crumb = chart_control()
+        .id("chart-current")
+        .role(gpui::Role::Group)
+        .aria_label(format!("Current chart folder: {current}"))
+        .max_w(px(215.))
+        .bg(rgb(p.active))
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: current.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .child(
+            label(title, p.text)
+                .min_w_0()
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate(),
+        );
     let target = scope.to_owned();
     trail
-        .child(
-            div()
-                .id("chart-current")
-                .aria_label(format!("Current chart folder: {current}"))
-                .max_w(px(215.))
-                .px_2()
-                .py_1()
-                .rounded(px(5.))
-                .bg(rgb(p.active))
-                .tooltip(move |_, cx| {
-                    cx.new(|_| FullPathTip {
-                        value: current.clone(),
-                        palette: p,
-                    })
-                    .into()
-                })
-                .child(
-                    label(title, p.text)
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .truncate(),
-                ),
-        )
+        .child(chart_crumb(crumb, (!at_root).then_some("›"), p))
         .when(!at_root, |row| {
-            row.child(action(
-                "chart-up",
-                "Chart Up",
-                p,
-                false,
-                |this, _, window, cx| drill_up(this, window, cx),
-                cx,
-            ))
+            row.child(
+                chart_button(
+                    "chart-up",
+                    p,
+                    |this, _, window, cx| drill_up(this, window, cx),
+                    cx,
+                )
+                .border_color(rgb(p.border))
+                .hover(move |style| style.bg(rgb(p.active)))
+                .child(label("Chart Up", p.text)),
+            )
         })
-        .child(action(
-            "chart-view-files",
-            "View files here",
-            p,
-            false,
-            move |this, _, window, cx| open_in_files(this, &target, window, cx),
-            cx,
-        ))
+        .child(
+            chart_button(
+                "chart-view-files",
+                p,
+                move |this, _, window, cx| open_in_files(this, &target, window, cx),
+                cx,
+            )
+            .bg(rgb(p.button))
+            .hover(|style| style.opacity(0.88))
+            .active(|style| style.opacity(0.72))
+            .child(label("View files here", p.button_text).font_weight(FontWeight::SEMIBOLD)),
+        )
 }
 
 fn folder_usage(
