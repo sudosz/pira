@@ -1,4 +1,4 @@
-use crate::scan::Scan;
+use crate::{cargo_cleanup::QUARANTINE_DIR, scan::Scan};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -34,11 +34,21 @@ fn propose_with_probe(scan: &Scan, mut is_file: impl FnMut(&Path) -> bool) -> Cl
         executable: false,
     };
     let mut project_hints = HashMap::<&Path, bool>::new();
-    for entry in &scan.files {
+    'entries: for entry in &scan.files {
         let Ok(relative) = entry.path.strip_prefix(&scan.root) else {
             continue;
         };
-        let reason = if relative.components().any(|c| c.as_os_str() == "target") {
+        let (mut target, mut cache) = (false, false);
+        for component in relative.components() {
+            let name = component.as_os_str();
+            if name == QUARANTINE_DIR {
+                // Recovery files still occupy disk, but are never cleanup suggestions.
+                continue 'entries;
+            }
+            target |= name == "target";
+            cache |= name == ".cache";
+        }
+        let reason = if target {
             let ancestor = entry
                 .path
                 .ancestors()
@@ -53,7 +63,7 @@ fn propose_with_probe(scan: &Scan, mut is_file: impl FnMut(&Path) -> bool) -> Cl
                 continue;
             }
             "Possible Cargo build output; verify project configuration and active builds"
-        } else if relative.components().any(|c| c.as_os_str() == ".cache") {
+        } else if cache {
             "Cache-directory hint; owner, purpose and active use must be verified"
         } else {
             continue;
@@ -82,6 +92,7 @@ mod tests {
         for path in [
             "project/target",
             "project/target/nested/target",
+            "project/target/debug/.pira-quarantine/receipt-id",
             "other/target",
             "project/.cache",
         ] {
@@ -92,6 +103,8 @@ mod tests {
             "project/target/a",
             "project/target/b",
             "project/target/nested/target/a",
+            "project/target/debug/.pira-quarantine/receipt-id/payload",
+            "project/target/debug/.pira-quarantine/receipt-id/receipt.json",
             "other/target/a",
             "other/target/b",
             "project/.cache/item",
@@ -105,6 +118,18 @@ mod tests {
             manifest.is_file()
         });
         assert_eq!(calls.len(), 3);
+        assert!(
+            inventory
+                .files
+                .iter()
+                .any(|entry| entry.path.ends_with("payload"))
+        );
+        assert!(plan.candidates.iter().all(|candidate| {
+            !candidate
+                .path
+                .components()
+                .any(|part| part.as_os_str() == QUARANTINE_DIR)
+        }));
         calls.sort();
         calls.dedup();
         assert_eq!(calls.len(), 3);

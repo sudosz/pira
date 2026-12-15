@@ -2,6 +2,8 @@
 use serde_json::Value;
 use std::{io, path::Path};
 
+pub(crate) const QUARANTINE_DIR: &str = ".pira-quarantine";
+
 pub fn quarantine(root: &Path, name: &str, approval: Option<&str>) -> io::Result<Value> {
     #[cfg(target_os = "linux")]
     {
@@ -43,7 +45,7 @@ mod linux {
         path::{Component, Path, PathBuf},
     };
 
-    const QUARANTINE: &str = ".pira-quarantine";
+    use super::QUARANTINE_DIR;
     const JOURNAL: &str = "receipt.json";
     const PAYLOAD: &str = "payload";
     const CACHE_TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55";
@@ -250,12 +252,12 @@ mod linux {
                 "the preview is stale or does not match; review a fresh plan",
             ));
         }
-        match fs::mkdirat(&profile.dir, QUARANTINE, Mode::RWXU) {
+        match fs::mkdirat(&profile.dir, QUARANTINE_DIR, Mode::RWXU) {
             Ok(()) => profile.dir.sync_all()?,
             Err(e) if e == rustix::io::Errno::EXIST => {}
             Err(e) => return Err(e.into()),
         }
-        let container = safe_dir(&profile.dir, QUARANTINE)?;
+        let container = safe_dir(&profile.dir, QUARANTINE_DIR)?;
         fs::mkdirat(&container, id.as_str(), Mode::RWXU)?;
         let slot = safe_dir(&container, &id)?;
         let mut journal = File::from(fs::openat2(
@@ -304,7 +306,7 @@ mod linux {
             ));
         }
         let profile = profile(root)?;
-        let container = safe_dir(&profile.dir, QUARANTINE)?;
+        let container = safe_dir(&profile.dir, QUARANTINE_DIR)?;
         let slot = safe_dir(&container, receipt)?;
         let plan: Plan =
             serde_json::from_slice(&read_small(&slot, JOURNAL, 8192)?).map_err(io::Error::other)?;
