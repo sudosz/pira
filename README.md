@@ -53,7 +53,9 @@ pira clean /path/to/folder --dry-run
 pira compare /path/to/first /path/to/second
 ```
 
-Run `pira --help` for all commands. See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
+Run `pira --help` for all commands. Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
+
+See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 
 ## What the results mean
 

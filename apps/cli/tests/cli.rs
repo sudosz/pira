@@ -321,3 +321,22 @@ fn cli_scan_clean_and_copy() {
     );
     assert_eq!(fs::read(dst).unwrap(), b"hello");
 }
+
+#[test]
+fn cli_scan_reports_excluded_folders_and_leaves_them_untouched() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("cache")).unwrap();
+    fs::write(root.path().join("cache/private.txt"), b"keep").unwrap();
+    fs::write(root.path().join("cache-summary.txt"), b"scan").unwrap();
+    let report = json(run(&["scan", path(root.path()), "--exclude-dir", "cache"]));
+    assert_eq!(report["excluded_directories"], 1);
+    assert_eq!(report["logical_bytes"], 4);
+    assert_eq!(report["files"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        fs::read(root.path().join("cache/private.txt")).unwrap(),
+        b"keep"
+    );
+    let invalid = run(&["scan", path(root.path()), "--exclude-dir", "../cache"]);
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+}

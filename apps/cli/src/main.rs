@@ -25,6 +25,12 @@ enum Command {
         root: PathBuf,
         #[arg(long, default_value_t = 1_000_000)]
         max_entries: usize,
+        /// Exclude an exact directory relative to ROOT; repeat for more directories.
+        #[arg(long = "exclude-dir")]
+        exclude_directories: Vec<PathBuf>,
+        /// Allow crossing into other filesystems. Can enter network or removable mounts.
+        #[arg(long)]
+        cross_filesystems: bool,
     },
     /// Identify hash-equal file candidates; never delete.
     Duplicates { root: PathBuf },
@@ -123,11 +129,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut complete = true;
     let value = match Cli::parse().command {
-        Command::Scan { root, max_entries } => serde_json::to_value(scan::scan(
+        Command::Scan {
+            root,
+            max_entries,
+            exclude_directories,
+            cross_filesystems,
+        } => serde_json::to_value(scan::scan(
             &root,
             &ScanOptions {
                 max_entries,
-                ..Default::default()
+                exclude_directories,
+                cross_filesystems,
             },
             &cancel,
         )?)?,

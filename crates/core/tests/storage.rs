@@ -137,3 +137,53 @@ fn links_not_followed_and_hardlinks_not_double_counted() {
         .is_err()
     );
 }
+
+#[test]
+fn skips_exact_relative_subtrees_without_hiding_similarly_named_folders() {
+    let root = tempfile::tempdir().unwrap();
+    for path in ["build/out", "build-log", "src/build", "src"] {
+        std::fs::create_dir_all(root.path().join(path)).unwrap();
+    }
+    for path in [
+        "build/out/no.txt",
+        "build-log/yes.txt",
+        "src/build/no.txt",
+        "src/yes.txt",
+    ] {
+        std::fs::write(root.path().join(path), b"fixture").unwrap();
+    }
+    let options = ScanOptions {
+        exclude_directories: ["build", "build/out", "src/build"]
+            .into_iter()
+            .map(Into::into)
+            .collect(),
+        ..Default::default()
+    };
+    let scan = pira_core::scan::scan(root.path(), &options, &AtomicBool::new(false)).unwrap();
+    assert_eq!(scan.excluded_directories, 2);
+    assert_eq!(scan.error_count, 0);
+    assert_eq!(scan.logical_bytes, 14);
+    assert_eq!(scan.files.len(), 2);
+    assert!(
+        scan.files
+            .iter()
+            .all(|entry| entry.path.ends_with("yes.txt"))
+    );
+}
+
+#[test]
+fn rejects_absolute_parent_and_root_exclusions() {
+    let root = tempfile::tempdir().unwrap();
+    for path in [root.path().to_owned(), "..".into(), ".".into(), "".into()] {
+        let options = ScanOptions {
+            exclude_directories: vec![path],
+            ..Default::default()
+        };
+        assert_eq!(
+            pira_core::scan::scan(root.path(), &options, &AtomicBool::new(false))
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::InvalidInput,
+        );
+    }
+}
