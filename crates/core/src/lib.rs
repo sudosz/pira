@@ -5,6 +5,7 @@ pub mod cargo_cleanup;
 pub mod classify;
 pub mod compare;
 pub mod duplicate;
+pub mod health;
 pub mod packages;
 pub mod plan;
 pub mod providers;
