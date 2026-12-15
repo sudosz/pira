@@ -1,0 +1,166 @@
+#!/usr/bin/env python3
+"""Linux warm-cache benchmark of the real Pira scan CLI on synthetic data.
+
+Example:
+    cargo build --release --locked -p pira-cli
+    python3 scripts/benchmark-scan.py target/release/pira --files 100000 --runs 7
+
+The timed commands include process startup, traversal, metadata, category
+aggregation, result sorting, and pretty JSON serialization to /dev/null.
+Deliberately sparse files model enumeration, not content I/O or cold disks.
+All generated files are automatically removed; no real user paths are scanned.
+"""
+import argparse
+import json
+import math
+import os
+import platform
+import statistics
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+
+MIXED = (".JpG", ".mp4", ".mp3", ".pdf", ".ZIP", ".rs", ".deb", ".tmp", ".unknown")
+
+
+def file_with_size(path, size):
+    with path.open("xb") as stream:
+        stream.truncate(size)
+
+
+def scan(binary, root, *extra):
+    command = [binary, "scan", root, *extra]
+    return json.loads(subprocess.check_output(command))
+
+
+def verify_semantics(binaries, workspace):
+    root = workspace / "correctness"
+    root.mkdir()
+    outside = workspace / "outside"
+    outside.mkdir()
+    (outside / "do-not-index.pdf").write_bytes(b"x" * 19)
+    a = root / "a.PDF"
+    a.write_bytes(b"a" * 4096)
+    b = root / "b.PNG"
+    b.write_bytes(b"b" * 5)
+    os.link(a, root / "alias.pdf")
+    (root / "other-folder").symlink_to(outside, target_is_directory=True)
+    (root / "other-file").symlink_to(outside / "do-not-index.pdf")
+    (root / "dangling").symlink_to(outside / "missing")
+    blocked = root / "restricted"
+    blocked.mkdir()
+    (blocked / "hidden.txt").write_bytes(b"never counted")
+    blocked.chmod(0)
+    try:
+        if os.access(blocked, os.R_OK | os.X_OK):
+            raise SystemExit("permission fixture remains readable; run without root or DAC override")
+        for binary in binaries:
+            report = scan(binary, root)
+            paths = {Path(entry["path"]).relative_to(root).as_posix() for entry in report["files"]}
+            assert paths == {"a.PDF", "alias.pdf", "b.PNG"}, paths
+            assert report["logical_bytes"] == 8197, report
+            assert report["allocated_bytes"] == (a.stat().st_blocks + b.stat().st_blocks) * 512
+            assert report["category_bytes"] == {"document": 8192, "image": 5}, report
+            assert report["skipped_links"] == 3, report
+            assert report["error_count"] == 1 and "restricted" in report["errors"][0], report
+            assert not report["cancelled"] and not report["truncated"], report
+            limited = scan(binary, root, "--max-entries", "1")
+            assert limited["truncated"] and len(limited["files"]) == 1, limited
+            rejected = subprocess.run([binary, "compare", root, root], capture_output=True)
+            assert rejected.returncode != 0 and b"incomplete inventories" in rejected.stderr
+            symlink_root = subprocess.run([binary, "scan", root / "other-folder"], capture_output=True)
+            assert symlink_root.returncode != 0
+    finally:
+        blocked.chmod(0o700)
+
+
+def generate(root, files, extensions):
+    for i in range(files):
+        if i % 128 == 0:
+            directory = root / f"branch-{i // 16384:05d}" / f"leaf-{i // 128:05d}"
+            directory.mkdir(parents=True)
+        file_with_size(directory / f"file-{i:07d}{extensions[i % len(extensions)]}", i % 4096 + 1)
+
+
+def measure(binary, root, result_file):
+    start = time.perf_counter()
+    subprocess.run(
+        ["/usr/bin/time", "-f", "%M %U %S", "-o", result_file, binary, "scan", root],
+        check=True,
+        stdout=subprocess.DEVNULL,
+    )
+    sec = time.perf_counter() - start
+    peak, user, system = result_file.read_text().split()
+    return {"seconds": sec, "peak_rss_kib": int(peak), "user_seconds": float(user), "system_seconds": float(system)}
+
+
+def summarize(samples, files):
+    times = [sample["seconds"] for sample in samples]
+    median = statistics.median(times)
+    return {
+        "median_ms": round(median * 1000, 1),
+        "min_ms": round(min(times) * 1000, 1),
+        "max_ms": round(max(times) * 1000, 1),
+        "files_per_second_at_median": round(files / median),
+        "peak_rss_mib_median": round(statistics.median(s["peak_rss_kib"] for s in samples) / 1024, 2),
+        "samples": samples,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, help="Pira CLI build (prefer release)")
+    parser.add_argument("--against", type=Path, help="optional second CLI; measurements alternate on the same fixture")
+    parser.add_argument("--files", type=int, default=10000, help="files per fixture; max 1000000")
+    parser.add_argument("--runs", type=int, default=7, help="measured warm runs per fixture and binary")
+    parser.add_argument("--scratch", type=Path, default=None, help="parent directory for isolated fixture; defaults to the OS temp directory")
+    args = parser.parse_args()
+    if platform.system() != "Linux" or not Path("/usr/bin/time").is_file():
+        parser.error("requires Linux and GNU time at /usr/bin/time")
+    if not 1 <= args.files <= 1_000_000 or not 1 <= args.runs <= 100:
+        parser.error("files must be 1–1000000 and runs must be 1–100")
+    binaries = {"primary": args.binary.resolve(strict=True)}
+    if args.against:
+        binaries["against"] = args.against.resolve(strict=True)
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="pira-scan-bench-", dir=args.scratch) as temp:
+        work = Path(temp).resolve()
+        filesystem = subprocess.check_output(["stat", "-f", "-c", "%T", work], text=True).strip()
+        capacity = os.statvfs(work)
+        required_inodes = args.files + math.ceil(args.files / 128) + math.ceil(args.files / 16384)
+        if capacity.f_files and capacity.f_favail < required_inodes + 1024:
+            parser.error("not enough free inodes for this fixture")
+        if capacity.f_bavail * capacity.f_frsize < 64 * 1024 * 1024 + required_inodes * 1024:
+            parser.error("not enough free scratch space for fixture metadata")
+        cpu = next((s.partition(":")[2].strip() for s in Path("/proc/cpuinfo").read_text().splitlines() if s.startswith("model name")), None)
+        report = {
+            "host": {"os": platform.platform(), "cpu": cpu, "available_cpu_count": len(os.sched_getaffinity(0)), "filesystem_stat_type": filesystem},
+            "method": "pre-warmed synthetic sparse fixture; timed full scan CLI with JSON sent to /dev/null",
+            "files_per_fixture": args.files,
+            "directories_per_fixture_excluding_root": math.ceil(args.files / 128) + math.ceil(args.files / 16384),
+            "runs_per_binary": args.runs,
+            "binaries": {name: subprocess.check_output([binary, "--version"], text=True).strip() for name, binary in binaries.items()},
+            "fixtures": {},
+        }
+        verify_semantics(binaries.values(), work)
+        report["semantics"] = "static directory/file/dangling symlink skips, hardlink accounting, mixed-case categories, permission-denied errors, truncation, and rejection of incomplete comparison"
+        for name, extensions in (("mixed_extensions", MIXED), ("uniform_unknown_extension", (".unknown",))):
+            with tempfile.TemporaryDirectory(prefix="fixture-", dir=work) as fixture:
+                root = Path(fixture)
+                generate(root, args.files, extensions)
+                usage = work / "time-output"
+                samples = {name: [] for name in binaries}
+                order = list(binaries.items())
+                for _, binary in order:
+                    measure(binary, root, usage)  # warm-up, not reported
+                for repeat in range(args.runs):
+                    for key, binary in order if repeat % 2 == 0 else reversed(order):
+                        samples[key].append(measure(binary, root, usage))
+                report["fixtures"][name] = {name: summarize(values, args.files) for name, values in samples.items()}
+        print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()
+
