@@ -2136,7 +2136,9 @@ fn smart_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     block
 }
 
-fn partial_snapshot(scan: &Scan, p: Palette) -> Option<Div> {
+fn scan_coverage(scan: &Scan, p: Palette, show_complete: bool) -> Option<Div> {
+    use pira_core::scan::IssueKind;
+
     let mut reasons = Vec::new();
     if scan.cancelled {
         reasons.push("scan stopped".to_owned());
@@ -2144,19 +2146,76 @@ fn partial_snapshot(scan: &Scan, p: Palette) -> Option<Div> {
     if scan.truncated {
         reasons.push("file limit reached".to_owned());
     }
-    if scan.error_count > 0 {
-        reasons.push(format!("{} scan errors", scan.error_count));
+    let denied = scan.coverage.permission_denied;
+    if denied > 0 {
+        reasons.push(format!("Permission denied: {denied}"));
     }
-    if reasons.is_empty() {
+    // Legacy/deserialized scans have the old error count but no typed details.
+    let other = scan.error_count.saturating_sub(denied);
+    if other > 0 {
+        reasons.push(format!("Other or unclassified errors: {other}"));
+    }
+    if reasons.is_empty() && !show_complete {
         return None;
     }
-    Some(panel(p).child(heading("Partial scan", p)).child(label(
-        format!(
-            "{} · Files and totals reflect only available data.",
-            reasons.join(" · ")
-        ),
-        p.muted,
-    )))
+    let partial = !reasons.is_empty();
+    let mut block = panel(p)
+        .child(heading(
+            if partial {
+                "Partial scan"
+            } else {
+                "Scan coverage"
+            },
+            p,
+        ))
+        .child(label(
+            if partial {
+                format!(
+                    "{} · Files and totals reflect only available data.",
+                    reasons.join(" · ")
+                )
+            } else {
+                "The last scan reported no read errors within its scope.".to_owned()
+            },
+            p.muted,
+        ));
+    if show_complete {
+        block = block.child(label(
+            format!(
+                "Excluded directories: {} · Skipped symbolic links: {}. This is scan coverage, not a permissions audit.",
+                scan.excluded_directories, scan.skipped_links
+            ),
+            p.dim,
+        ));
+    }
+    if !scan.coverage.samples.is_empty() {
+        block = block.child(label(
+            format!(
+                "Showing {} of {} errors in the selected folder",
+                scan.coverage.samples.len(),
+                scan.error_count
+            ),
+            p.dim,
+        ));
+        for issue in &scan.coverage.samples {
+            let reason = match issue.kind {
+                IssueKind::PermissionDenied => "Permission denied",
+                IssueKind::ChangedDuringScan => "Path changed during scan",
+                IssueKind::Other => "Could not read path",
+            };
+            let path = match &issue.relative_path {
+                Some(path) if path.as_os_str().is_empty() => "Scanned root".to_owned(),
+                Some(path) => typography::path_label(path),
+                None => "Path not reported".to_owned(),
+            };
+            block = block.child(
+                label(format!("{reason} · {path}"), p.muted)
+                    .min_w_0()
+                    .truncate(),
+            );
+        }
+    }
+    Some(block)
 }
 
 fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -3011,7 +3070,7 @@ impl Render for Workspace {
         match self.page {
             Page::Overview => {
                 if let Some(s) = &self.scan {
-                    if let Some(warning) = partial_snapshot(s, p) {
+                    if let Some(warning) = scan_coverage(s, p, false) {
                         body = body.child(warning);
                     }
                     let candidates = self
@@ -3114,7 +3173,7 @@ impl Render for Workspace {
             }
             Page::Files => {
                 if let Some(s) = &self.scan {
-                    if let Some(warning) = partial_snapshot(s, p) {
+                    if let Some(warning) = scan_coverage(s, p, false) {
                         body = body.child(warning);
                     }
                     if let Some(details) = &self.file_inspection {
@@ -3426,7 +3485,15 @@ impl Render for Workspace {
                         p.muted,
                     ));
                 }
-                body = body.child(capacity).child(smart_panel(self, p, cx));
+                body = body.child(capacity);
+                if let Some(coverage) = self
+                    .scan
+                    .as_ref()
+                    .and_then(|scan| scan_coverage(scan, p, true))
+                {
+                    body = body.child(coverage);
+                }
+                body = body.child(smart_panel(self, p, cx));
             }
             Page::History => body = body.child(space_history_panel(self, p, cx)),
             Page::Organizer => body = body.child(organizer_panel(self, p, cx)),

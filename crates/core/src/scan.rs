@@ -31,8 +31,41 @@ pub struct Scan {
     pub excluded_directories: u64,
     pub errors: Vec<String>,
     pub error_count: u64,
+    /// Transient details for the live desktop. Existing scan JSON is unchanged.
+    #[serde(skip)]
+    pub coverage: ScanCoverage,
     pub cancelled: bool,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IssueKind {
+    PermissionDenied,
+    ChangedDuringScan,
+    Other,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScanIssue {
+    pub kind: IssueKind,
+    /// Relative to the reviewed scan root, or absent if not safely attributable.
+    pub relative_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ScanCoverage {
+    pub permission_denied: u64,
+    pub samples: Vec<ScanIssue>,
+}
+
+impl IssueKind {
+    fn from_io(kind: Option<io::ErrorKind>) -> Self {
+        if kind == Some(io::ErrorKind::PermissionDenied) {
+            Self::PermissionDenied
+        } else {
+            Self::Other
+        }
+    }
 }
 
 pub struct ScanOptions {
@@ -95,6 +128,7 @@ pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Resu
         excluded_directories: 0,
         errors: Vec::new(),
         error_count: 0,
+        coverage: ScanCoverage::default(),
         cancelled: false,
         truncated: false,
     };
@@ -115,7 +149,12 @@ pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Resu
         let entry = match item {
             Ok(e) => e,
             Err(e) => {
-                record_error(&mut result, e.to_string());
+                record_error(
+                    &mut result,
+                    e.path(),
+                    IssueKind::from_io(e.io_error().map(io::Error::kind)),
+                    || e.to_string(),
+                );
                 continue;
             }
         };
@@ -148,11 +187,21 @@ pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Resu
         let meta = match fs::symlink_metadata(entry.path()) {
             Ok(m) if m.is_file() && !m.file_type().is_symlink() => m,
             Ok(_) => {
-                record_error(&mut result, "file changed during scan".into());
+                record_error(
+                    &mut result,
+                    Some(entry.path()),
+                    IssueKind::ChangedDuringScan,
+                    || "file changed during scan".into(),
+                );
                 continue;
             }
             Err(e) => {
-                record_error(&mut result, format!("{}: {e}", entry.path().display()));
+                record_error(
+                    &mut result,
+                    Some(entry.path()),
+                    IssueKind::from_io(Some(e.kind())),
+                    || format!("{}: {e}", entry.path().display()),
+                );
                 continue;
             }
         };
@@ -191,9 +240,136 @@ pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Resu
         .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
     Ok(result)
 }
-fn record_error(result: &mut Scan, error: String) {
+fn record_error(
+    result: &mut Scan,
+    path: Option<&Path>,
+    kind: IssueKind,
+    message: impl FnOnce() -> String,
+) {
     result.error_count += 1;
+    if kind == IssueKind::PermissionDenied {
+        result.coverage.permission_denied += 1;
+    }
+    if result.coverage.samples.len() < 5 {
+        let relative_path = path
+            .and_then(|path| path.strip_prefix(&result.root).ok())
+            .map(Path::to_path_buf);
+        result.coverage.samples.push(ScanIssue {
+            kind,
+            relative_path,
+        });
+    }
     if result.errors.len() < 100 {
-        result.errors.push(error);
+        result.errors.push(message());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn details_are_bounded_relative_and_never_added_to_scan_json() {
+        let root = tempfile::tempdir().unwrap();
+        let mut result = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.error_count, 0);
+        assert_eq!(result.coverage.permission_denied, 0);
+        assert!(result.coverage.samples.is_empty());
+
+        let inside = result.root.join("گزارش");
+        let mut formatted = 0;
+        record_error(
+            &mut result,
+            Some(&inside),
+            IssueKind::ChangedDuringScan,
+            || {
+                formatted += 1;
+                "file changed during scan".into()
+            },
+        );
+        let outside = result.root.with_extension("outside");
+        for _ in 0..105 {
+            record_error(
+                &mut result,
+                Some(&outside),
+                IssueKind::PermissionDenied,
+                || {
+                    formatted += 1;
+                    "legacy error".into()
+                },
+            );
+        }
+        assert_eq!(result.error_count, 106);
+        assert_eq!(result.coverage.permission_denied, 105);
+        assert_eq!(result.coverage.samples.len(), 5);
+        assert_eq!(
+            result.coverage.samples[0].kind,
+            IssueKind::ChangedDuringScan
+        );
+        assert_eq!(
+            result.coverage.samples[0].relative_path.as_deref(),
+            Some(Path::new("گزارش"))
+        );
+        assert!(result.coverage.samples[1].relative_path.is_none());
+        assert_eq!(result.errors.len(), 100);
+        assert_eq!(formatted, 100);
+        let json = serde_json::to_value(&result).unwrap();
+        assert!(json.get("coverage").is_none());
+        assert_eq!(json["error_count"], 106);
+        assert_eq!(json["errors"].as_array().unwrap().len(), 100);
+        let legacy: Scan = serde_json::from_value(json).unwrap();
+        assert!(legacy.coverage.samples.is_empty());
+        assert_eq!(legacy.error_count, 106);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn denied_subtree_is_reported_once_by_the_normal_unprivileged_walk() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let denied = root.path().join("پوشه-بسته");
+        fs::create_dir(&denied).unwrap();
+        fs::write(denied.join("hidden.txt"), b"untouched").unwrap();
+        fs::write(root.path().join("visible.txt"), b"shown").unwrap();
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+        // Root or DAC override makes the permission fixture nonrepresentative.
+        let bypassed = fs::read_dir(&denied).is_ok();
+        let result = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        );
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+        if bypassed {
+            eprintln!("permission fixture skipped: effective account can bypass mode 000");
+            return;
+        }
+        let result = result.unwrap();
+        assert_eq!(result.files.len(), 1);
+        assert!(result.files[0].path.ends_with("visible.txt"));
+        assert_eq!(result.error_count, 1);
+        assert_eq!(result.coverage.permission_denied, 1);
+        assert_eq!(result.coverage.samples.len(), 1);
+        assert_eq!(result.coverage.samples[0].kind, IssueKind::PermissionDenied);
+        assert_eq!(
+            result.coverage.samples[0].relative_path.as_deref(),
+            Some(Path::new("پوشه-بسته"))
+        );
+        assert_eq!(fs::read(denied.join("hidden.txt")).unwrap(), b"untouched");
+        let complete = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(complete.files.len(), 2);
+        assert_eq!(complete.error_count, 0);
+        assert!(complete.coverage.samples.is_empty());
     }
 }
