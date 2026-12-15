@@ -6,6 +6,7 @@ pub mod classify;
 pub mod compare;
 pub mod duplicate;
 pub mod health;
+pub mod history;
 pub mod packages;
 pub mod plan;
 pub mod providers;
