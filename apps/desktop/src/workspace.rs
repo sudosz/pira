@@ -1,8 +1,9 @@
 use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder};
-use crate::{file_filter, folders::Folders, search_input::SearchInput};
+use crate::{appearance::ThemeMode, file_filter, folders::Folders, search_input::SearchInput};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
-    TitlebarOptions, UniformListScrollHandle, Window, WindowBounds, WindowOptions, px, size,
+    TitlebarOptions, UniformListScrollHandle, Window, WindowAppearance, WindowBounds,
+    WindowOptions, px, size,
 };
 use gpui::{AppContext, TaskExt};
 use pira_core::{
@@ -193,6 +194,7 @@ pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
 pub struct Workspace {
     pub page: Page,
     pub dark: bool,
+    pub theme_mode: ThemeMode,
     pub focus: FocusHandle,
     pub bundled_fonts: bool,
     pub ring_navigation: crate::folder_rings::Navigation,
@@ -250,20 +252,24 @@ pub struct Workspace {
     pub message: String,
 }
 impl Workspace {
-    fn new(bundled_fonts: bool, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
+    fn new(
+        bundled_fonts: bool,
+        focus: FocusHandle,
+        system_appearance: WindowAppearance,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let appearance = crate::appearance::load();
-        let file_query = cx.new(|cx| SearchInput::new(appearance.dark, cx));
-        let smart_input = cx
-            .new(|cx| SearchInput::with_placeholder(appearance.dark, "/dev/sdX or /dev/nvmeN", cx));
-        let cargo_name =
-            cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. pira.d", cx));
-        let cargo_receipt = cx
-            .new(|cx| SearchInput::with_placeholder(appearance.dark, "Paste a saved receipt", cx));
+        let dark = appearance.theme_mode.is_dark(system_appearance);
+        let file_query = cx.new(|cx| SearchInput::new(dark, cx));
+        let smart_input =
+            cx.new(|cx| SearchInput::with_placeholder(dark, "/dev/sdX or /dev/nvmeN", cx));
+        let cargo_name = cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. pira.d", cx));
+        let cargo_receipt =
+            cx.new(|cx| SearchInput::with_placeholder(dark, "Paste a saved receipt", cx));
         let catalog_query =
-            cx.new(|cx| SearchInput::with_placeholder(appearance.dark, "e.g. report or گزارش", cx));
-        let catalog_store_input = cx.new(|cx| {
-            SearchInput::with_path_placeholder(appearance.dark, "Full path to a new folder", cx)
-        });
+            cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. report or گزارش", cx));
+        let catalog_store_input =
+            cx.new(|cx| SearchInput::with_path_placeholder(dark, "Full path to a new folder", cx));
         cx.observe(&catalog_store_input, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&catalog_query, |this, _, cx| {
@@ -284,7 +290,8 @@ impl Workspace {
         .detach();
         Self {
             page: Page::Overview,
-            dark: appearance.dark,
+            dark,
+            theme_mode: appearance.theme_mode,
             focus,
             bundled_fonts,
             ring_navigation: crate::folder_rings::Navigation::new(cx),
@@ -299,11 +306,11 @@ impl Workspace {
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
-            remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
-            organizer: crate::organizer::Organizer::new(appearance.dark, cx),
+            remote: crate::remote_browser::RemoteBrowser::new(dark, cx),
+            organizer: crate::organizer::Organizer::new(dark, cx),
             #[cfg(target_os = "linux")]
             manual_hold: crate::organizer_actions::Flow::new(
-                appearance.dark,
+                dark,
                 crate::organizer_actions::Purpose::Hold,
                 cx,
             ),
@@ -327,7 +334,7 @@ impl Workspace {
                 refresh_result: None,
                 result: None,
             },
-            saved_backup: crate::saved_backup::SavedBackup::new(appearance.dark, cx),
+            saved_backup: crate::saved_backup::SavedBackup::new(dark, cx),
             cargo_name,
             cargo_receipt,
             recovery_pending: false,
@@ -1188,52 +1195,54 @@ impl Workspace {
         }
     }
 
-    pub fn change_appearance(&mut self, toggle_theme: bool, cx: &mut Context<Self>) {
-        if toggle_theme {
-            self.dark = !self.dark;
-            self.file_query.update(cx, |field, cx| {
-                field.dark = self.dark;
-                cx.notify();
-            });
-            for input in [
-                &self.remote.input,
-                &self.remote.bookmark_name,
-                &self.cargo_name,
-                &self.cargo_receipt,
-                &self.saved_catalog.query,
-                &self.saved_catalog.store_input,
-                &self.organizer.prefix,
-                &self.organizer.first,
-                &self.saved_backup.target,
-                &self.saved_backup.source,
-            ] {
-                input.update(cx, |field, cx| {
-                    field.dark = self.dark;
-                    cx.notify();
-                });
-            }
-            #[cfg(target_os = "linux")]
-            self.organizer
-                .actions
-                .receipt_input
-                .update(cx, |field, cx| {
-                    field.dark = self.dark;
-                    cx.notify();
-                });
-            #[cfg(target_os = "linux")]
-            self.manual_hold.receipt_input.update(cx, |field, cx| {
-                field.dark = self.dark;
-                cx.notify();
-            });
-            self.smart_input.update(cx, |field, cx| {
-                field.dark = self.dark;
-                cx.notify();
-            });
-        } else {
-            self.motion = !self.motion;
+    pub fn set_theme_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
+        if mode == self.theme_mode {
+            return;
         }
+        self.theme_mode = mode;
+        self.apply_palette(mode.is_dark(window.appearance()), cx);
+        self.save_appearance(cx);
+    }
+
+    pub fn toggle_motion(&mut self, cx: &mut Context<Self>) {
+        self.motion = !self.motion;
+        self.save_appearance(cx);
+    }
+
+    fn apply_palette(&mut self, dark: bool, cx: &mut Context<Self>) {
+        if dark == self.dark {
+            return;
+        }
+        self.dark = dark;
+        for input in [
+            &self.file_query,
+            &self.remote.input,
+            &self.remote.bookmark_name,
+            &self.cargo_name,
+            &self.cargo_receipt,
+            &self.saved_catalog.query,
+            &self.saved_catalog.store_input,
+            &self.organizer.prefix,
+            &self.organizer.first,
+            &self.saved_backup.target,
+            &self.saved_backup.source,
+            &self.smart_input,
+            #[cfg(target_os = "linux")]
+            &self.organizer.actions.receipt_input,
+            #[cfg(target_os = "linux")]
+            &self.manual_hold.receipt_input,
+        ] {
+            input.update(cx, |field, cx| {
+                field.dark = dark;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn save_appearance(&mut self, cx: &mut Context<Self>) {
         let value = crate::appearance::Appearance {
-            dark: self.dark,
+            theme_mode: self.theme_mode,
             motion: self.motion,
         };
         if crate::appearance::save(value).is_err() {
@@ -1366,7 +1375,16 @@ pub fn run() {
                     cx.new(|cx| {
                         let focus = cx.focus_handle();
                         window.focus(&focus, cx);
-                        let mut app = Workspace::new(bundled_fonts, focus, cx);
+                        let mut app = Workspace::new(bundled_fonts, focus, window.appearance(), cx);
+                        cx.observe_window_appearance(window, |app, window, cx| {
+                            if app.theme_mode == ThemeMode::System {
+                                app.apply_palette(
+                                    ThemeMode::System.is_dark(window.appearance()),
+                                    cx,
+                                );
+                            }
+                        })
+                        .detach();
                         match launch {
                             Launch::History(store, scope) => {
                                 app.page = Page::History;

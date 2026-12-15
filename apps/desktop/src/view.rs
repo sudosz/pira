@@ -1,3 +1,4 @@
+mod appearance_controls;
 mod remote_panel;
 
 use crate::{
@@ -2860,50 +2861,16 @@ impl Render for Workspace {
                     })),
             );
         }
-        nav = nav.child(div().flex_1()).child(
-            div()
-                .flex_none()
-                .border_t_1()
-                .border_color(rgb(p.border))
-                .pt_4()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(label(
-                    if self.page == Page::Remote {
-                        "READ-ONLY SFTP"
-                    } else {
-                        "LOCAL & PRIVATE"
-                    },
-                    p.dim,
-                ))
-                .child(label("Preview-first alpha", p.muted))
-                .child(action(
-                    "theme",
-                    if self.dark {
-                        "Light appearance"
-                    } else {
-                        "Dark appearance"
-                    },
-                    p,
-                    false,
-                    |this, _, _, cx| this.change_appearance(true, cx),
-                    cx,
-                ))
-                .child(action(
-                    "motion",
-                    if self.motion {
-                        "Reduce motion"
-                    } else {
-                        "Enable motion"
-                    },
-                    p,
-                    false,
-                    |this, _, _, cx| this.change_appearance(false, cx),
-                    cx,
-                ))
-                .child(label(concat!("Pira ", env!("CARGO_PKG_VERSION")), p.dim)),
-        );
+        nav = nav.child(div().flex_1()).child(appearance_controls::render(
+            self,
+            if self.page == Page::Remote {
+                "READ-ONLY SFTP"
+            } else {
+                "LOCAL & PRIVATE"
+            },
+            p,
+            cx,
+        ));
         let mut body = div()
             .flex_1()
             .min_w_0()

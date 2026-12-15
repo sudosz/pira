@@ -26,7 +26,7 @@ cd pira
 cargo run --locked -p pira-desktop -- /path/to/folder
 ```
 
-Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Browse indexed folders or search by name/path and filter by category, click a column heading to sort, or use **ⓘ** for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. The sidebar has Light/Dark and Reduce Motion controls.
+Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Browse indexed folders or search by name/path and filter by category, click a column heading to sort, or use **ⓘ** for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
 
 ### What works today
 
@@ -35,7 +35,7 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 | Folder scan, storage totals and a ranked folder-size map | Scan, exact-content duplicate candidates, cleanup preview |
 | Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
-| Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
+| Light, dark and system appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
 **Health** can read filesystem capacity for a selected folder on Linux and macOS, and for local drive paths on Windows. Total, free and available space are reported separately; Windows quotas can affect the totals for your account. These figures are not hardware diagnostics. The separate Drive diagnostics panel lets you explicitly request SMART facts from a supported Linux device when smartctl is installed.
 
