@@ -32,12 +32,12 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 
 | Desktop | Command line |
 | --- | --- |
-| Folder scan, storage totals and categories | Scan, exact-content duplicate candidates, cleanup preview |
+| Folder scan, storage totals and a ranked folder-size map | Scan, exact-content duplicate candidates, cleanup preview |
 | Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
-Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows the largest indexed folders by logical size; select one to view its files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
 ### CLI quick start
 
