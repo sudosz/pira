@@ -1180,7 +1180,6 @@ impl Workspace {
                 field.dark = self.dark;
                 cx.notify();
             });
-            self.motion_epoch = self.motion_epoch.wrapping_add(1);
         } else {
             self.motion = !self.motion;
         }

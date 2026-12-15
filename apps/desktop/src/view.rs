@@ -107,8 +107,46 @@ impl Palette {
 fn label(text: impl Into<gpui::SharedString>, color: u32) -> Div {
     div()
         .text_size(px(13.))
+        .line_height(px(19.))
         .text_color(rgb(color))
         .child(text.into())
+}
+
+fn caption(text: &'static str, p: Palette) -> Div {
+    div()
+        .text_size(px(11.))
+        .line_height(px(15.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(p.muted))
+        .child(text)
+}
+
+// Only the incoming title or inspector heading moves; controls, table rows and
+// scroll areas stay fixed. Both user and OS reduced motion bypass the animator.
+fn reveal(
+    element: Div,
+    id: (&'static str, u64),
+    enabled: bool,
+    duration_ms: u64,
+    offset_px: f32,
+) -> gpui::AnyElement {
+    if !enabled {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            id,
+            Animation::new(std::time::Duration::from_millis(duration_ms))
+                .with_easing(ease_in_out)
+                .with_max_fps(60.0),
+            move |element, progress| {
+                element
+                    .relative()
+                    .top(px(offset_px * (1.0 - progress)))
+                    .opacity(0.60 + 0.40 * progress)
+            },
+        )
+        .into_any_element()
 }
 fn panel(p: Palette) -> Div {
     div()
@@ -123,8 +161,9 @@ fn panel(p: Palette) -> Div {
 }
 fn heading(text: impl Into<gpui::SharedString>, p: Palette) -> Div {
     div()
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(16.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_size(px(17.))
+        .line_height(px(23.))
         .text_color(rgb(p.text))
         .child(text.into())
 }
@@ -166,8 +205,10 @@ fn metric(name: &str, value: String, detail: String, p: Palette) -> Div {
         .child(label(name.to_owned(), p.muted))
         .child(
             div()
-                .text_size(px(30.))
-                .font_weight(FontWeight::BOLD)
+                .text_size(px(32.))
+                .line_height(px(38.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(typography::tabular())
                 .child(value),
         )
         .child(label(detail, p.dim))
@@ -220,7 +261,9 @@ fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
         .id(("path-cell", item))
         .flex_1()
         .min_w_0()
-        .text_size(px(13.))
+        .text_size(px(14.))
+        .line_height(px(21.))
+        .font_weight(FontWeight::MEDIUM)
         .truncate()
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
@@ -255,7 +298,8 @@ fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {
             div()
                 .w(px(104.))
                 .flex_none()
-                .text_size(px(13.))
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
                 .text_right()
                 .font_features(typography::tabular())
                 .child(human_bytes(bytes)),
@@ -2053,11 +2097,11 @@ fn file_details(
     let entry = &details.entry;
     let clipboard_path = entry.path.to_str().map(str::to_owned);
     let metadata = |name, value: String| {
-        div()
-            .flex_1()
-            .min_w_0()
-            .child(label(name, p.dim))
-            .child(label(value, p.text).font_weight(FontWeight::SEMIBOLD))
+        div().flex_1().min_w_0().child(label(name, p.dim)).child(
+            label(value, p.text)
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(typography::tabular()),
+        )
     };
     let close = div()
         .id("close-file-details")
@@ -2074,7 +2118,7 @@ fn file_details(
         .text_size(px(13.))
         .on_click(cx.listener(|this, _, window, cx| close_file_details(this, window, cx)))
         .child("Close");
-    let inspector = panel(p)
+    panel(p)
         .id("file-inspector")
         .gap_2()
         .when(compact, |panel| panel.p_2().gap_1())
@@ -2083,7 +2127,13 @@ fn file_details(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(heading("File details", p))
+                .child(reveal(
+                    heading("File details", p),
+                    ("file-inspector-heading", this.inspector_epoch),
+                    this.motion && !cx.reduce_motion(),
+                    150,
+                    4.0,
+                ))
                 .child(close),
         )
         .child(label(
@@ -2133,20 +2183,7 @@ fn file_details(
                         .map_or_else(|| "Unavailable".into(), human_bytes),
                 ))
                 .child(metadata("Modified", indexed_modified(entry.modified_secs))),
-        );
-    if this.motion && !cx.reduce_motion() {
-        inspector
-            .with_animation(
-                ("file-inspector-reveal", this.inspector_epoch),
-                Animation::new(std::time::Duration::from_millis(120))
-                    .with_easing(ease_in_out)
-                    .with_max_fps(45.0),
-                |panel, progress| panel.opacity(0.91 + 0.09 * progress),
-            )
-            .into_any_element()
-    } else {
-        inspector.into_any_element()
-    }
+        )
 }
 
 fn sort_header<C: Copy + Eq + 'static>(
@@ -2417,18 +2454,19 @@ impl Render for Workspace {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(22.))
+                                    .text_size(px(23.))
+                                    .line_height(px(26.))
                                     .font_weight(FontWeight::BOLD)
                                     .child("Pira"),
                             )
-                            .child(label(
+                            .child(caption(
                                 if compact { "STORAGE" } else { "DISK WORKSPACE" },
-                                p.dim,
+                                p,
                             )),
                     ),
             )
             .child(div().h(px(if compact { 8. } else { 18. })))
-            .child(label("WORKSPACE", p.dim));
+            .child(caption("WORKSPACE", p));
         for (index, page, mark) in [
             (0, Page::Overview, "01"),
             (1, Page::Files, "02"),
@@ -2459,12 +2497,31 @@ impl Render for Workspace {
                     .cursor_pointer()
                     .bg(rgb(if self.page == page { p.active } else { p.side }))
                     .hover(move |s| s.bg(rgb(p.active)))
-                    .child(div().text_size(px(11.)).text_color(rgb(p.dim)).child(mark))
+                    .when(self.page == page, |row| {
+                        row.child(
+                            div()
+                                .absolute()
+                                .left(px(2.))
+                                .top(px(9.))
+                                .bottom(px(9.))
+                                .w(px(2.))
+                                .rounded(px(2.))
+                                .bg(rgb(p.muted)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .w(px(16.))
+                            .text_size(px(11.))
+                            .font_features(typography::tabular())
+                            .text_color(rgb(p.dim))
+                            .child(mark),
+                    )
                     .child(
                         div()
                             .text_size(px(14.))
                             .font_weight(if self.page == page {
-                                FontWeight::BOLD
+                                FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::NORMAL
                             })
@@ -2566,21 +2623,30 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(label(
+                            .child(caption(
                                 if self.page == Page::Remote {
                                     "SFTP / WORKSPACE"
                                 } else {
                                     "LOCAL STORAGE / WORKSPACE"
                                 },
-                                p.dim,
+                                p,
                             ))
-                            .child(
+                            .child(reveal(
                                 div()
-                                    .text_size(px(if compact { 27. } else { 32. }))
+                                    .text_size(px(if compact { 29. } else { 36. }))
+                                    .line_height(px(if compact { 35. } else { 42. }))
                                     .font_weight(FontWeight::BOLD)
                                     .child(self.page.title()),
-                            )
-                            .child(label(self.page.description(), p.muted)),
+                                ("page-heading", self.motion_epoch),
+                                self.motion && !cx.reduce_motion(),
+                                210,
+                                7.0,
+                            ))
+                            .child(
+                                label(self.page.description(), p.muted)
+                                    .text_size(px(14.))
+                                    .line_height(px(21.)),
+                            ),
                     )
                     .when(
                         !matches!(
@@ -3106,18 +3172,6 @@ impl Render for Workspace {
                 );
             }
         }
-        let body = if self.motion && !cx.reduce_motion() {
-            body.with_animation(
-                ("page-transition", self.motion_epoch),
-                Animation::new(std::time::Duration::from_millis(160))
-                    .with_easing(ease_in_out)
-                    .with_max_fps(45.0),
-                |body, progress| body.opacity(0.90 + 0.10 * progress),
-            )
-            .into_any_element()
-        } else {
-            body.into_any_element()
-        };
         div()
             .id("pira")
             .key_context(
