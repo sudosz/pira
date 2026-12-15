@@ -708,21 +708,27 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
 }
 
 #[cfg(target_os = "linux")]
-fn organizer_action_notice(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    let flow = &this.organizer.actions;
+fn organizer_action_notice(
+    this: &Workspace,
+    purpose: crate::organizer_actions::Purpose,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    let flow = this.file_flow(purpose);
     let mut strip = div().flex().flex_col().gap_3();
     if let Some(notice) = &flow.notice {
         let id = notice.names.id.clone();
         strip = strip.child(panel(p)
             .child(heading(notice.status, p))
             .when(notice.confirmed, |section| {
-                let to = if notice.undo { &notice.names.original } else { &notice.names.proposed };
-                section.child(label(format!("Current name: {}", typography::path_label(Path::new(to))), p.text))
+                let to = if notice.undo { notice.names.original.clone() } else { purpose.display_destination(&notice.names.proposed) };
+                section.child(label(format!("Current path: {}", typography::path_label(Path::new(&to))), p.text))
             })
             .when(!notice.confirmed, |section| section.child(label(
                 "This ID is from the review. The operation may not have written a receipt.",
                 p.muted,
             )))
+            .when(purpose.hold(), |section| section.child(label("Same-volume hold frees 0 bytes and never permanently deletes.", p.muted)))
             .child(label("Saved catalogs are not updated. Refresh explicitly before relying on their paths.", p.muted))
             .child(label(format!("Receipt: {}", notice.names.id), p.text))
             .child(div().flex().flex_wrap().gap_2()
@@ -730,7 +736,7 @@ fn organizer_action_notice(this: &Workspace, p: Palette, cx: &Context<Workspace>
                     move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())), cx))
                 .when(!flow.open && !this.picker_open && flow.editable(), |row| row.child(action(
                     "organizer-open-current-receipt", "Open this receipt", p, false,
-                    |this, _, _, cx| this.open_native_receipt(true, cx), cx)))));
+                    move |this, _, _, cx| this.open_native_receipt(purpose, true, cx), cx)))));
     }
     if let Some(problem) = flow.problem {
         strip = strip.child(panel(p).child(label(problem, p.text)));
@@ -739,39 +745,52 @@ fn organizer_action_notice(this: &Workspace, p: Palette, cx: &Context<Workspace>
 }
 
 #[cfg(target_os = "linux")]
-fn organizer_action_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Option<Div> {
-    let flow = &this.organizer.actions;
+fn organizer_action_panel(
+    this: &Workspace,
+    purpose: crate::organizer_actions::Purpose,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Option<Div> {
+    let flow = this.file_flow(purpose);
     if let Some(busy) = flow.busy {
         return Some(panel(p)
             .child(heading(busy, p))
-            .child(label("A reviewed rename or undo only acts on one file. No catalogs or scans are updated automatically.", p.muted)));
+            .child(label("A reviewed move only acts on one file. No catalogs or scans are updated automatically.", p.muted)));
     }
     if let Some(review) = &flow.review {
         let names = review.names();
         let saved_id = names.id.clone();
+        let destination = purpose.display_destination(&names.proposed);
         let (from, to) = if review.undo() {
-            (&names.proposed, &names.original)
+            (&destination, &names.original)
         } else {
-            (&names.original, &names.proposed)
+            (&names.original, &destination)
+        };
+        let (title, confirm) = match (purpose.hold(), review.undo()) {
+            (true, false) => ("Review manual hold", "Confirm hold"),
+            (true, true) => ("Review restore from hold", "Confirm restore"),
+            (false, false) => ("Review one-file rename", "Confirm rename"),
+            (false, true) => ("Review undo", "Confirm undo"),
         };
         return Some(panel(p)
-            .child(heading(if review.undo() { "Review undo" } else { "Review one-file rename" }, p))
+            .child(heading(title, p))
             .child(label(typography::path_label(&names.folder), p.muted))
-            .child(label("CURRENT NAME", p.dim)).child(heading(typography::path_label(Path::new(from)), p))
-            .child(label("PROPOSED NAME", p.dim)).child(heading(typography::path_label(Path::new(to)), p))
+            .child(label(if purpose.hold() { "CURRENT PATH" } else { "CURRENT NAME" }, p.dim)).child(heading(typography::path_label(Path::new(from)), p))
+            .child(label(if purpose.hold() { "DESTINATION" } else { "PROPOSED NAME" }, p.dim)).child(heading(typography::path_label(Path::new(to)), p))
             .child(label(format!("Receipt: {}", names.id), p.muted))
+            .when(purpose.hold(), |section| section.child(label("Manual hold · 0 bytes reclaimed · no permanent deletion.", p.text)))
             .child(label("Only this file is affected. An existing destination will not be replaced. Stop other apps editing this folder before continuing.", p.muted))
             .when(!this.native_organizer_can_commit(), |section| section.child(label(
                 "Wait for the active file or catalog operation before confirming.", p.text,
             )))
             .child(div().flex().flex_wrap().gap_2()
                 .when(this.native_organizer_can_commit(), |row| row.child(action(
-                    "organizer-confirm-move", if review.undo() { "Confirm undo" } else { "Confirm rename" }, p, true,
-                    |this, _, _, cx| this.confirm_native_organizer(cx), cx)))
+                    "organizer-confirm-move", confirm, p, true,
+                    move |this, _, _, cx| this.confirm_native_organizer(purpose, cx), cx)))
                 .child(action("organizer-review-copy-id", "Copy receipt ID", p, false,
                     move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(saved_id.clone())), cx))
                 .child(action("organizer-dismiss-review", "Cancel review", p, false,
-                    |this, _, _, cx| { this.organizer.actions.review = None; cx.notify(); }, cx))));
+                    move |this, _, _, cx| { this.file_flow_mut(purpose).review = None; cx.notify(); }, cx))));
     }
     if !flow.open {
         return None;
@@ -779,29 +798,29 @@ fn organizer_action_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     let ready = !this.picker_open;
     let id = flow.receipt_input.read(cx).query();
     let entry = panel(p)
-        .child(heading("Rename receipts", p))
+        .child(heading(if purpose.hold() { "Manual hold receipts" } else { "Rename receipts" }, p))
         .child(label("Paste the exact receipt ID and choose the original private folder. Inspecting does not move anything.", p.muted))
         .child(label(flow.receipt_folder.as_deref().map(typography::path_label).unwrap_or_else(|| "No receipt folder selected".into()), p.text))
         .child(flow.receipt_input.clone())
         .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
             .child(action("organizer-receipt-folder", "Choose receipt folder", p, false,
-                |this, _, _, cx| this.choose_receipt_folder(cx), cx))
+                move |this, _, _, cx| this.choose_receipt_folder(purpose, cx), cx))
             .when(flow.receipt_folder.is_some() && crate::organizer_actions::valid_id(id), |row| row.child(action(
-                "organizer-inspect-receipt", "Inspect receipt", p, true, |this, _, _, cx| this.inspect_native_receipt(cx), cx)))
-            .child(action("organizer-close-receipt", "Back to Organizer", p, false,
-                |this, _, _, cx| { this.organizer.actions.leave(); cx.notify(); }, cx))));
+                "organizer-inspect-receipt", "Inspect receipt", p, true, move |this, _, _, cx| this.inspect_native_receipt(purpose, cx), cx)))
+            .child(action("organizer-close-receipt", if purpose.hold() { "Back to Cleanup" } else { "Back to Organizer" }, p, false,
+                move |this, _, _, cx| { this.file_flow_mut(purpose).leave(); cx.notify(); }, cx))));
     Some(
         div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(organizer_action_notice(this, p, cx))
+            .child(organizer_action_notice(this, purpose, p, cx))
             .child(entry)
             .when_some(flow.inspected.as_ref(), |layout, receipt| {
                 layout.child(
                     panel(p)
                         .child(heading("Observed receipt state", p))
-                        .child(label(receipt.state.description(), p.text))
+                        .child(label(receipt.state.description(purpose), p.text))
                         .child(label(
                             format!(
                                 "Original: {}",
@@ -811,18 +830,29 @@ fn organizer_action_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                         ))
                         .child(label(
                             format!(
-                                "Renamed: {}",
-                                typography::path_label(Path::new(&receipt.proposed))
+                                "{}: {}",
+                                if purpose.hold() {
+                                    "Held path"
+                                } else {
+                                    "Renamed"
+                                },
+                                typography::path_label(Path::new(
+                                    &purpose.display_destination(&receipt.proposed)
+                                ))
                             ),
                             p.muted,
                         ))
                         .when(receipt.can_undo() && ready, |section| {
                             section.child(action(
                                 "organizer-review-undo",
-                                "Review undo",
+                                if purpose.hold() {
+                                    "Review restore"
+                                } else {
+                                    "Review undo"
+                                },
                                 p,
                                 true,
-                                |this, _, _, cx| this.review_native_undo(cx),
+                                move |this, _, _, cx| this.review_native_undo(purpose, cx),
                                 cx,
                             ))
                         }),
@@ -831,10 +861,33 @@ fn organizer_action_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     )
 }
 
+#[cfg(target_os = "linux")]
+fn manual_hold_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::organizer_actions::Purpose;
+    let flow = &this.manual_hold;
+    let selected = flow.hold_selection.as_deref();
+    div().flex().flex_col().gap_3()
+        .child(organizer_action_notice(this, Purpose::Hold, p, cx))
+        .child(panel(p)
+            .child(heading("Hold a file", p))
+            .child(label("Choose one regular file yourself. This is separate from cleanup suggestions and does not identify files safe to interrupt.", p.muted))
+            .child(label("Same-volume hold frees 0 bytes. No automatic clean or permanent deletion.", p.text))
+            .when_some(selected, |section, path| section.child(label(typography::path_label(path), p.muted)))
+            .when(!this.picker_open, |section| section.child(div().flex().flex_wrap().gap_2()
+                .child(action("hold-select", "Choose file to hold", p, false,
+                    |this, _, _, cx| this.choose_native_hold(cx), cx))
+                .when(selected.is_some(), |row| row.child(action("hold-prepare", "Review hold", p, true,
+                    |this, _, _, cx| this.prepare_native_hold(cx), cx)))
+                .child(action("hold-find-receipt", "Inspect a hold receipt", p, false,
+                    |this, _, _, cx| this.open_native_receipt(Purpose::Hold, false, cx), cx)))))
+}
+
 fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use pira_core::organize::{Order, Status};
     #[cfg(target_os = "linux")]
-    if let Some(actions) = organizer_action_panel(this, p, cx) {
+    if let Some(actions) =
+        organizer_action_panel(this, crate::organizer_actions::Purpose::Rename, p, cx)
+    {
         return actions;
     }
     let model = &this.organizer;
@@ -903,7 +956,12 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     #[cfg(target_os = "linux")]
     {
         if model.actions.notice.is_some() || model.actions.problem.is_some() {
-            body = body.child(organizer_action_notice(this, p, cx));
+            body = body.child(organizer_action_notice(
+                this,
+                crate::organizer_actions::Purpose::Rename,
+                p,
+                cx,
+            ));
         }
     }
     if model.pending {
@@ -1066,7 +1124,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
                 .when(one_proposal, |row| row.child(action("organizer-native-review", "Check one-file rename", p, false,
                     |this, _, _, cx| this.prepare_native_rename(cx), cx)))
                 .child(action("organizer-native-receipt", "Inspect a rename receipt", p, false,
-                    |this, _, _, cx| this.open_native_receipt(false, cx), cx)))));
+                    |this, _, _, cx| this.open_native_receipt(crate::organizer_actions::Purpose::Rename, false, cx), cx)))));
     }
     body
 }
@@ -2570,7 +2628,7 @@ impl Render for Workspace {
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.page != page {
                             #[cfg(target_os = "linux")]
-                            if this.organizer.actions.committing {
+                            if this.organizer.actions.committing || this.manual_hold.committing {
                                 return;
                             }
                             if this.page == Page::Remote {
@@ -2587,6 +2645,10 @@ impl Render for Workspace {
                                 this.organizer.clear_preview();
                                 #[cfg(target_os = "linux")]
                                 this.organizer.actions.leave();
+                            }
+                            #[cfg(target_os = "linux")]
+                            if this.page == Page::Cleanup {
+                                this.manual_hold.leave();
                             }
                             if this.page == Page::History {
                                 this.space_history.invalidate();
@@ -2696,7 +2758,8 @@ impl Render for Workspace {
                                 | Page::Remote
                                 | Page::Organizer
                                 | Page::History
-                        ) && self.cancel.is_none()
+                        ) && !self.hold_panel_active()
+                            && self.cancel.is_none()
                             && !self.picker_open,
                         |header| {
                             header.child(action(
@@ -2727,7 +2790,8 @@ impl Render for Workspace {
                                 | Page::Remote
                                 | Page::Organizer
                                 | Page::History
-                        ) && self.cancel.is_none()
+                        ) && !self.hold_panel_active()
+                            && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),
                         |d| {
@@ -3001,9 +3065,21 @@ impl Render for Workspace {
                 }
             }
             Page::Cleanup => {
-                body = body.child(cargo_recovery_panel(self, p, cx));
-                if let Some(plan) = &self.cleanup {
-                    let mut list = panel(p)
+                #[cfg(target_os = "linux")]
+                let manual =
+                    organizer_action_panel(self, crate::organizer_actions::Purpose::Hold, p, cx);
+                #[cfg(not(target_os = "linux"))]
+                let manual: Option<Div> = None;
+                if let Some(manual) = manual {
+                    body = body.child(manual);
+                } else {
+                    #[cfg(target_os = "linux")]
+                    {
+                        body = body.child(manual_hold_panel(self, p, cx));
+                    }
+                    body = body.child(cargo_recovery_panel(self, p, cx));
+                    if let Some(plan) = &self.cleanup {
+                        let mut list = panel(p)
                         .child(heading(
                             format!(
                                 "{} potential candidates · {}",
@@ -3016,33 +3092,34 @@ impl Render for Workspace {
                             "Read-only suggestions. These candidates are not approved for removal.",
                             p.muted,
                         ));
-                    for c in plan.candidates.iter().take(50) {
-                        list = list.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .py_2()
-                                .border_b_1()
-                                .border_color(rgb(p.border))
-                                .child(file_row(
-                                    c.path.strip_prefix(&plan.root).unwrap_or(&c.path),
-                                    "Unverified".into(),
-                                    c.logical_bytes,
-                                    p,
-                                ))
-                                .child(label(c.reason, p.dim)),
-                        );
+                        for c in plan.candidates.iter().take(50) {
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .py_2()
+                                    .border_b_1()
+                                    .border_color(rgb(p.border))
+                                    .child(file_row(
+                                        c.path.strip_prefix(&plan.root).unwrap_or(&c.path),
+                                        "Unverified".into(),
+                                        c.logical_bytes,
+                                        p,
+                                    ))
+                                    .child(label(c.reason, p.dim)),
+                            );
+                        }
+                        if plan.candidates.len() > 50 {
+                            list = list.child(label(
+                                "Showing 50 candidates. Use the CLI for the full list.",
+                                p.dim,
+                            ));
+                        }
+                        body = body.child(list);
+                    } else {
+                        body = body.child(empty("Scan a folder first.", p));
                     }
-                    if plan.candidates.len() > 50 {
-                        list = list.child(label(
-                            "Showing 50 candidates. Use the CLI for the full list.",
-                            p.dim,
-                        ));
-                    }
-                    body = body.child(list);
-                } else {
-                    body = body.child(empty("Scan a folder first.", p));
                 }
             }
             Page::Duplicates => {

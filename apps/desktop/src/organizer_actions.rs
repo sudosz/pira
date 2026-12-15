@@ -13,12 +13,58 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Rename,
+    Hold,
+}
+
+impl Purpose {
+    pub fn page(self) -> Page {
+        match self {
+            Self::Rename => Page::Organizer,
+            Self::Hold => Page::Cleanup,
+        }
+    }
+    pub fn hold(self) -> bool {
+        self == Self::Hold
+    }
+    fn inspect(self, folder: &Path, id: &str, token: Option<&str>) -> io::Result<Value> {
+        match self {
+            Self::Rename => organize::rename_receipt(folder, id, token),
+            Self::Hold => organize::quarantine_receipt(folder, id, token),
+        }
+    }
+    pub fn display_destination(self, proposed: &str) -> String {
+        if self.hold() {
+            format!(".pira-organizer/{proposed}")
+        } else {
+            proposed.into()
+        }
+    }
+}
+
+fn hold_claims(raw: &Value, proposed: &str) -> bool {
+    proposed
+        .strip_prefix("hold-")
+        .and_then(|name| name.strip_suffix(".payload"))
+        .is_some_and(valid_id)
+        && raw["operation"] == "manual_quarantine"
+        && raw["held_path"] == Purpose::Hold.display_destination(proposed)
+        && raw["reclaimed_bytes"].as_u64() == Some(0)
+        && raw["cache_safe"] == false
+        && raw["permanent_deletion"] == false
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ReceiptState {
     PendingRename,
     Renamed,
     RenamedRecovered,
+    PendingQuarantine,
+    Quarantined,
+    QuarantinedRecovered,
     UndoPending,
     #[serde(rename = "undo_blocked_original_occupied")]
     UndoBlocked,
@@ -28,14 +74,28 @@ pub enum ReceiptState {
 }
 
 impl ReceiptState {
-    pub fn description(self) -> &'static str {
+    pub fn description(self, purpose: Purpose) -> &'static str {
         match self {
-            Self::PendingRename => "Intent saved; the original name is still in place.",
+            Self::PendingRename | Self::PendingQuarantine => {
+                "Intent saved; the original name is still in place."
+            }
+            Self::Quarantined => {
+                "The journal and file identity indicate the file is held privately."
+            }
+            Self::QuarantinedRecovered => {
+                "The held file was found, but the completion marker is missing."
+            }
             Self::Renamed => "The journal and current names indicate a completed rename.",
             Self::RenamedRecovered => {
                 "The renamed file was found, but the completion marker is missing."
             }
+            Self::UndoPending if purpose.hold() => {
+                "Restore intent is recorded; the file is still held."
+            }
             Self::UndoPending => "Undo intent is recorded; the renamed file is still in place.",
+            Self::UndoBlocked if purpose.hold() => {
+                "Restore is blocked because the original name is occupied."
+            }
             Self::UndoBlocked => "Undo is blocked because the original name is occupied.",
             Self::Restored => {
                 "The journal and current names indicate the original name was restored."
@@ -51,7 +111,11 @@ impl ReceiptState {
     fn permits_undo(self) -> bool {
         matches!(
             self,
-            Self::Renamed | Self::RenamedRecovered | Self::UndoPending
+            Self::Renamed
+                | Self::RenamedRecovered
+                | Self::Quarantined
+                | Self::QuarantinedRecovered
+                | Self::UndoPending
         )
     }
 }
@@ -96,16 +160,28 @@ pub enum Review {
         prefix: String,
         start: u32,
     },
+    Hold {
+        names: Names,
+    },
     Undo {
         names: Names,
         approval: String,
+        purpose: Purpose,
     },
 }
 
 impl Review {
     pub fn names(&self) -> &Names {
         match self {
-            Self::Rename { names, .. } | Self::Undo { names, .. } => names,
+            Self::Rename { names, .. } | Self::Hold { names } | Self::Undo { names, .. } => names,
+        }
+    }
+
+    pub fn purpose(&self) -> Purpose {
+        match self {
+            Self::Rename { .. } => Purpose::Rename,
+            Self::Hold { .. } => Purpose::Hold,
+            Self::Undo { purpose, .. } => *purpose,
         }
     }
 
@@ -123,6 +199,7 @@ pub struct Notice {
 
 pub struct Flow {
     pub receipt_folder: Option<PathBuf>,
+    pub hold_selection: Option<PathBuf>,
     pub receipt_input: Entity<SearchInput>,
     pub open: bool,
     pub inspected: Option<Receipt>,
@@ -136,13 +213,13 @@ pub struct Flow {
 }
 
 impl Flow {
-    pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
+    pub fn new(dark: bool, purpose: Purpose, cx: &mut Context<Workspace>) -> Self {
         let receipt_input = cx.new(|cx| {
             SearchInput::with_path_placeholder(dark, "Paste a 64-character receipt ID", cx)
         });
-        cx.observe(&receipt_input, |this, field, cx| {
+        cx.observe(&receipt_input, move |this, field, cx| {
             let value = field.read(cx).query();
-            let flow = &mut this.organizer.actions;
+            let flow = this.file_flow_mut(purpose);
             if flow.receipt_value != value {
                 value.clone_into(&mut flow.receipt_value);
                 flow.clear_inspection();
@@ -152,6 +229,7 @@ impl Flow {
         .detach();
         Self {
             receipt_folder: None,
+            hold_selection: None,
             receipt_input,
             open: false,
             inspected: None,
@@ -260,9 +338,50 @@ fn rename_review(
     })
 }
 
-fn decode_receipt(raw: Value, folder: &Path, id: &str) -> io::Result<Receipt> {
-    let receipt: Receipt = serde_json::from_value(raw)?;
-    if !valid_id(&receipt.receipt)
+fn hold_review(folder: &Path, source: &str) -> io::Result<Review> {
+    let reply = organize::manual_quarantine(folder, source, None)?;
+    let proof: RenameProof = serde_json::from_value(reply.clone())?;
+    if proof.state != "review_only"
+        || !valid_id(&proof.receipt)
+        || proof.approval != proof.receipt
+        || proof.original != source
+        || proof.folder != std::path::absolute(folder)?
+        || !hold_claims(&reply, &proof.proposed)
+    {
+        return Err(response_error());
+    }
+    Ok(Review::Hold {
+        names: Names {
+            folder: proof.folder,
+            original: proof.original,
+            proposed: proof.proposed,
+            id: proof.receipt,
+        },
+    })
+}
+
+fn decode_receipt(raw: Value, folder: &Path, id: &str, purpose: Purpose) -> io::Result<Receipt> {
+    let receipt: Receipt = serde_json::from_value(raw.clone())?;
+    let type_matches = match purpose {
+        Purpose::Hold => {
+            !matches!(
+                receipt.state,
+                ReceiptState::PendingRename
+                    | ReceiptState::Renamed
+                    | ReceiptState::RenamedRecovered
+            ) && hold_claims(&raw, &receipt.proposed)
+        }
+        Purpose::Rename => {
+            !matches!(
+                receipt.state,
+                ReceiptState::PendingQuarantine
+                    | ReceiptState::Quarantined
+                    | ReceiptState::QuarantinedRecovered
+            ) && raw.get("operation").is_none()
+        }
+    };
+    if !type_matches
+        || !valid_id(&receipt.receipt)
         || receipt.receipt != id
         || receipt.folder != std::path::absolute(folder)?
         || receipt
@@ -289,11 +408,14 @@ fn apply_review(review: &Review) -> io::Result<&'static str> {
             },
             Some(&names.id),
         )?,
-        Review::Undo { approval, .. } => {
-            organize::rename_receipt(&names.folder, &names.id, Some(approval))?
+        Review::Hold { .. } => {
+            organize::manual_quarantine(&names.folder, &names.original, Some(&names.id))?
         }
+        Review::Undo {
+            approval, purpose, ..
+        } => purpose.inspect(&names.folder, &names.id, Some(approval))?,
     };
-    let proof = decode_receipt(raw, &names.folder, &names.id)?;
+    let proof = decode_receipt(raw, &names.folder, &names.id, review.purpose())?;
     confirmed(review, &proof)
 }
 
@@ -302,14 +424,102 @@ fn confirmed(review: &Review, proof: &Receipt) -> io::Result<&'static str> {
     if proof.original != names.original || proof.proposed != names.proposed {
         return Err(response_error());
     }
-    match (review.undo(), proof.state) {
-        (false, ReceiptState::Renamed) => Ok("Renamed one file"),
-        (true, ReceiptState::Restored) => Ok("Restored the original name"),
+    match (review.purpose(), review.undo(), proof.state) {
+        (Purpose::Rename, false, ReceiptState::Renamed) => Ok("Renamed one file"),
+        (Purpose::Hold, false, ReceiptState::Quarantined) => Ok("Held one file; no space freed"),
+        (_, true, ReceiptState::Restored) => Ok("Restored the original name"),
         _ => Err(response_error()),
     }
 }
 
 impl Workspace {
+    pub fn file_flow(&self, purpose: Purpose) -> &Flow {
+        match purpose {
+            Purpose::Rename => &self.organizer.actions,
+            Purpose::Hold => &self.manual_hold,
+        }
+    }
+
+    pub fn file_flow_mut(&mut self, purpose: Purpose) -> &mut Flow {
+        match purpose {
+            Purpose::Rename => &mut self.organizer.actions,
+            Purpose::Hold => &mut self.manual_hold,
+        }
+    }
+
+    pub fn choose_native_hold(&mut self, cx: &mut Context<Self>) {
+        let flow = &self.manual_hold;
+        if self.page != Page::Cleanup || self.picker_open || flow.open || !flow.editable() {
+            return;
+        }
+        let generation = flow.generation;
+        self.picker_open = true;
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Choose one file to hold without deleting".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = picker.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.picker_open = false;
+                let flow = &mut this.manual_hold;
+                if this.page == Page::Cleanup && !flow.open && flow.generation == generation {
+                    match result {
+                        Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                            flow.clear_inspection();
+                            flow.hold_selection = paths.pop();
+                        }
+                        Ok(Ok(None)) => {}
+                        _ => flow.problem = Some("Could not choose one file. Try again or launch with --hold-file PATH."),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn prepare_native_hold(&mut self, cx: &mut Context<Self>) {
+        let flow = &mut self.manual_hold;
+        if self.page != Page::Cleanup || self.picker_open || flow.open || !flow.editable() {
+            return;
+        }
+        let Some(path) = &flow.hold_selection else {
+            return;
+        };
+        let (Some(folder), Some(source)) = (
+            path.parent(),
+            path.file_name().and_then(|value| value.to_str()),
+        ) else {
+            flow.problem = Some("Choose one regular file with a supported name.");
+            cx.notify();
+            return;
+        };
+        let folder = folder.to_owned();
+        let source = source.to_owned();
+        flow.clear_inspection();
+        flow.busy = Some("Checking the private folder and the selected file…");
+        let generation = flow.generation;
+        let work = cx.background_spawn(async move { hold_review(&folder, &source) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let flow = &mut this.manual_hold;
+                flow.busy = None;
+                if this.page == Page::Cleanup && flow.generation == generation {
+                    match result {
+                        Ok(review) => flow.review = Some(review),
+                        Err(_) => flow.problem = Some("Hold review unavailable. Use one eligible regular file up to 16 MiB in an owner-only private folder. Hidden folders, target directories and Python bytecode are excluded."),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
     pub fn prepare_native_rename(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.organizer;
         if self.page != Page::Organizer
@@ -364,25 +574,36 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn open_native_receipt(&mut self, previous: bool, cx: &mut Context<Self>) {
-        let model = &mut self.organizer;
-        if self.page != Page::Organizer
+    pub fn open_native_receipt(
+        &mut self,
+        purpose: Purpose,
+        previous: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != purpose.page()
             || self.picker_open
-            || model.pending
-            || !model.actions.editable()
+            || (purpose == Purpose::Rename && self.organizer.pending)
+            || !self.file_flow(purpose).editable()
         {
             return;
         }
+        let default_folder = match purpose {
+            Purpose::Rename => self
+                .organizer
+                .selection
+                .as_ref()
+                .map(|selected| selected.folder.clone()),
+            Purpose::Hold => self
+                .manual_hold
+                .hold_selection
+                .as_deref()
+                .and_then(Path::parent)
+                .map(Path::to_owned),
+        };
+        let flow = self.file_flow_mut(purpose);
         let previous = previous
-            .then(|| {
-                model
-                    .actions
-                    .notice
-                    .as_ref()
-                    .map(|notice| notice.names.clone())
-            })
+            .then(|| flow.notice.as_ref().map(|notice| notice.names.clone()))
             .flatten();
-        let flow = &mut model.actions;
         flow.clear_inspection();
         flow.open = true;
         if let Some(names) = previous {
@@ -390,40 +611,41 @@ impl Workspace {
             flow.receipt_input
                 .update(cx, |field, cx| field.set_exact_line(&names.id, cx));
         } else if flow.receipt_folder.is_none() {
-            flow.receipt_folder = model
-                .selection
-                .as_ref()
-                .map(|selection| selection.folder.clone());
+            flow.receipt_folder = default_folder;
         }
         cx.notify();
     }
 
-    pub fn choose_receipt_folder(&mut self, cx: &mut Context<Self>) {
-        let flow = &self.organizer.actions;
-        if self.page != Page::Organizer || self.picker_open || !flow.open || !flow.editable() {
+    pub fn choose_receipt_folder(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        let flow = self.file_flow(purpose);
+        if self.page != purpose.page() || self.picker_open || !flow.open || !flow.editable() {
             return;
         }
-        self.picker_open = true;
         let generation = flow.generation;
+        self.picker_open = true;
         let picker = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Choose the private folder containing this rename receipt".into()),
+            prompt: Some("Choose the original private folder containing this receipt".into()),
         });
         cx.spawn(async move |weak, cx| {
             let result = picker.await;
             let _ = weak.update(cx, |this, cx| {
                 this.picker_open = false;
-                let flow = &mut this.organizer.actions;
-                if this.page == Page::Organizer && flow.open && flow.generation == generation {
+                let on_page = this.page == purpose.page();
+                let flow = this.file_flow_mut(purpose);
+                if on_page && flow.open && flow.generation == generation {
                     match result {
                         Ok(Ok(Some(paths))) => if let Some(path) = paths.into_iter().next() {
                             flow.clear_inspection();
                             flow.receipt_folder = Some(path);
                         },
                         Ok(Ok(None)) => {},
-                        _ => flow.problem = Some("The folder picker is unavailable. Launch with --organize-receipt FOLDER to choose the receipt folder."),
+                        _ => flow.problem = Some(match purpose {
+                            Purpose::Rename => "The folder picker is unavailable. Launch with --organize-receipt FOLDER.",
+                            Purpose::Hold => "The folder picker is unavailable. Launch with --hold-receipt FOLDER.",
+                        }),
                     }
                 }
                 cx.notify();
@@ -432,9 +654,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn inspect_native_receipt(&mut self, cx: &mut Context<Self>) {
-        let flow = &mut self.organizer.actions;
-        if self.page != Page::Organizer || self.picker_open || !flow.open || !flow.editable() {
+    pub fn inspect_native_receipt(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        if self.page != purpose.page() || self.picker_open {
+            return;
+        }
+        let flow = self.file_flow_mut(purpose);
+        if !flow.open || !flow.editable() {
             return;
         }
         let Some(folder) = flow.receipt_folder.clone() else {
@@ -448,15 +673,17 @@ impl Workspace {
         flow.busy = Some("Inspecting the receipt and the two current names…");
         let generation = flow.generation;
         let work = cx.background_spawn(async move {
-            organize::rename_receipt(&folder, &id, None)
-                .and_then(|raw| decode_receipt(raw, &folder, &id))
+            purpose
+                .inspect(&folder, &id, None)
+                .and_then(|raw| decode_receipt(raw, &folder, &id, purpose))
         });
         cx.spawn(async move |weak, cx| {
             let outcome = work.await;
             let _ = weak.update(cx, |this, cx| {
-                let flow = &mut this.organizer.actions;
+                let on_page = this.page == purpose.page();
+                let flow = this.file_flow_mut(purpose);
                 flow.busy = None;
-                if this.page == Page::Organizer && flow.open && flow.generation == generation {
+                if on_page && flow.open && flow.generation == generation {
                     match outcome {
                         Ok(receipt) => flow.inspected = Some(receipt),
                         Err(_) => flow.problem = Some("Could not verify this receipt. Check the exact ID and its original private folder. No move was attempted."),
@@ -468,9 +695,12 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn review_native_undo(&mut self, cx: &mut Context<Self>) {
-        let flow = &mut self.organizer.actions;
-        if self.page != Page::Organizer || self.picker_open || !flow.open || !flow.editable() {
+    pub fn review_native_undo(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        if self.page != purpose.page() || self.picker_open {
+            return;
+        }
+        let flow = self.file_flow_mut(purpose);
+        if !flow.open || !flow.editable() {
             return;
         }
         let Some(inspected) = &flow.inspected else {
@@ -490,6 +720,7 @@ impl Workspace {
                 id: inspected.receipt.clone(),
             },
             approval,
+            purpose,
         });
         cx.notify();
     }
@@ -505,14 +736,14 @@ impl Workspace {
             && !self.space_history.pending
     }
 
-    pub fn confirm_native_organizer(&mut self, cx: &mut Context<Self>) {
-        if self.page != Page::Organizer
+    pub fn confirm_native_organizer(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        if self.page != purpose.page()
             || !self.native_organizer_can_commit()
-            || self.organizer.actions.busy.is_some()
+            || self.file_flow(purpose).busy.is_some()
         {
             return;
         }
-        let Some(review) = self.organizer.actions.review.take() else {
+        let Some(review) = self.file_flow_mut(purpose).review.take() else {
             return;
         };
         let names = review.names().clone();
@@ -525,9 +756,11 @@ impl Workspace {
         let compare_left = self.root.clone();
         let compare_right = self.compare_right.clone();
         let catalog = self.saved_catalog.root.clone();
-        let flow = &mut self.organizer.actions;
+        let flow = self.file_flow_mut(purpose);
         flow.busy = Some(if review.undo() {
             "Restoring the reviewed name…"
+        } else if purpose.hold() {
+            "Moving the reviewed file into the private hold…"
         } else {
             "Renaming the reviewed file…"
         });
@@ -563,12 +796,14 @@ impl Workspace {
             let (result, names, overlap) = work.await;
             let _ = weak.update(cx, |this, cx| {
                 this.invalidate_organizer_paths(overlap.local, overlap.compare, overlap.catalog);
-                let model = &mut this.organizer;
-                model.clear_preview();
-                model.selection = None;
-                model.actions.busy = None;
-                model.actions.committing = false;
-                model.actions.notice = Some(Notice {
+                // A write from Cleanup can also invalidate an older Organizer preview.
+                this.organizer.clear_preview();
+                this.organizer.selection = None;
+                let flow = this.file_flow_mut(purpose);
+                flow.hold_selection = None;
+                flow.busy = None;
+                flow.committing = false;
+                flow.notice = Some(Notice {
                     names,
                     confirmed: result.is_ok(),
                     undo,
@@ -616,6 +851,7 @@ mod tests {
             report(&names, "renamed_recovered", Some("b".repeat(64))),
             &names.folder,
             &names.id,
+            Purpose::Rename,
         )
         .unwrap();
         assert!(proof.can_undo());
@@ -624,6 +860,7 @@ mod tests {
             report(&names, "renamed", Some("b".repeat(64))),
             &names.folder,
             &names.id,
+            Purpose::Rename,
         )
         .unwrap();
         assert_eq!(confirmed(&review, &proof).unwrap(), "Renamed one file");
@@ -631,7 +868,8 @@ mod tests {
             decode_receipt(
                 report(&names, "conflict", Some("b".repeat(64))),
                 &names.folder,
-                &names.id
+                &names.id,
+                Purpose::Rename,
             )
             .is_err()
         );
@@ -639,7 +877,8 @@ mod tests {
             decode_receipt(
                 report(&names, "renamed", None),
                 &names.folder,
-                &"c".repeat(64)
+                &"c".repeat(64),
+                Purpose::Rename,
             )
             .is_err()
         );
@@ -649,15 +888,48 @@ mod tests {
         let undo = Review::Undo {
             names: names.clone(),
             approval: "b".repeat(64),
+            purpose: Purpose::Rename,
         };
         let proof = decode_receipt(
             report(&names, "restored_recovered", None),
             &names.folder,
             &names.id,
+            Purpose::Rename,
         )
         .unwrap();
         assert!(!proof.can_undo());
         assert!(confirmed(&undo, &proof).is_err());
+    }
+
+    #[test]
+    fn manual_hold_requires_exact_kind_and_zero_reclaim_before_claiming_success() {
+        let mut names = names();
+        names.proposed = format!("hold-{}.payload", "a".repeat(64));
+        let review = Review::Hold {
+            names: names.clone(),
+        };
+        let mut raw = report(&names, "quarantined", Some("b".repeat(64)));
+        raw["operation"] = json!("manual_quarantine");
+        raw["held_path"] = json!(Purpose::Hold.display_destination(&names.proposed));
+        raw["reclaimed_bytes"] = json!(0);
+        raw["cache_safe"] = json!(false);
+        raw["permanent_deletion"] = json!(false);
+        let receipt = decode_receipt(raw.clone(), &names.folder, &names.id, Purpose::Hold).unwrap();
+        assert_eq!(
+            confirmed(&review, &receipt).unwrap(),
+            "Held one file; no space freed"
+        );
+        assert!(decode_receipt(raw.clone(), &names.folder, &names.id, Purpose::Rename).is_err());
+        let mut wrong_path = raw.clone();
+        wrong_path["held_path"] = json!("another location");
+        assert!(decode_receipt(wrong_path, &names.folder, &names.id, Purpose::Hold).is_err());
+        let mut wrong_bytes = raw.clone();
+        wrong_bytes["reclaimed_bytes"] = json!(1);
+        assert!(decode_receipt(wrong_bytes, &names.folder, &names.id, Purpose::Hold).is_err());
+        raw["state"] = json!("quarantined_recovered");
+        let interrupted = decode_receipt(raw, &names.folder, &names.id, Purpose::Hold).unwrap();
+        assert!(interrupted.can_undo());
+        assert!(confirmed(&review, &interrupted).is_err());
     }
 
     #[test]

@@ -90,7 +90,11 @@ impl Organizer {
             first_value: "1".into(),
             generation: 0,
             #[cfg(target_os = "linux")]
-            actions: crate::organizer_actions::Flow::new(dark, cx),
+            actions: crate::organizer_actions::Flow::new(
+                dark,
+                crate::organizer_actions::Purpose::Rename,
+                cx,
+            ),
         }
     }
 

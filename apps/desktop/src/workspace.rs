@@ -209,6 +209,8 @@ pub struct Workspace {
     pub cleanup: Option<plan::CleanupPlan>,
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
+    #[cfg(target_os = "linux")]
+    pub manual_hold: crate::organizer_actions::Flow,
     pub space_history: crate::space_history::SpaceHistory,
     #[cfg(target_os = "linux")]
     pub history_capture: Option<Arc<pira_core::history::CompleteCapture>>,
@@ -299,6 +301,12 @@ impl Workspace {
             cleanup: None,
             remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
             organizer: crate::organizer::Organizer::new(appearance.dark, cx),
+            #[cfg(target_os = "linux")]
+            manual_hold: crate::organizer_actions::Flow::new(
+                appearance.dark,
+                crate::organizer_actions::Purpose::Hold,
+                cx,
+            ),
             space_history: Default::default(),
             #[cfg(target_os = "linux")]
             history_capture: None,
@@ -716,6 +724,15 @@ impl Workspace {
         if local || compare {
             self.message = "Earlier path results were cleared. Explicitly rescan or compare for current names.".into();
         }
+    }
+
+    pub fn hold_panel_active(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.page == Page::Cleanup && (self.manual_hold.open || !self.manual_hold.editable())
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     pub fn scan_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -1201,6 +1218,11 @@ impl Workspace {
                     field.dark = self.dark;
                     cx.notify();
                 });
+            #[cfg(target_os = "linux")]
+            self.manual_hold.receipt_input.update(cx, |field, cx| {
+                field.dark = self.dark;
+                cx.notify();
+            });
             self.smart_input.update(cx, |field, cx| {
                 field.dark = self.dark;
                 cx.notify();
@@ -1231,6 +1253,10 @@ pub fn run() {
         Organizer(crate::organizer::Selection),
         #[cfg(target_os = "linux")]
         OrganizerReceipt(PathBuf),
+        #[cfg(target_os = "linux")]
+        HoldFile(PathBuf),
+        #[cfg(target_os = "linux")]
+        HoldReceipt(PathBuf),
         History(PathBuf, PathBuf),
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
@@ -1240,6 +1266,22 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        #[cfg(target_os = "linux")]
+        Some(flag) if flag == "--hold-file" || flag == "--hold-receipt" => {
+            match (args.next(), args.next()) {
+                (Some(path), None) if flag == "--hold-file" => Launch::HoldFile(path.into()),
+                (Some(folder), None) => Launch::HoldReceipt(folder.into()),
+                _ => {
+                    eprintln!("Usage: pira-desktop --hold-file PATH | --hold-receipt FOLDER");
+                    std::process::exit(2);
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        Some(flag) if flag == "--hold-file" || flag == "--hold-receipt" => {
+            eprintln!("Desktop manual hold currently requires Linux.");
+            std::process::exit(2);
+        }
         #[cfg(target_os = "linux")]
         Some(flag) if flag == "--organize-receipt" => match (args.next(), args.next()) {
             (Some(folder), None) => Launch::OrganizerReceipt(folder.into()),
@@ -1328,6 +1370,17 @@ pub fn run() {
                                 app.page = Page::History;
                                 app.space_history.store = Some(store);
                                 app.space_history.scope = Some(scope);
+                            }
+                            #[cfg(target_os = "linux")]
+                            Launch::HoldFile(path) => {
+                                app.page = Page::Cleanup;
+                                app.manual_hold.hold_selection = Some(path);
+                            }
+                            #[cfg(target_os = "linux")]
+                            Launch::HoldReceipt(folder) => {
+                                app.page = Page::Cleanup;
+                                app.manual_hold.open = true;
+                                app.manual_hold.receipt_folder = Some(folder);
                             }
                             #[cfg(target_os = "linux")]
                             Launch::OrganizerReceipt(folder) => {

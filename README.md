@@ -170,6 +170,11 @@ filesystem, reclaiming **0 bytes**. Inspect the saved receipt to see its actual
 state and the held path. Restoration requires a fresh review and never replaces
 another item. Pira performs no purge or permanent deletion.
 
+On Linux desktop, **Cleanup → Hold a file** opens the same one-file workflow,
+separate from read-only suggestions. Copy the receipt ID during review. Later,
+use **Inspect a hold receipt** with that ID and the original private folder and
+review a restore explicitly. A hold does not rescan or rewrite a saved catalog.
+
 ### Review one Python cache on Linux
 
 ```sh
