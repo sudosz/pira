@@ -1,0 +1,235 @@
+//! Explicit, one-device SMART review. The desktop never probes on entry or edit.
+use crate::workspace::{Page, Workspace};
+use gpui::{AppContext, Context};
+use pira_core::smart::{self, DeviceKind, Facts, ProbeError};
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub path: PathBuf,
+    pub kind: DeviceKind,
+}
+
+#[derive(Debug)]
+struct ReadRequest {
+    revision: u64,
+    device: Device,
+    allow_wake: bool,
+}
+
+#[derive(Default)]
+pub struct Review {
+    draft: String,
+    revision: u64,
+    reading: Option<u64>,
+    pub device: Option<Device>,
+    pub allow_wake: bool,
+    pub selection_error: Option<ProbeError>,
+    pub result: Option<Result<Facts, ProbeError>>,
+}
+
+impl Review {
+    fn edit(&mut self, draft: &str) -> bool {
+        let draft = draft.trim();
+        if draft == self.draft {
+            return false;
+        }
+        self.draft = draft.to_owned();
+        self.invalidate();
+        true
+    }
+
+    pub fn invalidate(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.device = None;
+        self.allow_wake = false;
+        self.selection_error = None;
+        self.result = None;
+        // Do not start another provider while a discarded check is draining.
+    }
+
+    pub fn pending(&self) -> bool {
+        self.reading.is_some()
+    }
+
+    fn review(&mut self) {
+        if self.pending() || self.draft.is_empty() {
+            return;
+        }
+        self.invalidate();
+        let path = Path::new(&self.draft);
+        match smart::device_kind(path) {
+            Ok(kind) => {
+                self.device = Some(Device {
+                    path: path.to_owned(),
+                    kind,
+                })
+            }
+            Err(error) => self.selection_error = Some(error),
+        }
+    }
+
+    pub fn can_read(&self) -> bool {
+        !self.pending()
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|device| device.kind == DeviceKind::Sata || self.allow_wake)
+    }
+
+    fn toggle_consent(&mut self) {
+        if !self.pending()
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|device| device.kind == DeviceKind::Nvme)
+        {
+            self.allow_wake = !self.allow_wake;
+        }
+    }
+
+    fn begin(&mut self) -> Option<ReadRequest> {
+        if !self.can_read() {
+            return None;
+        }
+        let device = self.device.clone()?;
+        let allow_wake = device.kind == DeviceKind::Nvme && self.allow_wake;
+        self.allow_wake = false;
+        self.result = None;
+        self.reading = Some(self.revision);
+        Some(ReadRequest {
+            revision: self.revision,
+            device,
+            allow_wake,
+        })
+    }
+
+    fn finish(&mut self, revision: u64, result: Result<Facts, ProbeError>) {
+        if self.reading != Some(revision) {
+            return;
+        }
+        self.reading = None;
+        if self.revision == revision {
+            self.result = Some(result);
+        }
+    }
+}
+
+impl Workspace {
+    pub fn edit_smart_target(&mut self, cx: &mut Context<Self>) {
+        let draft = self.smart_input.read(cx).query();
+        if self.smart_review.edit(draft) {
+            cx.notify();
+        }
+    }
+
+    pub fn review_smart_target(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health {
+            self.edit_smart_target(cx);
+            self.smart_review.review();
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_smart_wake(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health {
+            self.edit_smart_target(cx);
+            self.smart_review.toggle_consent();
+            cx.notify();
+        }
+    }
+
+    pub fn read_smart(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.page != Page::Health {
+            return false;
+        }
+        self.edit_smart_target(cx);
+        let Some(request) = self.smart_review.begin() else {
+            return false;
+        };
+        let revision = request.revision;
+        let probe = cx.background_spawn(async move {
+            smart::read_device(&request.device.path, request.allow_wake)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = probe.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.smart_review.finish(revision, result);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cannot_read_from_new_input_before_explicit_review_and_one_shot_nvme_consent() {
+        let mut review = Review::default();
+        assert!(review.edit("/dev/nvme17"));
+        assert!(review.begin().is_none());
+        review.review();
+        assert_eq!(review.device.as_ref().unwrap().kind, DeviceKind::Nvme);
+        assert!(review.begin().is_none());
+        review.toggle_consent();
+        let request = review.begin().unwrap();
+        assert!(request.allow_wake);
+        assert!(!review.allow_wake);
+        assert!(review.begin().is_none());
+        review.finish(request.revision, Err(ProbeError::PermissionDenied));
+        assert!(
+            review.begin().is_none(),
+            "a second check needs separate consent"
+        );
+        assert_eq!(
+            review.result.as_ref().unwrap().as_ref().unwrap_err(),
+            &ProbeError::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn changing_target_or_page_discards_old_check_without_parallel_read() {
+        let mut review = Review::default();
+        review.edit("/dev/sda");
+        review.review();
+        let first = review.begin().unwrap();
+        assert!(!first.allow_wake);
+        review.edit("/dev/sdb");
+        assert!(review.device.is_none());
+        review.review();
+        assert!(review.begin().is_none());
+        review.finish(first.revision, Err(ProbeError::Sleeping));
+        assert!(review.result.is_none());
+        review.review();
+        let second = review.begin().unwrap();
+        review.invalidate(); // the page was left
+        review.finish(second.revision, Err(ProbeError::PermissionDenied));
+        assert!(review.result.is_none());
+        assert!(
+            review.begin().is_none(),
+            "a returning user must review the target again"
+        );
+    }
+
+    #[test]
+    fn unsupported_device_is_not_reviewed_or_probed() {
+        let mut review = Review::default();
+        for input in [
+            "/dev/sda1",
+            "/dev/nvme0n1",
+            "/dev/disk/by-id/drive",
+            "/dev//sda",
+        ] {
+            review.edit(input);
+            review.review();
+            assert!(review.selection_error.is_some());
+            assert!(review.device.is_none());
+            assert!(review.begin().is_none());
+        }
+    }
+}

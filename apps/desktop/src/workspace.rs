@@ -11,7 +11,6 @@ use pira_core::{
     classify::Category,
     compare, duplicate, health, plan, providers,
     scan::{Entry, Scan, ScanOptions},
-    smart,
 };
 use std::{
     path::{Path, PathBuf},
@@ -246,9 +245,10 @@ pub struct Workspace {
     pub tools: Vec<providers::Provider>,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
+    #[cfg(target_os = "linux")]
     pub smart_input: Entity<SearchInput>,
-    pub smart_pending: bool,
-    pub smart_result: Option<(PathBuf, Result<smart::Facts, smart::ProbeError>)>,
+    #[cfg(target_os = "linux")]
+    pub smart_review: crate::smart_review::Review,
     health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub message: String,
@@ -263,8 +263,9 @@ impl Workspace {
         let appearance = crate::appearance::load();
         let dark = appearance.theme_mode.is_dark(system_appearance);
         let file_query = cx.new(|cx| SearchInput::new(dark, cx));
+        #[cfg(target_os = "linux")]
         let smart_input =
-            cx.new(|cx| SearchInput::with_placeholder(dark, "/dev/sdX or /dev/nvmeN", cx));
+            cx.new(|cx| SearchInput::with_path_placeholder(dark, "/dev/sda or /dev/nvme0", cx));
         let cargo_name = cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. pira.d", cx));
         let cargo_receipt =
             cx.new(|cx| SearchInput::with_placeholder(dark, "Paste a saved receipt", cx));
@@ -281,7 +282,9 @@ impl Workspace {
         .detach();
         cx.observe(&cargo_name, |_, _, cx| cx.notify()).detach();
         cx.observe(&cargo_receipt, |_, _, cx| cx.notify()).detach();
-        cx.observe(&smart_input, |_, _, cx| cx.notify()).detach();
+        #[cfg(target_os = "linux")]
+        cx.observe(&smart_input, |this, _, cx| this.edit_smart_target(cx))
+            .detach();
         cx.observe(&file_query, |this, field, cx| {
             let query = file_filter::normalized_query(field.read(cx).query());
             if query != this.query_value {
@@ -365,9 +368,10 @@ impl Workspace {
             tools: providers::discover(),
             health_result: None,
             health_pending: false,
+            #[cfg(target_os = "linux")]
             smart_input,
-            smart_pending: false,
-            smart_result: None,
+            #[cfg(target_os = "linux")]
+            smart_review: Default::default(),
             health_generation: 0,
             cancel: None,
             message: "Choose a location to begin. No background scanning.".into(),
@@ -646,28 +650,6 @@ impl Workspace {
                     Ok(outcome) => this.recovery_result = Some((target, outcome)),
                     Err(err) => this.recovery_error = Some((target, err.to_string())),
                 }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub fn read_smart(&mut self, allow_wake: bool, cx: &mut Context<Self>) {
-        let device = self.smart_input.read(cx).query().trim();
-        if !cfg!(target_os = "linux") || self.smart_pending || device.is_empty() {
-            return;
-        }
-        let path = PathBuf::from(device);
-        let target = path.clone();
-        self.smart_pending = true;
-        self.smart_result = None;
-        let probe = cx.background_spawn(async move { smart::read_device(&target, allow_wake) });
-        cx.spawn(async move |weak, cx| {
-            let result = probe.await;
-            let _ = weak.update(cx, |this, cx| {
-                this.smart_result = Some((path, result));
-                this.smart_pending = false;
                 cx.notify();
             });
         })
@@ -1235,6 +1217,7 @@ impl Workspace {
             &self.organizer.first,
             &self.saved_backup.target,
             &self.saved_backup.source,
+            #[cfg(target_os = "linux")]
             &self.smart_input,
             #[cfg(target_os = "linux")]
             &self.organizer.actions.receipt_input,
