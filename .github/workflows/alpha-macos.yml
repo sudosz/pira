@@ -1,0 +1,48 @@
+name: macOS portable app dry-run
+on:
+  workflow_call:
+    inputs:
+      runner_label:
+        type: string
+        required: true
+      arch:
+        type: string
+        required: true
+      producer_artifact_id:
+        type: string
+        required: true
+permissions:
+  contents: read
+jobs:
+  consumer:
+    name: Verify downloaded macOS debug app and CLI
+    runs-on: ${{ inputs.runner_label }}
+    timeout-minutes: 12
+    steps:
+      - name: Require the matching native runner and producer upload
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ inputs.arch }}
+          PRODUCER_ARTIFACT_ID: ${{ inputs.producer_artifact_id }}
+        run: |
+          [[ "$(uname -s)" == Darwin && "$(uname -m)" == "$EXPECTED_ARCH" ]]
+          if [[ ! "$PRODUCER_ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo 'No artifact from macOS packaging. Check staging and upload on the matching macOS job.' >&2
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the matching app and source from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ inputs.producer_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pira-macos-downloaded
+      - name: Verify native app bundle, CLI and exact corresponding source
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ inputs.arch }}
+        run: |
+          python3 scripts/ci/macos-portable.py verify "$RUNNER_TEMP/pira-macos-downloaded" "$GITHUB_SHA" "$EXPECTED_ARCH"
+          echo "Verified the macOS $EXPECTED_ARCH debug portable app, source, extracted CLI and desktop argument handling. No GUI, installer, Developer ID signature, Gatekeeper or notarization tested." >> "$GITHUB_STEP_SUMMARY"

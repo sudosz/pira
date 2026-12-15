@@ -79,20 +79,23 @@ jobs:
       stage_windows_portable: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')) }}
   macos-intel-checks:
     name: macOS Intel
-    needs: quality
+    # The producer can upload a public artifact on trusted runs.
+    needs: [quality, dependency-policy]
     if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: macos-15-intel
       arch: x86_64
+      stage_macos_portable: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')) }}
   macos-arm64-preview:
     name: Manual Apple Silicon test and build
     if: github.event_name == 'workflow_dispatch' && inputs.verify_macos_arm64
-    needs: quality
+    needs: [quality, dependency-policy]
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: macos-15
       arch: arm64
+      stage_macos_portable: true
   dependency-policy:
     name: Dependency and secret policy
     needs: quality
@@ -133,3 +136,21 @@ jobs:
     uses: ./.github/workflows/alpha-windows.yml
     with:
       producer_artifact_id: ${{ needs.windows-checks.outputs.windows_portable_artifact_id }}
+  macos-intel-artifacts:
+    name: macOS Intel portable app dry-run
+    needs: [quality, macos-intel-checks, dependency-policy]
+    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
+    uses: ./.github/workflows/alpha-macos.yml
+    with:
+      runner_label: macos-15-intel
+      arch: x86_64
+      producer_artifact_id: ${{ needs.macos-intel-checks.outputs.macos_portable_artifact_id }}
+  macos-arm64-artifacts:
+    name: Manual Apple Silicon portable app dry-run
+    needs: [macos-arm64-preview, dependency-policy]
+    if: github.event_name == 'workflow_dispatch' && inputs.verify_macos_arm64
+    uses: ./.github/workflows/alpha-macos.yml
+    with:
+      runner_label: macos-15
+      arch: arm64
+      producer_artifact_id: ${{ needs.macos-arm64-preview.outputs.macos_portable_artifact_id }}
