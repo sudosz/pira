@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="171" height="20" viewBox="0 0 171 20" role="img" aria-label="CI targets: 3 platforms">
+  <title>CI targets: 3 platforms</title>
+  <rect width="171" height="20" rx="3" fill="#343434"/>
+  <path d="M71 0h97a3 3 0 0 1 3 3v14a3 3 0 0 1-3 3H71z" fill="#222"/>
+  <g fill="#f4f4f4" text-anchor="middle" font-family="Verdana, sans-serif" font-size="11">
+    <text x="35.5" y="14">CI targets</text>
+    <text x="121" y="14">3 platforms</text>
+  </g>
+</svg>

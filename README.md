@@ -1,6 +1,12 @@
-# Pira
+<h1 align="center"><img src="docs/brand/pira-hero.svg" width="740" alt="Pira"></h1>
 
-[![CI on the alpha branch](https://github.com/sudosz/pira/actions/workflows/ci.yml/badge.svg?branch=feat%2Fpira-alpha-compare&event=push)](https://github.com/sudosz/pira/actions/workflows/ci.yml?query=branch%3Afeat%2Fpira-alpha-compare) [![Stage: alpha](docs/badges/stage.svg)](#try-the-alpha) [![License: GPL-3.0-only](docs/badges/license.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/sudosz/pira/actions/workflows/ci.yml?query=branch%3Afeat%2Fpira-alpha-compare"><img src="https://github.com/sudosz/pira/actions/workflows/ci.yml/badge.svg?branch=feat%2Fpira-alpha-compare&amp;event=push" alt="CI on the alpha branch"></a>
+  <a href="#try-the-alpha"><img src="docs/badges/stage.svg" alt="Stage: alpha"></a>
+  <a href="docs/platform-support.md"><img src="docs/badges/platform.svg" alt="CI targets: Linux, macOS Intel and Windows"></a>
+  <a href="rust-toolchain.toml"><img src="docs/badges/rust.svg" alt="Pinned Rust toolchain: 1.100.1"></a>
+  <a href="LICENSE"><img src="docs/badges/license.svg" alt="License: GPL-3.0-only"></a>
+</p>
 
 **See what takes up space before you change anything.**
 

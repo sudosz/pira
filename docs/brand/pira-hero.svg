@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="740" height="178" viewBox="0 0 740 178" role="img" aria-labelledby="title">
+  <title id="title">Pira</title>
+  <defs>
+    <linearGradient id="panel" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#24272c"/>
+      <stop offset="1" stop-color="#111316"/>
+    </linearGradient>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M16 0H0V16" fill="none" stroke="#aeb7c5" stroke-opacity=".12"/>
+    </pattern>
+  </defs>
+  <rect x="1" y="1" width="738" height="176" rx="17" fill="url(#panel)" stroke="#454a52"/>
+  <g fill="url(#grid)">
+    <rect x="20" y="19" width="177" height="140" rx="8"/>
+    <rect x="543" y="19" width="177" height="140" rx="8"/>
+  </g>
+  <g fill="none" stroke="#828a96" stroke-opacity=".52">
+    <path d="M36 54V35H55M685 35H704V54M36 124v19h19m630 0h19v-19"/>
+    <path d="M49 89h121m400 0h121" stroke-opacity=".22"/>
+  </g>
+  <g transform="translate(248 48)">
+    <rect width="82" height="82" rx="19" fill="#f0f1f3"/>
+    <path fill="#181a1e" transform="translate(9 9)" d="M8 3H35C47.15 3 57 12.4 57 24S47.15 45 35 45H29V32H35A8 8 0 0 0 35 16H22L8 30ZM8 38L22 24V46L8 60Z"/>
+  </g>
+  <text x="351" y="112" fill="#f0f1f3" font-family="system-ui, -apple-system, sans-serif" font-size="66" font-weight="700" letter-spacing="-3">Pira</text>
+</svg>
