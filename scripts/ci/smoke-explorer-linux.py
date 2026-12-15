@@ -27,21 +27,23 @@ def normalize(text):
     return re.sub(r"[^a-z0-9]", "", text.casefold())
 
 
-def find(rows, token):
+def find(rows, token, *, region=None):
     for row in rows:
+        if region is not None and not region(row):
+            continue
         text = row["text"] or ""
         if any(normalize(part) == token for part in re.split(r"[/\\]", text)):
             return row
     return None
 
 
-def wait_for(window, image, word, *, absent=None, scroll=False):
+def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     expire = time.monotonic() + 18
     token = normalize(word)
     frames = 0
     while time.monotonic() < expire:
         rows = words(window, image)
-        item = find(rows, token)
+        item = find(rows, token, region=region)
         if item and (not absent or not find(rows, normalize(absent))):
             return item
         frames += 1
@@ -56,6 +58,34 @@ def click(window, row):
     x = int(row["left"]) + int(row["width"]) // 2
     y = int(row["top"]) + int(row["height"]) // 2
     run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
+
+
+def check_page_scroll(window, image):
+    def title(row):
+        return (185 < int(row["left"]) < 570
+                and int(row["top"]) < 90 and int(row["height"]) >= 20)
+
+    def sidebar(row):
+        return int(row["left"]) < 160
+
+    def scroll_down():
+        run("xdotool", "mousemove", "--window", window, "877", "432",
+            *(["click", "5"] * 13))
+        time.sleep(.35)
+
+    run("xdotool", "windowsize", "--sync", window, "890", "550")
+    wait_for(window, image, "Overview", region=title)
+    wait_for(window, image, "Logical")
+    scroll_down()
+    if find(words(window, image), "overview", region=title):
+        raise RuntimeError("Could not scroll Overview away from its heading before navigating")
+    click(window, wait_for(window, image, "Files", region=sidebar))
+    wait_for(window, image, "Files", region=title)
+    scroll_down()
+    if find(words(window, image), "files", region=title):
+        raise RuntimeError("Could not scroll Files away from its heading before returning")
+    run("xdotool", "key", "--delay", "100", "shift+Tab", "Return")
+    wait_for(window, image, "Overview", region=title)
 
 
 def fixture_digest(root):
@@ -102,8 +132,9 @@ def main():
                     time.sleep(.2)
                 if not window:
                     raise RuntimeError("Pira did not open an X11 window")
-                run("xdotool", "windowsize", "--sync", window, "1160", "850")
                 run("xdotool", "windowfocus", "--sync", window)
+                check_page_scroll(window, image)
+                run("xdotool", "windowsize", "--sync", window, "1160", "850")
                 # Folder exploration is the first Overview panel; the
                 # independent composition band can now be below this viewport.
                 click(window, wait_for(window, image, "Atlas", scroll=True))
@@ -141,7 +172,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Overview to Files drill-down, child scope, search, category, parent and root passed without fixture changes.")
+    print("Compact cross-page scroll, keyboard return, Explorer drill-down, search, category, parent and root passed without fixture changes.")
 
 
 if __name__ == "__main__":

@@ -3557,8 +3557,10 @@ impl Render for Workspace {
                 );
             }
         }
+        // A fixed ID reuses GPUI's outer scroll state across pages, so a
+        // scrolled Overview can hide the title and controls on entry to Files.
         let workspace_scroll = div()
-            .id("workspace-scroll")
+            .id(("workspace-scroll", self.page as usize))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll();
