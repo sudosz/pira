@@ -3,7 +3,10 @@
 ## [Unreleased]
 
 - Local storage scan and file categorization.
-- On-demand Linux filesystem capacity in Health (total, free and available). Hardware diagnostics remain unmeasured.
+- Explicit relative directory exclusions and optional filesystem boundary crossing in the CLI.
+- Two interactive folder-size rings with a keyboard-accessible ranked alternative.
+- On-demand SMART diagnostics for supported Linux SATA and NVMe devices; no automatic probes. Explicit wake consent is required for NVMe.
+- On-demand Linux filesystem capacity in Health (total, free and available). Hardware diagnostics are separate.
 - Use Alt+Up, or Command+Up on macOS, to navigate to the parent indexed folder.
 - Overview shows a ranked logical-size map of indexed folders with direct navigation to Files.
 - Browse folders represented in Files without rereading the disk. Overview and Files keep partial-scan warnings visible.

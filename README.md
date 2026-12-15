@@ -37,9 +37,9 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
-On Linux, **Health** can report the total, free and available capacity of the selected folder’s filesystem. These are capacity figures, not SMART/NVMe hardware diagnostics.
+On Linux, **Health** can report the total, free and available capacity of the selected folder’s filesystem. These are capacity figures, not hardware diagnostics. The separate Drive diagnostics panel lets you explicitly request SMART facts from a supported Linux device when smartctl is installed.
 
-Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows the largest indexed folders by logical size; select one to view its files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows a two-ring map for the largest indexed folders and their subfolders. Select a named segment or use the ranked list to open its Files view. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
 ### CLI quick start
 
@@ -53,9 +53,9 @@ pira clean /path/to/folder --dry-run
 pira compare /path/to/first /path/to/second
 ```
 
-Run `pira --help` for all commands. Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
+Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
 
-See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
+Run `pira --help` for all commands. See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 
 An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
 
