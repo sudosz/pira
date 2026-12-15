@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, history, packages, plan, providers, python_cache, remote,
+    compare, duplicate, history, organize, packages, plan, providers, python_cache, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -60,6 +60,20 @@ enum Command {
         /// Re-run a saved read-only inspection and reject a changed result.
         #[arg(long)]
         expect_fingerprint: Option<String>,
+    },
+    /// Preview numbered names for selected regular files in one folder. Never renames.
+    OrganizePreview {
+        folder: PathBuf,
+        #[arg(long)]
+        prefix: String,
+        #[arg(long, default_value_t = 1)]
+        start: u32,
+        #[arg(long, default_value_t = 3)]
+        digits: u8,
+        #[arg(long, value_enum, default_value_t = OrganizeOrder::Selection)]
+        order: OrganizeOrder,
+        #[arg(required = true)]
+        files: Vec<String>,
     },
     /// Save a storage inventory, not file contents.
     Snapshot { root: PathBuf, output: PathBuf },
@@ -128,6 +142,12 @@ enum Command {
     /// Detect available optional tools without executing them.
     Doctor,
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum OrganizeOrder {
+    Selection,
+    Name,
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 enum PackageProvider {
     Dpkg,
@@ -243,6 +263,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             serde_json::to_value(reviewed)?
         }
+        Command::OrganizePreview {
+            folder,
+            prefix,
+            start,
+            digits,
+            order,
+            files,
+        } => serde_json::to_value(organize::preview(
+            &folder,
+            &files,
+            &organize::Options {
+                prefix: &prefix,
+                start,
+                digits,
+                order: match order {
+                    OrganizeOrder::Selection => organize::Order::Selection,
+                    OrganizeOrder::Name => organize::Order::Name,
+                },
+            },
+        )?)?,
         Command::Snapshot { root, output } => {
             let data = Snapshot::from(&scan::scan(&root, &ScanOptions::default(), &cancel)?);
             let parent = output

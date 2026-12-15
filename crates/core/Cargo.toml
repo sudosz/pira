@@ -11,6 +11,8 @@ serde_json.workspace = true
 walkdir.workspace = true
 blake3.workspace = true
 tempfile.workspace = true
+caseless = "=0.2.2"
+unicode-normalization = "=0.1.26"
 rusqlite = { version = "=0.41.0", features = ["bundled"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

@@ -104,6 +104,21 @@ filesystem confinement is enforced by the server account, not by Pira.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
 
+### Preview numbered filenames
+
+```sh
+pira organize-preview /path/to/folder --prefix Trip --start 9 --order name photo.JPG notes.txt
+```
+
+Select files by their exact names in one folder. Names keep their last extension
+and its original spelling. By default numbering follows your selection order;
+`--order name` sorts by a normalized name and `--digits` sets the minimum
+zero-padding. The preview labels unchanged names and occupied destinations,
+including compatible Unicode or case variants; it does not assume other selected
+files will move out of the way. This is conservative screening, not a guarantee
+that a future rename can succeed. Pira never renames, deletes or creates a file
+in this workflow.
+
 ### Review one Python cache on Linux
 
 ```sh
