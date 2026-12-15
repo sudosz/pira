@@ -697,6 +697,7 @@ impl Workspace {
             self.scan = None;
             self.history_capture = None;
             self.folders = None;
+            self.ring_navigation.reset();
             self.folder_path = None;
             self.file_inspection = None;
             self.cleanup = None;
@@ -749,6 +750,7 @@ impl Workspace {
             self.history_capture = None;
         }
         self.folders = None;
+        self.ring_navigation.reset();
         self.folder_path = None;
         self.folder_scroll = UniformListScrollHandle::new();
         self.invalidate_file_filter();

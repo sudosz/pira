@@ -104,7 +104,8 @@ def main():
                     raise RuntimeError("Pira did not open an X11 window")
                 run("xdotool", "windowsize", "--sync", window, "1160", "850")
                 run("xdotool", "windowfocus", "--sync", window)
-                wait_for(window, image, "composition")
+                # Folder exploration is the first Overview panel; the
+                # independent composition band can now be below this viewport.
                 click(window, wait_for(window, image, "Atlas", scroll=True))
                 run("xdotool", "mousemove", "--window", window, "1120", "300",
                     "click", "4", "click", "4", "click", "4")

@@ -28,6 +28,7 @@ gpui::actions!(
         CloseFileDetails,
         FocusFileSearch,
         GoToParentFolder,
+        GoToParentChart,
         CloseCategoryChooser
     ]
 );
@@ -50,6 +51,7 @@ pub fn bind(cx: &mut App) {
             GoToParentFolder,
             Some("PiraFiles && !CategoryChooser && !FileDetails"),
         ),
+        KeyBinding::new(parent, GoToParentChart, Some("PiraOverview")),
         KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
@@ -427,6 +429,118 @@ fn category_chip(
         })
 }
 
+fn chart_breadcrumbs(
+    root_path: &Path,
+    this: &Workspace,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    use crate::folder_rings::{chart_ancestors, drill_into, drill_up, open_in_files};
+    let scope = this.ring_navigation.scope();
+    let at_root = scope.as_os_str().is_empty();
+    let (ancestors, omitted) = chart_ancestors(scope);
+    let mut trail = div()
+        .id("chart-trail")
+        .role(gpui::Role::Navigation)
+        .aria_label("Chart folder breadcrumb")
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2();
+    for (position, path) in ancestors.into_iter().enumerate() {
+        if omitted && position == 1 {
+            trail = trail.child(label("…", p.muted));
+        }
+        let title = path.file_name().map_or_else(
+            || "Chart root".to_owned(),
+            |name| typography::path_label(Path::new(name)),
+        );
+        let full_path = typography::path_label(&root_path.join(&path));
+        let aria = format!("Show chart for {full_path}");
+        trail = trail
+            .child(
+                div()
+                    .id(("chart-ancestor", position))
+                    .role(gpui::Role::Button)
+                    .aria_label(aria)
+                    .tab_index(0)
+                    .max_w(px(160.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .rounded(px(5.))
+                    .px_2()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(p.active)))
+                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| FullPathTip {
+                            value: full_path.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| drill_into(this, &path, window, cx)),
+                    )
+                    .child(label(title, p.muted).truncate()),
+            )
+            .child(label("›", p.dim));
+    }
+    let title = if at_root {
+        "Chart root".to_owned()
+    } else {
+        typography::path_label(Path::new(scope.file_name().unwrap_or(scope.as_os_str())))
+    };
+    let current = if at_root {
+        typography::path_label(root_path)
+    } else {
+        typography::path_label(&root_path.join(scope))
+    };
+    let target = scope.to_owned();
+    trail
+        .child(
+            div()
+                .id("chart-current")
+                .aria_label(format!("Current chart folder: {current}"))
+                .max_w(px(215.))
+                .px_2()
+                .py_1()
+                .rounded(px(5.))
+                .bg(rgb(p.active))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| FullPathTip {
+                        value: current.clone(),
+                        palette: p,
+                    })
+                    .into()
+                })
+                .child(
+                    label(title, p.text)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .truncate(),
+                ),
+        )
+        .when(!at_root, |row| {
+            row.child(action(
+                "chart-up",
+                "Chart Up",
+                p,
+                false,
+                |this, _, window, cx| drill_up(this, window, cx),
+                cx,
+            ))
+        })
+        .child(action(
+            "chart-view-files",
+            "View files here",
+            p,
+            false,
+            move |this, _, window, cx| open_in_files(this, &target, window, cx),
+            cx,
+        ))
+}
+
 fn folder_usage(
     root_path: &Path,
     root: &crate::folders::Folder,
@@ -445,14 +559,35 @@ fn folder_usage(
         .scan
         .as_ref()
         .is_some_and(|scan| scan.cancelled || scan.truncated || scan.error_count > 0);
-    let block = panel(p).child(heading("Space by folder", p)).child(label(
-        if partial {
-            "Partial scan · only indexed bytes shown. Unindexed sizes are unknown."
-        } else {
-            "Indexed logical size · open a folder to inspect its files"
-        },
-        p.muted,
-    ));
+    let block = panel(p)
+        .child(heading("Space by folder", p))
+        .child(label(
+            if partial {
+                "Partial scan · only indexed bytes shown. Unindexed sizes are unknown."
+            } else {
+                "Indexed logical size · select a ring segment to explore a folder"
+            },
+            p.muted,
+        ))
+        .child(chart_breadcrumbs(root_path, this, p, cx))
+        .when(
+            !this.ring_navigation.scope().as_os_str().is_empty(),
+            |block| {
+                block.child(label(
+                    format!(
+                        "Indexed here and below: {} · {} {}. Other panels show the full scan.",
+                        human_bytes(root.total.bytes),
+                        root.total.files,
+                        if root.total.files == 1 {
+                            "file"
+                        } else {
+                            "files"
+                        }
+                    ),
+                    p.muted,
+                ))
+            },
+        );
     let listed_size = root
         .largest
         .iter()
@@ -474,7 +609,7 @@ fn folder_usage(
         .child(label("TOP FOLDERS", p.dim).px_2().pb_1());
     for (index, (path, size)) in root.largest.iter().enumerate() {
         let color = shades[index];
-        let caption = typography::path_label(path);
+        let caption = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
         let target = path.clone();
         list = list.child(
             div()
@@ -556,6 +691,20 @@ fn folder_usage(
             partial,
             cx,
         ));
+    let epoch = this.ring_navigation.epoch();
+    let chart = if epoch != 0 && this.motion && !cx.reduce_motion() {
+        chart
+            .with_animation(
+                ("chart-scope", epoch),
+                Animation::new(std::time::Duration::from_millis(145))
+                    .with_easing(ease_in_out)
+                    .with_max_fps(45.0),
+                |chart, t| chart.opacity(0.82 + 0.18 * t),
+            )
+            .into_any_element()
+    } else {
+        chart.into_any_element()
+    };
     block
         .child(
             div()
@@ -566,7 +715,7 @@ fn folder_usage(
                 .child(list),
         )
         .child(label(
-            "Inner ring: scanned folder. Outer ring: subfolders. Hover a segment, or Tab to the chart and use the arrow keys.",
+            "The inner ring groups this folder; the outer ring shows one level deeper. Hover or use arrows to inspect; click or press Enter to open a folder.",
             p.muted,
         ))
 }
@@ -2889,7 +3038,7 @@ impl Render for Workspace {
                             )),
                     );
                     if let Some(index) = self.folders.as_ref()
-                        && let Some(root) = index.get(Path::new(""))
+                        && let Some(root) = index.get(self.ring_navigation.scope())
                     {
                         body = body.child(folder_usage(
                             &s.root,
@@ -3320,9 +3469,13 @@ impl Render for Workspace {
                     (true, true, false) => "Pira PiraFiles CategoryChooser",
                     (true, false, true) => "Pira PiraFiles FileDetails",
                     (true, false, false) => "Pira PiraFiles",
+                    _ if self.page == Page::Overview => "Pira PiraOverview",
                     _ => "Pira",
                 },
             )
+            .on_action(cx.listener(|this, _: &GoToParentChart, window, cx| {
+                crate::folder_rings::drill_up(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusFileSearch, window, cx| {
                 window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
             }))

@@ -38,6 +38,16 @@ struct Segment {
 }
 
 impl Segment {
+    fn denominator(&self) -> &'static str {
+        if self.ring != 0 {
+            "parent folder"
+        } else if self.scope.as_os_str().is_empty() {
+            "scanned folder"
+        } else {
+            "current folder"
+        }
+    }
+
     fn full_path(&self, root: &Path) -> PathBuf {
         let relative = self.path.as_deref().unwrap_or(&self.scope);
         if relative.as_os_str().is_empty() {
@@ -118,6 +128,8 @@ impl Tips {
 
 pub(crate) struct Navigation {
     focus: FocusHandle,
+    scope: PathBuf,
+    epoch: u64,
     choice: usize,
     active_pointer: Rc<Cell<bool>>,
     tips: Rc<Cell<Tips>>,
@@ -127,11 +139,33 @@ impl Navigation {
     pub(crate) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            scope: PathBuf::new(),
+            epoch: 0,
             choice: 0,
             active_pointer: Rc::new(Cell::new(false)),
             tips: Rc::default(),
         }
     }
+    pub(crate) fn scope(&self) -> &Path {
+        &self.scope
+    }
+
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.load_scope(PathBuf::new(), 0);
+    }
+
+    fn load_scope(&mut self, scope: PathBuf, epoch: u64) {
+        self.scope = scope;
+        self.epoch = epoch;
+        self.choice = 0;
+        self.active_pointer.set(false);
+        self.tips.set(Tips::default());
+    }
+
     pub(crate) fn dismiss_tip(&self) -> bool {
         let mut tips = self.tips.get();
         let changed = tips.dismiss();
@@ -185,6 +219,7 @@ fn ring_segments(
 
 fn segments(
     root: &Folder,
+    scope: &Path,
     folders: &Folders,
     shades: [u32; 6],
     direct: u32,
@@ -192,7 +227,7 @@ fn segments(
 ) -> Vec<Segment> {
     let mut result = ring_segments(
         root,
-        Path::new(""),
+        scope,
         0,
         Arc { start: 0., end: 1. },
         |n| shades[n],
@@ -297,11 +332,7 @@ fn tooltip(segment: &Segment, root: &Path, style: TipStyle) -> impl IntoElement 
         Kind::Direct => "Files directly here".into(),
         Kind::Other => "Other folders".into(),
     };
-    let denominator = if segment.ring == 0 {
-        "scanned folder"
-    } else {
-        "parent folder"
-    };
+    let denominator = segment.denominator();
     let dark = style.dark;
     div()
         .w(px(302.))
@@ -388,7 +419,7 @@ pub(crate) fn chart(
         other,
         dark,
     } = colors;
-    let sectors = Rc::new(segments(root, folders, shades, direct, other));
+    let sectors = Rc::new(segments(root, nav.scope(), folders, shades, direct, other));
     let count = sectors.len();
     let focus = nav.focus.clone();
     let keyboard_choice = nav.choice.min(count.saturating_sub(1));
@@ -404,11 +435,7 @@ pub(crate) fn chart(
     let accessible_status = sectors.get(keyboard_choice).map_or_else(
         || "No folder data".to_owned(),
         |sector| {
-            let scope = if sector.ring == 0 {
-                "scanned folder"
-            } else {
-                "parent folder"
-            };
+            let scope = sector.denominator();
             format!(
                 "{}; {}; {} of {scope}",
                 sector.accessible_name(root_path),
@@ -422,7 +449,7 @@ pub(crate) fn chart(
         .role(gpui::Role::Group)
         .aria_label("Folder usage chart")
         .aria_description(format!(
-            "{accessible_status}. {}Use arrows to inspect, Enter to open a folder, Escape to dismiss details.",
+            "{accessible_status}. {}Use arrows to inspect, Enter to drill into a folder, Escape to dismiss details.",
             if partial { "Partial scan. Unindexed sizes unknown. " } else { "" }
         ))
         .w_full()
@@ -437,7 +464,9 @@ pub(crate) fn chart(
                 return;
             }
             match event.keystroke.key.as_str() {
-                "left" | "up" | "right" | "down" => {
+                "left" | "up" | "right" | "down"
+                    if event.keystroke.modifiers.number_of_modifiers() == 0 =>
+                {
                     let reverse = matches!(event.keystroke.key.as_str(), "left" | "up");
                     this.ring_navigation.choice =
                         (keyboard_choice + if reverse { count - 1 } else { 1 }) % count;
@@ -447,7 +476,7 @@ pub(crate) fn chart(
                 }
                 "enter" | "space" => {
                     if let Some(path) = for_keys[keyboard_choice].path.as_deref() {
-                        open_in_files(this, path, window, cx);
+                        drill_into(this, path, window, cx);
                     }
                 }
                 "c" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
@@ -469,11 +498,9 @@ pub(crate) fn chart(
             if let Some(index) = bounds
                 .get()
                 .and_then(|b| hit(&sectors, b, event.position()))
+                && let Some(path) = sectors[index].path.as_deref()
             {
-                this.ring_navigation.choice = index;
-                if let Some(path) = sectors[index].path.as_deref() {
-                    open_in_files(this, path, window, cx);
-                }
+                drill_into(this, path, window, cx);
             }
         }))
         .child(
@@ -625,6 +652,54 @@ fn inset(arc: Arc) -> Arc {
     }
 }
 
+/// Keep breadcrumbs bounded at any depth; Up can visit every omitted ancestor.
+pub(crate) fn chart_ancestors(scope: &Path) -> (Vec<PathBuf>, bool) {
+    let mut near: Vec<_> = scope
+        .ancestors()
+        .skip(1)
+        .take(3)
+        .map(Path::to_owned)
+        .collect();
+    let omitted = near.last().is_some_and(|path| !path.as_os_str().is_empty());
+    if omitted {
+        near.pop();
+        near.push(PathBuf::new());
+    }
+    near.reverse();
+    (near, omitted)
+}
+
+pub(crate) fn drill_into(
+    this: &mut Workspace,
+    path: &Path,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if this.page != Page::Overview || this.ring_navigation.scope() == path {
+        return;
+    }
+    let Some(folder) = this.folders.as_ref().and_then(|folders| folders.get(path)) else {
+        return;
+    };
+    // Stay in the in-memory index. Don't focus a chart that isn't rendered
+    // (a folder containing only zero-length files has no non-zero sectors).
+    let focus = if folder.total.bytes > 0 {
+        &this.ring_navigation.focus
+    } else {
+        &this.focus
+    };
+    window.focus(focus, cx);
+    let epoch = this.ring_navigation.epoch().wrapping_add(1);
+    this.ring_navigation.load_scope(path.to_owned(), epoch);
+    cx.notify();
+}
+
+pub(crate) fn drill_up(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(parent) = this.ring_navigation.scope().parent().map(Path::to_owned) {
+        drill_into(this, &parent, window, cx);
+    }
+}
+
 pub(crate) fn open_in_files(
     this: &mut Workspace,
     path: &Path,
@@ -642,6 +717,20 @@ mod tests {
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn chart_breadcrumbs_keep_root_and_nearest_ancestors_without_blowing_up_layout() {
+        assert_eq!(chart_ancestors(Path::new("")), (vec![], false));
+        let root = PathBuf::new();
+        let a = PathBuf::from("Alpha");
+        let b = a.join("گزارش‌های 2026");
+        let c = b.join("Charlie");
+        assert_eq!(
+            chart_ancestors(&c),
+            (vec![root.clone(), a, b.clone()], false)
+        );
+        assert_eq!(chart_ancestors(&c.join("Delta")), (vec![root, b, c], true));
+    }
 
     #[test]
     fn escape_suppresses_current_pointer_sector_until_reentry_and_preserves_keyboard_selection() {
@@ -682,9 +771,24 @@ mod tests {
         let scan = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
         let folders = Folders::from_scan(&scan);
         let root = folders.get(Path::new("")).unwrap();
-        let rows = segments(root, &folders, [0; 6], 0, 0);
+        let rows = segments(root, Path::new(""), &folders, [0; 6], 0, 0);
         let bounds = Bounds::new(Point::default(), size(px(300.), px(220.)));
         let at = |part, turn| spot(bounds.center(), radius(bounds) * part, turn);
+        let scope = Path::new("Alpha");
+        let zoomed = segments(folders.get(scope).unwrap(), scope, &folders, [0; 6], 0, 0);
+        let child = &zoomed[0];
+        assert_eq!(child.scope, scope);
+        assert_eq!(child.share(), "75.0%");
+        assert_eq!(child.denominator(), "current folder");
+        assert_eq!(
+            child.full_path(&scan.root),
+            scan.root.join("Alpha").join("Inner")
+        );
+        let direct = zoomed
+            .iter()
+            .find(|sector| sector.ring == 0 && matches!(sector.kind, Kind::Direct))
+            .unwrap();
+        assert_eq!(direct.full_path(&scan.root), scan.root.join(scope));
         let alpha = &rows[hit(&rows, bounds, at(0.5, 0.25)).unwrap()];
         assert_eq!(alpha.path.as_deref(), Some(Path::new("Alpha")));
         assert_eq!(alpha.share(), "80.0%");
