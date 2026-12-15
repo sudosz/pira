@@ -24,10 +24,25 @@ jobs:
     name: Source and workflow policy
     runs-on: ubuntu-24.04
     timeout-minutes: 12
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Detect documentation-only alpha push
+        id: scope
+        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          docs_only="$(python3 scripts/ci/classify-push.py "$PUSH_BEFORE" "$PUSH_AFTER")"
+          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
+          if [[ "$docs_only" == true ]]; then
+            echo 'Documentation-only alpha push: native builds and Linux packaging omitted.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - name: Check pinned toolchain and Rust formatting
         run: |
           rustup show
@@ -47,6 +62,7 @@ jobs:
   linux-checks:
     name: Linux x86_64
     needs: quality
+    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: ubuntu-24.04
@@ -54,6 +70,7 @@ jobs:
   windows-checks:
     name: Windows x64
     needs: quality
+    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: windows-2025
@@ -61,6 +78,7 @@ jobs:
   macos-intel-checks:
     name: macOS Intel
     needs: quality
+    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: macos-15-intel
@@ -86,6 +104,7 @@ jobs:
     steps:
       - name: Require every platform and policy check
         env:
+          DOCS_ONLY: ${{ needs.quality.outputs.docs_only }}
           QUALITY: ${{ needs.quality.result }}
           LINUX: ${{ needs.linux-checks.result }}
           WINDOWS: ${{ needs.windows-checks.result }}
@@ -93,9 +112,15 @@ jobs:
           DEPENDENCIES: ${{ needs.dependency-policy.result }}
         run: |
           printf '## Required checks\n\n| Check | Result |\n|---|---|\n| Source policy | %s |\n| Linux core, CLI and desktop | %s |\n| Windows x64 | %s |\n| macOS Intel | %s |\n| Dependency and secret policy | %s |\n' "$QUALITY" "$LINUX" "$WINDOWS" "$MACOS" "$DEPENDENCIES" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$QUALITY" == success && "$LINUX" == success && "$WINDOWS" == success && "$MACOS" == success && "$DEPENDENCIES" == success ]]
+          [[ "$QUALITY" == success && "$DEPENDENCIES" == success ]] || exit 1
+          if [[ "$DOCS_ONLY" == true ]]; then
+            echo 'This experimental branch push changed documentation only. No new native-test evidence.' >> "$GITHUB_STEP_SUMMARY"
+            [[ "$LINUX" == skipped && "$WINDOWS" == skipped && "$MACOS" == skipped ]]
+          else
+            [[ "$LINUX" == success && "$WINDOWS" == success && "$MACOS" == success ]]
+          fi
   linux-artifacts:
     name: Alpha package dry-run
     needs: [quality, linux-checks, dependency-policy]
-    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare'))
+    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
     uses: ./.github/workflows/alpha-linux.yml
