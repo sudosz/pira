@@ -52,6 +52,20 @@ enum Command {
     },
     /// Identify hash-equal file candidates; never delete.
     Duplicates { root: PathBuf },
+    /// Check selected candidate bytes against an explicit keeper without changing files (Linux).
+    DuplicateReview {
+        root: PathBuf,
+        /// Exact relative path below root.
+        #[arg(long)]
+        keeper: PathBuf,
+        /// Original BLAKE3 from the selected candidate group.
+        #[arg(long)]
+        hash: String,
+        /// 1–7 exact relative paths below root.
+        #[arg(required = true)]
+        candidates: Vec<PathBuf>,
+    },
+
     /// Generate an unselected, review-only cleanup proposal.
     Clean {
         root: PathBuf,
@@ -302,6 +316,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             receipt,
             restore,
         } => organize::quarantine_receipt(&folder, &receipt, restore.as_deref())?,
+        Command::DuplicateReview {
+            root,
+            keeper,
+            hash,
+            candidates,
+        } => serde_json::to_value(duplicate::review_keeper(
+            &root,
+            &keeper,
+            &candidates,
+            &hash,
+            &cancel,
+        )?)?,
         Command::Duplicates { root } => serde_json::to_value(duplicate::find_duplicates(
             &scan::scan(&root, &ScanOptions::default(), &cancel)?,
             &cancel,

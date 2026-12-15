@@ -32,7 +32,7 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 
 | Desktop | Command line |
 | --- | --- |
-| Folder scan, storage totals and a ranked folder-size map | Scan, exact-content duplicate candidates, cleanup preview |
+| Folder scan, storage totals and a ranked folder-size map | Scan, duplicate candidates, byte review on Linux and cleanup preview |
 | Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light, dark and system appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
@@ -103,6 +103,26 @@ and a fresh bookmark. The browser stays at or below the reviewed folder; actual
 filesystem confinement is enforced by the server account, not by Pira.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
+
+### Byte-check a duplicate group before choosing what to keep
+
+```sh
+pira duplicates /path/to/folder
+pira duplicate-review /path/to/folder --keeper photos/original.jpg --hash GROUP_HASH photos/copy.jpg
+```
+
+Candidate groups are based on a content hash, not verified removal plans.
+On Linux, select one keeper and 1–7 candidates from the group. Pass the
+group's BLAKE3 hash and exact paths relative to the chosen root. Pira compares
+the current bytes against the selected keeper and checks the live file
+identities and metadata. It refuses links, mount crossings, and empty files
+or files over 128 MiB. The check requires a supported local filesystem and
+permission to read without updating file access times.
+
+This only describes the selected live files at review time. It does not
+select a keeper for you, authorize deletion, or promise that the files won't
+change afterward. Stop other apps writing to these files before reviewing.
+The desktop still shows candidate groups only.
 
 ### Preview numbered filenames
 

@@ -22,6 +22,44 @@ pub struct Duplicates {
     pub scan_complete: bool,
 }
 
+/// A live, selected keeper review only; never permission to delete an entry.
+#[derive(Debug, Serialize)]
+pub struct KeeperReview {
+    pub state: &'static str,
+    pub root: PathBuf,
+    pub keeper: PathBuf,
+    pub byte_equal_to_keeper: Vec<PathBuf>,
+    pub bytes_per_file: u64,
+    pub candidate_group_hash: String,
+    pub removal_authorized: bool,
+}
+
+#[cfg(target_os = "linux")]
+mod keeper_linux;
+
+/// Verify the selected files against an explicit keeper and candidate hash.
+/// The result describes checked live files, not old scan identities or future state.
+pub fn review_keeper(
+    root: &Path,
+    keeper: &Path,
+    candidates: &[PathBuf],
+    expected_hash: &str,
+    cancel: &AtomicBool,
+) -> io::Result<KeeperReview> {
+    #[cfg(target_os = "linux")]
+    {
+        keeper_linux::review(root, keeper, candidates, expected_hash, cancel)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, keeper, candidates, expected_hash, cancel);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "duplicate keeper review currently requires Linux",
+        ))
+    }
+}
+
 fn fingerprint(path: &Path, expected: u64, cancel: &AtomicBool) -> io::Result<String> {
     let before = fs::symlink_metadata(path)?;
     if !before.is_file() || before.file_type().is_symlink() || before.len() != expected {

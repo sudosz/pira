@@ -682,3 +682,46 @@ fn cli_organizer_batch_round_trips_exact_names_and_never_overwrites() {
     }
     assert_eq!(fs::read(outside).unwrap(), b"not selected");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_keeper_review_requires_selected_exact_live_bytes_from_candidate_group() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let keep = "نسخه.tar.gz";
+    let copy = "copy.tar.gz";
+    let bytes = b"exact binary content \0\xff";
+    fs::write(root.join(keep), bytes).unwrap();
+    fs::write(root.join(copy), bytes).unwrap();
+
+    let candidates = json(run(&["duplicates", path(root)]));
+    let group = &candidates["groups"][0];
+    assert_eq!(group["paths"].as_array().unwrap().len(), 2);
+    let hash = group["hash"].as_str().unwrap();
+    let command = [
+        "duplicate-review",
+        path(root),
+        "--keeper",
+        keep,
+        "--hash",
+        hash,
+        copy,
+    ];
+    let verified = json(run(&command));
+    assert_eq!(verified["state"], "review_only");
+    assert_eq!(verified["keeper"], keep);
+    assert_eq!(verified["byte_equal_to_keeper"][0], copy);
+    assert_eq!(verified["candidate_group_hash"], hash);
+    assert_eq!(verified["removal_authorized"], false);
+    assert_eq!(fs::read(root.join(keep)).unwrap(), bytes);
+    assert_eq!(fs::read(root.join(copy)).unwrap(), bytes);
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+
+    let mut changed = bytes.to_vec();
+    *changed.last_mut().unwrap() = 0;
+    fs::write(root.join(copy), changed).unwrap();
+    let failed = run(&command);
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("different bytes"));
+}
