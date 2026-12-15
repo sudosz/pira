@@ -18,18 +18,18 @@ cd pira
 cargo run --locked -p pira-desktop -- /path/to/folder
 ```
 
-Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results; click a column heading to sort or the **ⓘ** button for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. The sidebar has Light/Dark and Reduce Motion controls.
+Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Search by name/path or filter by category, click a column heading to sort, or use **ⓘ** for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. The sidebar has Light/Dark and Reduce Motion controls.
 
 ### What works today
 
 | Desktop | Command line |
 | --- | --- |
 | Folder scan, storage totals and categories | Scan, exact-content duplicate candidates, cleanup preview |
-| Sortable file results and read-only file details | Metadata snapshots and diffs, verified copy to a new destination |
+| Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
 | Duplicate candidate groups and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light and dark appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
-Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. The file list is based on a scan, not a live browser. Search, directory navigation, wider cleanup execution, and signed installers are separate milestones.
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. The file list is based on a scan, not a live browser. Directory navigation, wider cleanup execution, and signed installers are separate milestones.
 
 ### CLI quick start
 
@@ -54,7 +54,7 @@ Run `pira --help` for all commands. See [optional tools and safety](docs/optiona
 
 ## Development
 
-[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [CI and packaging](docs/ci.md) · [Security](SECURITY.md)
+[Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md) · [CI and packaging](docs/ci.md) · [Performance](docs/performance.md) · [Security](SECURITY.md)
 
 ## License
 

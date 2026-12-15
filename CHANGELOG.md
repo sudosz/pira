@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 - Local storage scan and file categorization.
+- Search and category filters over existing Files results, with clickable sort and a read-only details panel.
+- Short file-details transition that honors reduced motion, and stronger heading/selection typography.
+- Visitor quick start, privacy-conscious contribution forms, and a reproducible scan benchmark.
+- New revisions of original Pira code ship under GPL-3.0-only; older grants and third-party terms are unchanged.
 - Duplicate fingerprint candidates and review-only cleanup hints.
 - Inventory snapshots, size diffs and verified local copy.
 - Native GPUI workspace with dark/light appearance and optional short transitions.
