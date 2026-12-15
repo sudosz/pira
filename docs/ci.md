@@ -11,7 +11,7 @@ Reference points: [Hydra](https://github.com/ja7ad/hydra/tree/73bfb796daf9599bea
 
 | Gate | Evidence |
 | --- | --- |
-| Source and workflow policy | Locked Rust toolchain, one workspace formatting check, shell syntax, Actionlint, immutable action commits, and no current tracked internal plans |
+| Source and workflow policy | Locked Rust toolchain, one workspace formatting check, shell syntax, Actionlint, immutable action commits, tracked public Markdown links, and no current tracked internal plans |
 | Cross-platform core and CLI | Tests and warnings-as-errors Clippy on Linux amd64, macOS Intel (x86-64) and Windows x64; real restic and loopback SFTP on Linux |
 | Native desktop | Desktop test, build and lint on the three platforms above; actual Xvfb window launch on Linux |
 | Supply chain | Cargo advisory, license and source checks, plus redacted secret scanning of new commits; the explicitly documented RustSec exceptions are maintenance-only notices from GPUI dependencies |

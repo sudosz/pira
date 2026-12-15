@@ -36,6 +36,7 @@ jobs:
         run: |
           find scripts -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
           python3 scripts/ci/verify-tree.py
+          python3 scripts/ci/verify-doc-links.py
       - name: Lint Actions workflows
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"
