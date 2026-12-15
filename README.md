@@ -132,8 +132,13 @@ pira organize-receipt /path/to/private-folder RENAME_RECEIPT
 pira organize-receipt /path/to/private-folder RENAME_RECEIPT --undo UNDO_FINGERPRINT
 ```
 
-The ordinary **Organizer** preview never renames anything. This separate CLI
-workflow applies one same-folder rename, keeps the final extension, and refuses
+The **Organizer** preview never renames anything. On Linux, a one-file
+proposal can be reviewed separately with **Check one-file rename**, then applied
+with **Confirm rename**. Copy the receipt ID during review so you can find it
+after an interruption. Reopen **Inspect a rename receipt** with that ID and folder
+to inspect the outcome and explicitly review an available undo. Multiple files
+and non-Linux desktop platforms remain preview-only. The CLI workflow above
+also applies one same-folder rename, keeps the final extension, and refuses
 occupied destinations, case-only changes, swaps and cycles. Use an owner-only
 private directory on a supported local Linux filesystem (ext-family, XFS,
 Btrfs or OverlayFS with no-replace rename support). Only ordinary, singly

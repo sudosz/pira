@@ -6,6 +6,8 @@ mod file_filter;
 mod folder_rings;
 mod folders;
 mod organizer;
+#[cfg(target_os = "linux")]
+mod organizer_actions;
 mod remote_bookmarks;
 mod remote_browser;
 mod ring_math;

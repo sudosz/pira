@@ -573,6 +573,10 @@ impl Workspace {
                 model.refreshing = None;
                 if outcome.is_ok() {
                     model.result = None;
+                    #[cfg(target_os = "linux")]
+                    {
+                        model.store_notice = None;
+                    }
                 }
                 model.refresh_result = Some(outcome);
                 cx.notify();
@@ -673,6 +677,42 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn invalidate_organizer_paths(&mut self, local: bool, compare: bool, catalog: bool) {
+        if local {
+            self.scan = None;
+            self.history_capture = None;
+            self.folders = None;
+            self.folder_path = None;
+            self.file_inspection = None;
+            self.cleanup = None;
+            self.duplicates = None;
+            self.duplicate_offsets.clear();
+            self.filter_task = None;
+            self.matched_files = None;
+            self.filter_pending = false;
+            self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
+            self.files_scroll = UniformListScrollHandle::new();
+            self.folder_scroll = UniformListScrollHandle::new();
+        }
+        if compare {
+            self.comparison = None;
+            self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
+            self.compare_scroll = UniformListScrollHandle::new();
+        }
+        if catalog {
+            self.saved_catalog.result = None;
+            self.saved_catalog.refresh_result = None;
+            self.saved_catalog.refresh_confirm = false;
+            self.saved_catalog.store_notice = Some(
+                "File names may have changed. Refresh this saved catalog explicitly before relying on its paths.",
+            );
+        }
+        if local || compare {
+            self.message = "Earlier path results were cleared. Explicitly rescan or compare for current names.".into();
+        }
     }
 
     pub fn scan_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -1126,6 +1166,14 @@ impl Workspace {
                     cx.notify();
                 });
             }
+            #[cfg(target_os = "linux")]
+            self.organizer
+                .actions
+                .receipt_input
+                .update(cx, |field, cx| {
+                    field.dark = self.dark;
+                    cx.notify();
+                });
             self.smart_input.update(cx, |field, cx| {
                 field.dark = self.dark;
                 cx.notify();
@@ -1155,6 +1203,8 @@ impl Workspace {
 pub fn run() {
     enum Launch {
         Organizer(crate::organizer::Selection),
+        #[cfg(target_os = "linux")]
+        OrganizerReceipt(PathBuf),
         History(PathBuf, PathBuf),
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
@@ -1164,6 +1214,19 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        #[cfg(target_os = "linux")]
+        Some(flag) if flag == "--organize-receipt" => match (args.next(), args.next()) {
+            (Some(folder), None) => Launch::OrganizerReceipt(folder.into()),
+            _ => {
+                eprintln!("Usage: pira-desktop --organize-receipt FOLDER");
+                std::process::exit(2);
+            }
+        },
+        #[cfg(not(target_os = "linux"))]
+        Some(flag) if flag == "--organize-receipt" => {
+            eprintln!("Desktop Organizer receipts currently require Linux.");
+            std::process::exit(2);
+        }
         Some(flag) if flag == "--organize" => {
             let folder = args.next().map(PathBuf::from);
             let files = args
@@ -1239,6 +1302,12 @@ pub fn run() {
                                 app.page = Page::History;
                                 app.space_history.store = Some(store);
                                 app.space_history.scope = Some(scope);
+                            }
+                            #[cfg(target_os = "linux")]
+                            Launch::OrganizerReceipt(folder) => {
+                                app.page = Page::Organizer;
+                                app.organizer.actions.open = true;
+                                app.organizer.actions.receipt_folder = Some(folder);
                             }
                             Launch::Organizer(selection) => {
                                 app.page = Page::Organizer;

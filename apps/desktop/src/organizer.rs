@@ -1,4 +1,4 @@
-//! Native organizer preview; no integration with write or recovery actions.
+//! Native organizer preview. Linux mutation stays behind a separate review.
 use crate::{
     search_input::SearchInput,
     workspace::{Page, Workspace},
@@ -47,7 +47,9 @@ pub struct Organizer {
     pub result: Option<Result<Preview, String>>,
     prefix_value: String,
     first_value: String,
-    generation: u64,
+    pub(crate) generation: u64,
+    #[cfg(target_os = "linux")]
+    pub actions: crate::organizer_actions::Flow,
 }
 
 impl Organizer {
@@ -87,6 +89,8 @@ impl Organizer {
             prefix_value: String::new(),
             first_value: "1".into(),
             generation: 0,
+            #[cfg(target_os = "linux")]
+            actions: crate::organizer_actions::Flow::new(dark, cx),
         }
     }
 
@@ -100,12 +104,20 @@ impl Organizer {
     pub fn clear_preview(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.result = None;
+        #[cfg(target_os = "linux")]
+        {
+            self.actions.review = None;
+        }
     }
 }
 
 impl Workspace {
     pub fn choose_organizer_files(&mut self, cx: &mut Context<Self>) {
         if self.page != Page::Organizer || self.picker_open || self.organizer.pending {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if self.organizer.actions.open || !self.organizer.actions.editable() {
             return;
         }
         self.picker_open = true;
@@ -149,6 +161,10 @@ impl Workspace {
     pub fn preview_organizer_names(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.organizer;
         if self.page != Page::Organizer || self.picker_open || model.pending {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if model.actions.open || !model.actions.editable() {
             return;
         }
         let Some(selection) = &model.selection else {
