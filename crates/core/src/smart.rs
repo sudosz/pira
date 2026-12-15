@@ -2,13 +2,23 @@
 //! See https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in
 use serde::Serialize;
 use serde_json::Value;
-use std::{fmt, path::Path};
+use std::{
+    fmt,
+    path::{Path, PathBuf},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DeviceKind {
     Sata,
     Nvme,
+}
+
+/// A locally visible candidate, not proof of SMART telemetry availability.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ListedDevice {
+    pub path: PathBuf,
+    pub kind: DeviceKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -160,7 +170,8 @@ pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, Prob
 }
 
 #[cfg(target_os = "linux")]
-fn classify(path: &Path) -> Result<DeviceKind, ProbeError> {
+/// Validate the device path shape without touching the filesystem or device.
+pub fn device_kind(path: &Path) -> Result<DeviceKind, ProbeError> {
     let name = path
         .strip_prefix("/dev")
         .ok()
@@ -184,10 +195,97 @@ fn classify(path: &Path) -> Result<DeviceKind, ProbeError> {
     Err(ProbeError::InvalidDevice)
 }
 
+#[cfg(not(target_os = "linux"))]
+pub fn device_kind(_path: &Path) -> Result<DeviceKind, ProbeError> {
+    Err(ProbeError::UnsupportedPlatform)
+}
+
+#[cfg(target_os = "linux")]
+fn direct_ata(topology: &Path) -> bool {
+    std::fs::canonicalize(topology).is_ok_and(|bus| {
+        bus.components().any(|part| {
+            part.as_os_str()
+                .to_str()
+                .and_then(|name| name.strip_prefix("ata"))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+        })
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn inventory(
+    sys_class: &Path,
+    mut has_node: impl FnMut(&ListedDevice) -> Result<bool, ProbeError>,
+) -> Result<Vec<ListedDevice>, ProbeError> {
+    use std::{fs, io};
+    const MAX_ENTRIES: usize = 4096;
+    fn io_error(e: io::Error) -> ProbeError {
+        match e.kind() {
+            io::ErrorKind::PermissionDenied => ProbeError::PermissionDenied,
+            _ => ProbeError::ProviderFailed,
+        }
+    }
+    let mut entries_seen = 0;
+    let mut devices = Vec::new();
+    for (subsystem, kind) in [("block", DeviceKind::Sata), ("nvme", DeviceKind::Nvme)] {
+        let entries = match fs::read_dir(sys_class.join(subsystem)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(io_error(e)),
+        };
+        for entry in entries {
+            if entries_seen == MAX_ENTRIES {
+                return Err(ProbeError::ProviderFailed);
+            }
+            entries_seen += 1;
+            let entry = entry.map_err(io_error)?;
+            let path = Path::new("/dev").join(entry.file_name());
+            if device_kind(&path) != Ok(kind)
+                || (kind == DeviceKind::Sata && !direct_ata(&entry.path()))
+            {
+                continue;
+            }
+            let candidate = ListedDevice { path, kind };
+            if has_node(&candidate)? {
+                devices.push(candidate);
+            }
+        }
+    }
+    devices.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+    Ok(devices)
+}
+
+/// Enumerate candidate device nodes via Linux sysfs and node metadata only.
+/// Does not open device nodes, invoke smartctl, read serials or wake devices.
+#[cfg(target_os = "linux")]
+pub fn list_devices() -> Result<Vec<ListedDevice>, ProbeError> {
+    use std::{fs, io, os::unix::fs::FileTypeExt};
+    inventory(Path::new("/sys/class"), |device| {
+        let metadata = match fs::symlink_metadata(&device.path) {
+            Ok(metadata) => metadata,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(ProbeError::PermissionDenied);
+            }
+            Err(_) => return Err(ProbeError::ProviderFailed),
+        };
+        let ty = metadata.file_type();
+        Ok(match device.kind {
+            DeviceKind::Sata => ty.is_block_device(),
+            DeviceKind::Nvme => ty.is_char_device(),
+        })
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn list_devices() -> Result<Vec<ListedDevice>, ProbeError> {
+    Err(ProbeError::UnsupportedPlatform)
+}
+
 #[cfg(target_os = "linux")]
 pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
     use std::{fs, io, os::unix::fs::FileTypeExt, process::Command, time::Duration};
-    let kind = classify(path)?;
+    let kind = device_kind(path)?;
     if kind == DeviceKind::Nvme && !allow_wake {
         return Err(ProbeError::WakeConsentRequired);
     }
@@ -206,14 +304,7 @@ pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
         // Restrict this initial provider to devices with a direct Linux ATA
         // ancestor. USB bridges, SAS, RAID and virtual disks are out of scope.
         let name = path.file_name().ok_or(ProbeError::InvalidDevice)?;
-        let bus = fs::canonicalize(Path::new("/sys/class/block").join(name))
-            .map_err(|_| ProbeError::UnsupportedDevice)?;
-        if !bus.components().any(|part| {
-            part.as_os_str()
-                .to_str()
-                .and_then(|name| name.strip_prefix("ata"))
-                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-        }) {
+        if !direct_ata(&Path::new("/sys/class/block").join(name)) {
             return Err(ProbeError::UnsupportedDevice);
         }
     }
@@ -323,6 +414,75 @@ pub fn read_device(_path: &Path, _allow_wake: bool) -> Result<Facts, ProbeError>
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn lists_only_visible_direct_ata_and_nvme_controller_metadata() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path();
+        let sys = root.join("class");
+        fs::create_dir_all(sys.join("block")).unwrap();
+        fs::create_dir(sys.join("nvme")).unwrap();
+
+        for (entry, bus) in [
+            ("sda", "ata1"),
+            ("sda1", "ata1"),
+            ("sdb", "usb1"),
+            ("sdc", "ata2"),
+            ("sdd", "ata-controller"),
+        ] {
+            let topology = root.join("devices").join(bus).join(entry);
+            fs::create_dir_all(&topology).unwrap();
+            symlink(&topology, sys.join("block").join(entry)).unwrap();
+        }
+        for entry in ["nvme1", "nvme0", "nvme0n1"] {
+            fs::create_dir(sys.join("nvme").join(entry)).unwrap();
+        }
+        let mut consulted = Vec::new();
+        let devices = inventory(&sys, |candidate| {
+            consulted.push(candidate.clone());
+            // The expected unprivileged /dev view is synthetic metadata.
+            Ok(!candidate.path.ends_with("sdc") && !candidate.path.ends_with("nvme1"))
+        })
+        .unwrap();
+        assert_eq!(
+            devices,
+            [
+                ListedDevice {
+                    path: "/dev/nvme0".into(),
+                    kind: DeviceKind::Nvme
+                },
+                ListedDevice {
+                    path: "/dev/sda".into(),
+                    kind: DeviceKind::Sata
+                },
+            ],
+        );
+        consulted.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        assert_eq!(
+            consulted
+                .iter()
+                .map(|d| d.path.to_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["/dev/nvme0", "/dev/nvme1", "/dev/sda", "/dev/sdc"],
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_optional_class_is_empty_but_malformed_class_is_not() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path();
+        let no_candidate = |_: &ListedDevice| panic!("no candidate should be consulted");
+        assert!(inventory(root, no_candidate).unwrap().is_empty());
+        std::fs::write(root.join("block"), "not a class directory").unwrap();
+        assert_eq!(
+            inventory(root, no_candidate),
+            Err(ProbeError::ProviderFailed)
+        );
+    }
+
     #[test]
     fn nvme_facts_use_protocol_fields_and_discard_identifiers() {
         let report = br#"{
@@ -424,7 +584,7 @@ mod tests {
                 Err(ProbeError::InvalidDevice)
             );
         }
-        assert_eq!(classify(Path::new("/dev/sdaa")), Ok(DeviceKind::Sata));
+        assert_eq!(device_kind(Path::new("/dev/sdaa")), Ok(DeviceKind::Sata));
         assert_eq!(
             read_device(Path::new("/dev/nvme987654"), false),
             Err(ProbeError::WakeConsentRequired)

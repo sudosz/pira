@@ -212,6 +212,8 @@ enum Command {
         #[arg(long)]
         allow_wake: bool,
     },
+    /// List Linux SATA/NVMe SMART candidates without opening or waking devices.
+    SmartDevices,
     /// Detect available optional tools without executing them.
     Doctor,
 }
@@ -293,6 +295,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut complete = true;
     let value = match Cli::parse().command {
+        Command::SmartDevices => serde_json::to_value(smart::list_devices()?)?,
         Command::Smart { device, allow_wake } => {
             serde_json::to_value(smart::read_device(&device, allow_wake)?)?
         }
