@@ -190,7 +190,7 @@ enum Command {
         #[command(subcommand)]
         action: BackupAction,
     },
-    /// List configured remotes or browse a direct SFTP remote.
+    /// List configured remotes or inspect a direct SFTP folder without writing.
     Remote {
         #[arg(long)]
         config: PathBuf,
@@ -289,6 +289,20 @@ enum RemoteAction {
         path: String,
         #[arg(long)]
         known_hosts: Option<PathBuf>,
+    },
+    /// Review or run a one-folder SFTP size/category summary; never recursive.
+    Summarize {
+        name: String,
+        /// One absolute path, within the server account's view.
+        folder: String,
+        #[arg(long)]
+        known_hosts: PathBuf,
+        /// Maximum rows included in the report (the listing itself is byte/time bounded).
+        #[arg(long, default_value_t = 4096)]
+        max_entries: usize,
+        /// Approval from the offline review for these exact arguments and host pins.
+        #[arg(long)]
+        approve: Option<String>,
     },
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -554,6 +568,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 path,
                 known_hosts,
             } => remote::browse(&config, &name, &path, known_hosts.as_deref())?,
+            RemoteAction::Summarize {
+                name,
+                folder,
+                known_hosts,
+                max_entries,
+                approve,
+            } => {
+                let plan = remote::ReviewedFolder::prepare(
+                    &config,
+                    &name,
+                    &folder,
+                    &known_hosts,
+                    max_entries,
+                )?;
+                if let Some(approval) = approve {
+                    let summary = plan.summarize(&approval)?;
+                    complete = summary.is_complete();
+                    serde_json::to_value(summary)?
+                } else {
+                    plan.review()
+                }
+            }
         },
         Command::Packages { provider, orphans } => {
             let selected = provider.map(|manager| match manager {

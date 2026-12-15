@@ -1,6 +1,8 @@
 //! Read-only browsing of explicitly configured rclone remotes.
 //! Only direct SFTP and local fixture backends are currently allowed.
 use serde_json::{Value, json};
+
+mod summary;
 use std::{
     collections::BTreeMap,
     fs,
@@ -11,6 +13,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+pub use summary::{FolderSummary, ReviewedFolder};
 
 const INPUT_LIMIT: u64 = 1024 * 1024;
 const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
@@ -28,11 +31,27 @@ fn regular(path: &Path) -> io::Result<()> {
 }
 
 fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    read_bounded_with_mask(path, 0)
+}
+
+fn read_bounded_with_mask(path: &Path, forbidden_mode: u32) -> io::Result<Vec<u8>> {
     regular(path)?;
     let file = fs::File::open(path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(invalid("expected a regular file"));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if metadata.permissions().mode() & forbidden_mode != 0 {
+            return Err(invalid(
+                "remote config or host pins permissions are too broad",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = forbidden_mode;
     let mut bytes = Vec::new();
     file.take(INPUT_LIMIT + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > INPUT_LIMIT {
@@ -50,7 +69,11 @@ fn safe_name(name: &str) -> bool {
 }
 
 fn profiles(config: &Path) -> io::Result<BTreeMap<String, Profile>> {
-    let bytes = read_bounded(config)?;
+    profiles_with_mask(config, 0)
+}
+
+fn profiles_with_mask(config: &Path, forbidden_mode: u32) -> io::Result<BTreeMap<String, Profile>> {
+    let bytes = read_bounded_with_mask(config, forbidden_mode)?;
     let source =
         std::str::from_utf8(&bytes).map_err(|_| invalid("expected a plain UTF-8 rclone config"))?;
     let mut parsed = BTreeMap::<String, Profile>::new();
@@ -261,7 +284,13 @@ impl PreparedSftp {
         if !path.starts_with('/') || !valid_path(path) {
             return Err(invalid("enter an explicit absolute SFTP directory"));
         }
-        browse_prepared(&self.name, path, &self.profile, Some(&self.pins))
+        browse_prepared(
+            &self.name,
+            path,
+            &self.profile,
+            Some(&self.pins),
+            Listing::Browse,
+        )
     }
 }
 
@@ -386,11 +415,19 @@ fn isolate_provider_env(command: &mut Command, profile: &Profile) {
     }
 }
 
+enum Listing {
+    Browse,
+    Summary,
+}
+
+const LISTING_TIMEOUT: Duration = Duration::from_secs(45);
+
 fn browse_prepared(
     name: &str,
     path: &str,
     profile: &Profile,
     pins: Option<&[u8]>,
+    listing: Listing,
 ) -> io::Result<Value> {
     let mut dir = tempfile::Builder::new();
     #[cfg(unix)]
@@ -437,10 +474,12 @@ fn browse_prepared(
                 "--sftp-disable-hashcheck",
             ]);
     }
-    command
-        .args(["lsjson", "--max-depth", "1", "--"])
-        .arg(format!("{name}:{path}"));
-    run(command, Duration::from_secs(45))
+    command.args(["lsjson", "--max-depth", "1"]);
+    if matches!(listing, Listing::Summary) {
+        command.args(["--no-mimetype", "--no-modtime"]);
+    }
+    command.arg("--").arg(format!("{name}:{path}"));
+    run(command, LISTING_TIMEOUT)
 }
 
 pub fn browse(
@@ -460,9 +499,17 @@ pub fn browse(
             let pins = known_hosts.ok_or_else(|| invalid("SFTP requires a known_hosts file"))?;
             let prepared = prepare_profile(name, profile, pins)?;
             // Legacy CLI supports paths relative to the remote login directory.
-            browse_prepared(name, path, &prepared.profile, Some(&prepared.pins))
+            browse_prepared(
+                name,
+                path,
+                &prepared.profile,
+                Some(&prepared.pins),
+                Listing::Browse,
+            )
         }
-        Some("local") if profile.len() == 1 => browse_prepared(name, path, &profile, None),
+        Some("local") if profile.len() == 1 => {
+            browse_prepared(name, path, &profile, None, Listing::Browse)
+        }
         _ => Err(invalid(
             "only direct SFTP and plain local fixture backends are implemented",
         )),

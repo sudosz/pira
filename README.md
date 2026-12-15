@@ -111,6 +111,29 @@ filesystem confinement is enforced by the server account, not by Pira.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
 
+For aggregate sizes rather than filenames, review one folder with the CLI:
+
+```sh
+pira remote --config CONFIG summarize PROFILE /absolute/folder --known-hosts KNOWN_HOSTS
+```
+
+This prints the account, endpoint, folder and limits without connecting. Rerun
+the same command with `--approve REVIEW_APPROVAL` using the review's approval
+value. Changing the account, host-key file, endpoint, path or row limit requires
+a new review. Verify host keys independently before approving. On Unix the
+config must be private and the pins must not be writable by group or others.
+
+The approved listing counts logical bytes by filename extension, omits
+server-reported links, and does not read file contents or descend into child
+folders. A complete report covers only the entries and known sizes returned by
+the provider at that level, not allocated space or a consistent snapshot.
+`--max-entries` (1–4,096) limits the rows included in the result, not the
+server's directory listing. When capped, totals cover the included rows only
+and are not an estimate of the full folder. A capped, invalid-row or unknown-size report exits
+nonzero with `status: partial`; a failed listing or one that exceeds 45 seconds
+or 8 MiB returns no totals. Neither a report nor the approval proves remote
+path confinement or makes a file safe to delete.
+
 ### Byte-check a duplicate group before choosing what to keep
 
 ```sh
