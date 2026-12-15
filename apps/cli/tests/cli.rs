@@ -74,7 +74,7 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     fs::create_dir(&source).unwrap();
     fs::create_dir(&repo).unwrap();
     fs::write(
-        source.join("source.txt"),
+        source.join("نسخه-report.txt"),
         b"Pira's synthetic backup fixture",
     )
     .unwrap();
@@ -101,6 +101,36 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     let snapshots = json(backup(&["list"]));
     let id = snapshots[0]["id"].as_str().unwrap();
     assert_eq!(id.len(), 64);
+    fs::write(
+        source.join("نسخه-report.txt"),
+        b"newer version with different size",
+    )
+    .unwrap();
+    json(backup(&["create", path(&source)]));
+    let updated = json(backup(&["list"]));
+    assert_eq!(updated.as_array().unwrap().len(), 2);
+    assert!(
+        updated
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == id)
+    );
+
+    let unverified = area.path().join("unverified");
+    let failed = backup(&["restore", &"f".repeat(64), path(&unverified)]);
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("restore was not verified"));
+    assert!(unverified.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            unverified.metadata().unwrap().permissions().mode() & 0o077,
+            0
+        );
+    }
     assert!(
         !backup(&["restore", "latest", path(&destination)])
             .status
@@ -108,10 +138,16 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     );
     assert!(!destination.exists());
 
+    fs::write(&password, b"wrong fixture password").unwrap();
+    let wrong_password = backup(&["list"]);
+    assert!(!wrong_password.status.success());
+    assert!(wrong_password.stdout.is_empty());
+    fs::write(&password, b"fixture-only passphrase").unwrap();
+
     let result = json(backup(&["restore", id, path(&destination)]));
     assert_eq!(result["verified"], true);
     let restored =
-        find_fixture(&destination, "source.txt").expect("restic did not restore the fixture");
+        find_fixture(&destination, "نسخه-report.txt").expect("restic did not restore the fixture");
     assert_eq!(
         fs::read(&restored).unwrap(),
         b"Pira's synthetic backup fixture"
@@ -123,6 +159,29 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
             .success()
     );
     assert_eq!(fs::read(&restored).unwrap(), b"do not replace");
+    assert_eq!(
+        fs::read(source.join("نسخه-report.txt")).unwrap(),
+        b"newer version with different size"
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let denied = source.join("unreadable.txt");
+        fs::write(&denied, b"not in the incomplete snapshot").unwrap();
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+        // Elevated processes can ignore these bits; they cannot exercise this case.
+        if fs::File::open(&denied).is_err() {
+            let incomplete = backup(&["create", path(&source)]);
+            assert!(!incomplete.status.success());
+            assert!(incomplete.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&incomplete.stderr).contains("incomplete snapshot"));
+            let snapshots = json(backup(&["list"]));
+            assert_eq!(snapshots.as_array().unwrap().len(), 3);
+            // Repository integrity checks stored data, not the omitted file.
+            json(backup(&["check"]));
+        }
+    }
 }
 
 fn find_fixture(folder: &Path, name: &str) -> Option<std::path::PathBuf> {

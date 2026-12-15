@@ -1,7 +1,7 @@
 //! Explicit local encrypted backup through a trusted restic executable.
 use serde_json::{Value, json};
 use std::{
-    fs, io,
+    fmt, fs, io,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
@@ -15,6 +15,38 @@ pub enum Operation<'a> {
         snapshot: &'a str,
         destination: &'a Path,
     },
+}
+
+/// A failed operation that may have left real data behind. Neither case is success.
+#[derive(Debug)]
+pub enum BackupFailure {
+    IncompleteSnapshot,
+    UnverifiedRestore,
+}
+
+impl fmt::Display for BackupFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::IncompleteSnapshot => {
+                "some source files could not be read; restic saved an incomplete snapshot"
+            }
+            Self::UnverifiedRestore => {
+                "restore was not verified; the new destination may contain partial data"
+            }
+        })
+    }
+}
+
+impl std::error::Error for BackupFailure {}
+
+fn create_restore_directory(path: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(path)
 }
 
 fn invalid(message: &str) -> io::Error {
@@ -82,6 +114,7 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         .arg("--password-file")
         .arg(&pass)
         .stdin(Stdio::null());
+    let creating = matches!(operation, Operation::Create(_));
     let mut restore_target = None;
     match operation {
         Operation::Init => {
@@ -133,7 +166,7 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
             if target.starts_with(&repo) || repo.starts_with(&target) {
                 return Err(invalid("restore target overlaps repository"));
             }
-            fs::create_dir(&target)?;
+            create_restore_directory(&target)?;
             command
                 .args(["restore", "--verify", "--sparse", "--target"])
                 .arg(&target)
@@ -141,7 +174,16 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
             restore_target = Some(target);
         }
     }
-    let result = report(command.output()?)?;
+    let result = match command.output() {
+        Ok(output) if creating && output.status.code() == Some(3) => {
+            return Err(io::Error::other(BackupFailure::IncompleteSnapshot));
+        }
+        output if restore_target.is_some() => output.and_then(report).map_err(|_| {
+            // The directory was created successfully. Do not delete or retry into it.
+            io::Error::other(BackupFailure::UnverifiedRestore)
+        })?,
+        output => output.and_then(report)?,
+    };
     Ok(if let Some(target) = restore_target {
         json!({"restored_to":target,"verified":true,"restic":result})
     } else {

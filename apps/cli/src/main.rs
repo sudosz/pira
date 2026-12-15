@@ -318,7 +318,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     destination,
                 },
             };
-            backup::run(&repository, &password_file, operation)?
+            backup::run(&repository, &password_file, operation).map_err(|error| {
+                // Rust's Result-returning main uses Debug rather than Display.
+                // Keep the adapter's typed errors internally and show actionable text here.
+                if error
+                    .get_ref()
+                    .is_some_and(|cause| cause.is::<backup::BackupFailure>())
+                {
+                    std::io::Error::other(error.to_string())
+                } else {
+                    error
+                }
+            })?
         }
         Command::Remote { config, action } => match action {
             RemoteAction::List => remote::list(&config)?,
