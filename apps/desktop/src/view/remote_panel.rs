@@ -1,0 +1,258 @@
+use super::{Palette, action, heading, label, panel};
+use crate::{
+    remote_browser::{Browse, LocalFile, PAGE_SIZE, RemoteBrowser, Selection},
+    typography,
+    workspace::Workspace,
+};
+use gpui::{Context, Div, div, prelude::*, rgb};
+use pira_core::human_bytes;
+use std::path::Path;
+
+// GPUI won't wrap an unbroken hostname or filename. Never truncate a reviewed
+// endpoint or directory to a prefix: its distinguishing part may be at the end.
+fn full_label(text: &str, color: u32) -> Div {
+    let escaped = text
+        .replace('\u{2028}', "<U+2028>")
+        .replace('\u{2029}', "<U+2029>");
+    let chars: Vec<char> = escaped.chars().collect();
+    let lines = chars
+        .chunks(40)
+        .map(|chunk| typography::path_label(Path::new(&chunk.iter().collect::<String>())))
+        .collect::<Vec<_>>();
+    label(lines.join("\n"), color)
+}
+
+fn file_label(path: Option<&Path>, color: u32) -> Div {
+    let display = path
+        .map(|path| path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Not selected".into());
+    full_label(&display, color)
+}
+
+fn pager(page: usize, count: usize, p: Palette, cx: &Context<Workspace>) -> Div {
+    let pages = count.div_ceil(PAGE_SIZE);
+    div()
+        .flex()
+        .gap_2()
+        .items_center()
+        .when(page > 0, |row| {
+            row.child(action(
+                "remote-prev",
+                "Previous",
+                p,
+                false,
+                |this, _, _, cx| {
+                    this.remote.page = this.remote.page.saturating_sub(1);
+                    cx.notify();
+                },
+                cx,
+            ))
+        })
+        .child(label(format!("Page {} of {pages}", page + 1), p.muted))
+        .when(page + 1 < pages, |row| {
+            row.child(action(
+                "remote-next",
+                "Next",
+                p,
+                false,
+                move |this, _, _, cx| {
+                    this.remote.page = (this.remote.page + 1).min(pages - 1);
+                    cx.notify();
+                },
+                cx,
+            ))
+        })
+}
+
+fn sources(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
+    let mut section = panel(p)
+        .child(heading("Local connection files", p))
+        .child(label("Choose a trusted rclone config and a known_hosts file verified separately. Listing profiles and reviewing a host stay offline.", p.muted));
+    for (id, title, file, kind) in [
+        (
+            "remote-config",
+            "Choose config",
+            state.config.as_deref(),
+            LocalFile::Config,
+        ),
+        (
+            "remote-pins",
+            "Choose known_hosts",
+            state.pins.as_deref(),
+            LocalFile::Pins,
+        ),
+    ] {
+        section = section.child(
+            div()
+                .flex()
+                .gap_3()
+                .items_center()
+                .when(ready, |row| {
+                    row.child(action(
+                        id,
+                        title,
+                        p,
+                        false,
+                        move |this, _, _, cx| this.choose_remote_file(kind, cx),
+                        cx,
+                    ))
+                })
+                .child(div().flex_1().min_w_0().child(file_label(file, p.text))),
+        );
+    }
+    section.when(
+        ready && state.config.is_some() && state.pins.is_some(),
+        |panel| {
+            panel.child(div().flex().child(action(
+                "remote-profiles",
+                "List profiles",
+                p,
+                true,
+                |this, _, _, cx| this.list_remote_profiles(cx),
+                cx,
+            )))
+        },
+    )
+}
+
+fn profiles(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>) -> Div {
+    let mut section = panel(p)
+        .child(heading(
+            format!("SFTP profiles ({})", state.profiles.len()),
+            p,
+        ))
+        .child(label(
+            "Start at / or enter an absolute folder before reviewing a profile.",
+            p.muted,
+        ))
+        .child(state.input.clone());
+    let count = state.profiles.len();
+    if count > PAGE_SIZE {
+        section = section.child(pager(state.page, count, p, cx));
+    }
+    for (index, name) in state
+        .profiles
+        .iter()
+        .enumerate()
+        .skip(state.page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+    {
+        section = section.child(
+            div()
+                .flex()
+                .gap_3()
+                .items_center()
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .pt_2()
+                .child(div().flex_1().min_w_0().child(full_label(name, p.text)))
+                .child(action(
+                    ("remote-review", index),
+                    "Review",
+                    p,
+                    false,
+                    move |this, _, _, cx| this.review_remote(index, cx),
+                    cx,
+                )),
+        );
+    }
+    section
+}
+
+fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
+    let host = review.connection.host();
+    let port = review.connection.port();
+    let endpoint = if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let listed = review.items.is_some();
+    panel(p)
+        .child(heading(if listed { "Read-only directory" } else { "Review connection" }, p))
+        .child(full_label(&format!("Profile: {}", review.profile), p.muted))
+        .child(full_label(&format!("Host: {endpoint}"), p.text))
+        .child(full_label(&format!("Folder: {}", review.folder), p.text))
+        .child(label("Each request lists one folder using the reviewed configuration and host keys. Return to profiles to reload changed settings.", p.muted))
+        .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
+            .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and list" }, p, true,
+                |this, _, _, cx| this.browse_remote(Browse::Current, cx), cx))
+            .when(listed && review.folder != "/", |row| row.child(action("remote-up", "Parent folder", p, false,
+                |this, _, _, cx| this.browse_remote(Browse::Parent, cx), cx)))
+            .child(action("remote-change", "Back to profiles", p, false, |this, _, _, cx| {
+                this.remote.change_profile();
+                cx.notify();
+            }, cx))))
+}
+
+pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let state = &this.remote;
+    let ready = state.busy.is_none() && !this.picker_open;
+    let mut body = div().flex().flex_col().gap_4();
+    if let Some(note) = state.busy.or(state.notice) {
+        body = body.child(panel(p).child(label(note, p.text)));
+    }
+    let Some(review) = &state.selection else {
+        return body
+            .child(sources(state, p, cx, ready))
+            .when(ready && !state.profiles.is_empty(), |body| {
+                body.child(profiles(state, p, cx))
+            });
+    };
+    body = body.child(endpoint(review, p, cx, ready));
+    let Some(items) = &review.items else {
+        return body;
+    };
+    let mut listing = panel(p).child(heading(
+        if items.is_empty() {
+            "No entries returned".to_owned()
+        } else {
+            format!("Entries ({})", items.len())
+        },
+        p,
+    ));
+    if items.len() > PAGE_SIZE {
+        listing = listing.child(pager(state.page, items.len(), p, cx));
+    }
+    for (index, item) in items
+        .iter()
+        .enumerate()
+        .skip(state.page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+    {
+        let mut row = div()
+            .flex()
+            .gap_3()
+            .items_center()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .pt_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(file_label(Some(Path::new(&item.name)), p.text)),
+            );
+        if item.child(&review.folder).is_some() {
+            row = row.child(action(
+                ("remote-open", index),
+                "Open folder",
+                p,
+                false,
+                move |this, _, _, cx| this.browse_remote(Browse::Child(index), cx),
+                cx,
+            ));
+        } else if item.directory {
+            row = row.child(label("Folder unavailable", p.dim));
+        } else {
+            row = row.child(label(
+                item.bytes
+                    .map(human_bytes)
+                    .unwrap_or_else(|| "Size unknown".into()),
+                p.muted,
+            ));
+        }
+        listing = listing.child(row);
+    }
+    body.child(listing)
+}

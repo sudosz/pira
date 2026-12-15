@@ -1,3 +1,5 @@
+mod remote_panel;
+
 use crate::{
     file_filter::CATEGORIES,
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
@@ -1835,6 +1837,7 @@ impl Render for Workspace {
             (6, Page::Health, "07"),
             (7, Page::Catalog, "08"),
             (8, Page::Backups, "09"),
+            (9, Page::Remote, "10"),
         ] {
             nav = nav.child(
                 div()
@@ -1863,8 +1866,11 @@ impl Render for Workspace {
                             })
                             .child(page.title()),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if this.page != page {
+                            if this.page == Page::Remote {
+                                this.remote.leave(window, cx);
+                            }
                             if this.page == Page::Catalog {
                                 this.saved_catalog.refresh_confirm = false;
                             }
@@ -1889,7 +1895,14 @@ impl Render for Workspace {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(label("LOCAL & PRIVATE", p.dim))
+                .child(label(
+                    if self.page == Page::Remote {
+                        "READ-ONLY SFTP"
+                    } else {
+                        "LOCAL & PRIVATE"
+                    },
+                    p.dim,
+                ))
                 .child(label("Preview-first alpha", p.muted))
                 .child(action(
                     "theme",
@@ -1936,7 +1949,14 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(label("LOCAL STORAGE / WORKSPACE", p.dim))
+                            .child(label(
+                                if self.page == Page::Remote {
+                                    "SFTP / WORKSPACE"
+                                } else {
+                                    "LOCAL STORAGE / WORKSPACE"
+                                },
+                                p.dim,
+                            ))
                             .child(
                                 div()
                                     .text_size(px(if compact { 27. } else { 32. }))
@@ -1946,7 +1966,7 @@ impl Render for Workspace {
                             .child(label(self.page.description(), p.muted)),
                     )
                     .when(
-                        !matches!(self.page, Page::Catalog | Page::Backups)
+                        !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote)
                             && self.cancel.is_none()
                             && !self.picker_open,
                         |header| {
@@ -1960,7 +1980,7 @@ impl Render for Workspace {
                             ))
                         },
                     )
-                    .when(self.cancel.is_some(), |d| {
+                    .when(self.cancel.is_some() && self.page != Page::Remote, |d| {
                         d.child(action(
                             "cancel",
                             "Cancel",
@@ -1971,7 +1991,7 @@ impl Render for Workspace {
                         ))
                     })
                     .when(
-                        !matches!(self.page, Page::Catalog | Page::Backups)
+                        !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote)
                             && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),
@@ -1992,7 +2012,7 @@ impl Render for Workspace {
                     ),
             )
             .when(
-                !matches!(self.page, Page::Catalog | Page::Backups),
+                !matches!(self.page, Page::Catalog | Page::Backups | Page::Remote),
                 |layout| {
                     layout.child(
                         div()
@@ -2420,6 +2440,7 @@ impl Render for Workspace {
                 }
                 body = body.child(capacity).child(smart_panel(self, p, cx));
             }
+            Page::Remote => body = body.child(remote_panel::render(self, p, cx)),
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
@@ -2517,14 +2538,27 @@ impl Render for Workspace {
                             .px_4()
                             .border_t_1()
                             .border_color(rgb(p.border))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(label(self.message.clone(), p.muted)),
-                            )
-                            .child(label("LOCAL PREVIEW", p.dim)),
+                            .child(div().flex_1().min_w_0().truncate().child(label(
+                                if self.page == Page::Remote {
+                                    self.remote
+                                        .busy
+                                        .unwrap_or(
+                                            "Only explicit directory requests contact the host.",
+                                        )
+                                        .to_owned()
+                                } else {
+                                    self.message.clone()
+                                },
+                                p.muted,
+                            )))
+                            .child(label(
+                                if self.page == Page::Remote {
+                                    "READ-ONLY SFTP"
+                                } else {
+                                    "LOCAL PREVIEW"
+                                },
+                                p.dim,
+                            )),
                     ),
             )
     }

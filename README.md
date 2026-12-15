@@ -79,6 +79,22 @@ Run `pira --help` for all commands. See [optional tools and safety](docs/optiona
 
 An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
 
+### Browse a remote folder
+
+In **Remote**, choose a trusted plain rclone config and a previously verified
+`known_hosts` file. You can also preselect them with
+`pira-desktop --remote CONFIG KNOWN_HOSTS`. On Unix the config must be private
+(owner access only) and the host keys file must not be group- or world-writable.
+Windows ACLs are not validated. Both inputs must be regular, non-symlink files.
+
+**List profiles** and **Review** are local. Only supported direct SFTP profiles
+appear. Start at `/` or enter an absolute path such as `/home/alex`. Review the
+host, port and folder, then **Connect and list**. Each open, parent or refresh
+request uses rclone on PATH (tested with 1.76.0) to read just one directory with the reviewed settings
+and host keys. Return to profiles to reread changed settings. Responses over
+8 MiB or 4,096 entries are refused, not shown as complete. Pira does not import
+keys, save profiles, transfer files or modify the remote.
+
 ### Record space history
 
 Space history is opt-in and local. Create a private directory, then save or read aggregate

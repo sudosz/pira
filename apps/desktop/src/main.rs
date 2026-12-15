@@ -4,6 +4,7 @@ mod brand;
 mod file_filter;
 mod folder_rings;
 mod folders;
+mod remote_browser;
 mod ring_math;
 mod saved_backup;
 mod search_input;

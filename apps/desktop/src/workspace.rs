@@ -31,6 +31,7 @@ pub enum Page {
     Tools,
     Catalog,
     Backups,
+    Remote,
 }
 impl Page {
     pub fn title(self) -> &'static str {
@@ -42,6 +43,7 @@ impl Page {
             Self::Compare => "Compare",
             Self::Health => "Health",
             Self::Tools => "Tools",
+            Self::Remote => "Remote",
             Self::Catalog => "Catalog",
             Self::Backups => "Backups",
         }
@@ -55,6 +57,7 @@ impl Page {
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "Inspect storage capacity and see what diagnostics are available.",
             Self::Tools => "Discover optional tools without running them.",
+            Self::Remote => "Browse a verified SFTP host without changing its files.",
             Self::Catalog => "Search saved file metadata without scanning your disk.",
             Self::Backups => {
                 "Inspect and restore saved snapshots from an existing local repository."
@@ -169,6 +172,7 @@ pub struct Workspace {
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<plan::CleanupPlan>,
+    pub remote: crate::remote_browser::RemoteBrowser,
     pub saved_catalog: SavedCatalog,
     pub saved_backup: crate::saved_backup::SavedBackup,
     pub cargo_name: Entity<SearchInput>,
@@ -247,6 +251,7 @@ impl Workspace {
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
+            remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
             saved_catalog: SavedCatalog {
                 root: None,
                 store: None,
@@ -935,6 +940,7 @@ impl Workspace {
                 cx.notify();
             });
             for input in [
+                &self.remote.input,
                 &self.cargo_name,
                 &self.cargo_receipt,
                 &self.saved_catalog.query,
@@ -976,13 +982,22 @@ pub fn run() {
     enum Launch {
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
+        Remote(PathBuf, PathBuf),
         Catalog(PathBuf, PathBuf),
         Backups(PathBuf, PathBuf),
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
-        Some(flag) if flag == "--compare" || flag == "--catalog" || flag == "--backup" => {
+        Some(flag)
+            if flag == "--remote"
+                || flag == "--compare"
+                || flag == "--catalog"
+                || flag == "--backup" =>
+        {
             match (args.next(), args.next(), args.next()) {
+                (Some(a), Some(b), None) if flag == "--remote" => {
+                    Launch::Remote(a.into(), b.into())
+                }
                 (Some(a), Some(b), None) if flag == "--catalog" => {
                     Launch::Catalog(a.into(), b.into())
                 }
@@ -992,7 +1007,7 @@ pub fn run() {
                 (Some(a), Some(b), None) => Launch::Compare(a.into(), b.into()),
                 _ => {
                     eprintln!(
-                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE"
+                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --remote CONFIG KNOWN_HOSTS | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE"
                     );
                     std::process::exit(2);
                 }
@@ -1025,6 +1040,11 @@ pub fn run() {
                         window.focus(&focus, cx);
                         let mut app = Workspace::new(bundled_fonts, focus, cx);
                         match launch {
+                            Launch::Remote(config, pins) => {
+                                app.page = Page::Remote;
+                                app.remote.config = Some(config);
+                                app.remote.pins = Some(pins);
+                            }
                             Launch::Compare(left, right) => {
                                 app.page = Page::Compare;
                                 app.root = Some(left.clone());
