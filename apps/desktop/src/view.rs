@@ -483,6 +483,111 @@ fn folder_usage(
     }
 }
 
+fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::space_history::{Location, completeness, difference, timestamp};
+    let model = &this.space_history;
+    let ready = !this.picker_open && !model.pending;
+    let mut selectors = div().flex().gap_3().flex_wrap();
+    for (id, title, path, button, location) in [
+        (
+            "history-scope",
+            "Sampled folder",
+            model.scope.as_deref(),
+            "Choose sampled folder",
+            Location::Scope,
+        ),
+        (
+            "history-store",
+            "Private history store",
+            model.store.as_deref(),
+            "Choose history store",
+            Location::Store,
+        ),
+    ] {
+        selectors = selectors.child(
+            panel(p)
+                .flex_1()
+                .min_w(px(220.))
+                .child(heading(title, p))
+                .child(label(
+                    path.map(typography::path_label)
+                        .unwrap_or_else(|| "Not selected".into()),
+                    p.muted,
+                ))
+                .when(ready, |section| {
+                    section.child(action(
+                        id,
+                        button,
+                        p,
+                        false,
+                        move |this, _, _, cx| this.choose_history_location(location, cx),
+                        cx,
+                    ))
+                }),
+        );
+    }
+    let mut body = div().flex().flex_col().gap_4().child(selectors);
+    if model.pending {
+        return body.child(panel(p).child(label("Reading saved samples…", p.muted)));
+    }
+    if model.store.is_some() && model.scope.is_some() {
+        body = body.child(
+            panel(p)
+                .child(label(
+                    "Saved totals only. Nothing here starts a scan or records file names.",
+                    p.muted,
+                ))
+                .when(ready, |section| {
+                    section.child(action(
+                        "history-read",
+                        "Read saved history",
+                        p,
+                        true,
+                        |this, _, _, cx| this.load_space_history(cx),
+                        cx,
+                    ))
+                }),
+        );
+    } else {
+        body = body.child(panel(p).child(label(
+            "Choose both the original sampled folder and the private store holding its aggregate samples.",
+            p.muted,
+        )));
+    }
+    if let Some(result) = &model.result {
+        body = match result {
+            Err(error) => body.child(panel(p).child(heading("History could not be loaded", p)).child(label(*error, p.text))),
+            Ok(recent) if recent.total == 0 => body.child(panel(p).child(heading("No saved samples", p))
+                .child(label("This pair has no history. Choose a different store or record a sample with the CLI.", p.muted))),
+            Ok(recent) => body.child(panel(p)
+                .child(heading("Recent samples", p))
+                .child(label(format!("Showing {} of {} · newest first", recent.newest.len(), recent.total), p.muted))
+                .child(label("Logical change compares neighboring complete samples with the same scope and store exclusion. An incomplete sample breaks the comparison.", p.muted))
+                .children(recent.newest.iter().map(|point| {
+                    let sample = &point.sample;
+                    let partial = completeness(sample);
+                    let cells = [
+                        ("LOGICAL", human_bytes(sample.logical_bytes)),
+                        ("ALLOCATED", sample.allocated_bytes.map(human_bytes).unwrap_or_else(|| "Unavailable".into())),
+                        ("LOGICAL CHANGE", difference(point)),
+                    ];
+                    div().border_t_1().border_color(rgb(p.border)).pt_3().flex().flex_col().gap_2()
+                        .child(div().flex().flex_wrap().justify_between().items_center().gap_2()
+                            .child(heading(timestamp(sample.sampled_unix_ns), p))
+                            .child(div().px_2().py_1().rounded(px(5.)).bg(rgb(p.active))
+                                .child(label(if partial.is_some() { "INCOMPLETE" } else { "COMPLETE" }, p.text))))
+                        .when_some(partial, |row, reason| row.child(label(format!("Partial totals: {reason}"), p.muted)))
+                        .child(div().flex().flex_wrap().gap_3().children(cells.into_iter().map(|(title, value)| {
+                            div().flex_1().min_w(px(125.)).flex().flex_col().gap_1()
+                                .child(label(title, p.dim)).child(heading(value, p))
+                        })))
+                        .child(label(format!("{} files · {} folders · {} links skipped", sample.files, sample.directories, sample.skipped_links), p.muted))
+                }))),
+        };
+    }
+    body
+}
+
 fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use pira_core::organize::{Order, Status};
     let model = &this.organizer;
@@ -2139,6 +2244,7 @@ impl Render for Workspace {
             (8, Page::Backups, "09"),
             (9, Page::Remote, "10"),
             (10, Page::Organizer, "11"),
+            (11, Page::History, "12"),
         ] {
             nav = nav.child(
                 div()
@@ -2181,6 +2287,9 @@ impl Render for Workspace {
                             }
                             if this.page == Page::Organizer {
                                 this.organizer.clear_preview();
+                            }
+                            if this.page == Page::History {
+                                this.space_history.invalidate();
                             }
                             this.page = page;
                             this.file_inspection = None;
@@ -2273,7 +2382,11 @@ impl Render for Workspace {
                     .when(
                         !matches!(
                             self.page,
-                            Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                            Page::Catalog
+                                | Page::Backups
+                                | Page::Remote
+                                | Page::Organizer
+                                | Page::History
                         ) && self.cancel.is_none()
                             && !self.picker_open,
                         |header| {
@@ -2300,7 +2413,11 @@ impl Render for Workspace {
                     .when(
                         !matches!(
                             self.page,
-                            Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                            Page::Catalog
+                                | Page::Backups
+                                | Page::Remote
+                                | Page::Organizer
+                                | Page::History
                         ) && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),
@@ -2323,7 +2440,7 @@ impl Render for Workspace {
             .when(
                 !matches!(
                     self.page,
-                    Page::Catalog | Page::Backups | Page::Remote | Page::Organizer
+                    Page::Catalog | Page::Backups | Page::Remote | Page::Organizer | Page::History
                 ),
                 |layout| {
                     layout.child(
@@ -2752,6 +2869,7 @@ impl Render for Workspace {
                 }
                 body = body.child(capacity).child(smart_panel(self, p, cx));
             }
+            Page::History => body = body.child(space_history_panel(self, p, cx)),
             Page::Organizer => body = body.child(organizer_panel(self, p, cx)),
             Page::Remote => body = body.child(remote_panel::render(self, p, cx)),
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),

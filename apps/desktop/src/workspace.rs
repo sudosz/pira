@@ -33,6 +33,7 @@ pub enum Page {
     Backups,
     Remote,
     Organizer,
+    History,
 }
 impl Page {
     pub fn title(self) -> &'static str {
@@ -46,6 +47,7 @@ impl Page {
             Self::Tools => "Tools",
             Self::Remote => "Remote",
             Self::Organizer => "Organizer",
+            Self::History => "Space history",
             Self::Catalog => "Catalog",
             Self::Backups => "Backups",
         }
@@ -61,6 +63,7 @@ impl Page {
             Self::Tools => "Discover optional tools without running them.",
             Self::Remote => "Browse a verified SFTP host without changing its files.",
             Self::Organizer => "Preview numbered names for selected files without changing them.",
+            Self::History => "Read saved totals for one folder without rescanning it.",
             Self::Catalog => "Search saved file metadata without scanning your disk.",
             Self::Backups => {
                 "Inspect and restore saved snapshots from an existing local repository."
@@ -205,6 +208,7 @@ pub struct Workspace {
     pub cleanup: Option<plan::CleanupPlan>,
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
+    pub space_history: crate::space_history::SpaceHistory,
     pub saved_catalog: SavedCatalog,
     pub saved_backup: crate::saved_backup::SavedBackup,
     pub cargo_name: Entity<SearchInput>,
@@ -290,6 +294,7 @@ impl Workspace {
             cleanup: None,
             remote: crate::remote_browser::RemoteBrowser::new(appearance.dark, cx),
             organizer: crate::organizer::Organizer::new(appearance.dark, cx),
+            space_history: Default::default(),
             saved_catalog: SavedCatalog {
                 root: None,
                 store: None,
@@ -1131,6 +1136,7 @@ impl Workspace {
 pub fn run() {
     enum Launch {
         Organizer(crate::organizer::Selection),
+        History(PathBuf, PathBuf),
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
         Remote(PathBuf, PathBuf),
@@ -1158,7 +1164,8 @@ pub fn run() {
             if flag == "--remote"
                 || flag == "--compare"
                 || flag == "--catalog"
-                || flag == "--backup" =>
+                || flag == "--backup"
+                || flag == "--history" =>
         {
             match (args.next(), args.next(), args.next()) {
                 (Some(a), Some(b), None) if flag == "--remote" => {
@@ -1167,13 +1174,16 @@ pub fn run() {
                 (Some(a), Some(b), None) if flag == "--catalog" => {
                     Launch::Catalog(a.into(), b.into())
                 }
+                (Some(a), Some(b), None) if flag == "--history" => {
+                    Launch::History(a.into(), b.into())
+                }
                 (Some(a), Some(b), None) if flag == "--backup" => {
                     Launch::Backups(a.into(), b.into())
                 }
                 (Some(a), Some(b), None) => Launch::Compare(a.into(), b.into()),
                 _ => {
                     eprintln!(
-                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --remote CONFIG KNOWN_HOSTS | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE"
+                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --remote CONFIG KNOWN_HOSTS | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE | --history STORE FOLDER"
                     );
                     std::process::exit(2);
                 }
@@ -1206,6 +1216,11 @@ pub fn run() {
                         window.focus(&focus, cx);
                         let mut app = Workspace::new(bundled_fonts, focus, cx);
                         match launch {
+                            Launch::History(store, scope) => {
+                                app.page = Page::History;
+                                app.space_history.store = Some(store);
+                                app.space_history.scope = Some(scope);
+                            }
                             Launch::Organizer(selection) => {
                                 app.page = Page::Organizer;
                                 app.organizer.selection = Some(selection);

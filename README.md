@@ -154,6 +154,12 @@ not produce a growth delta. The store is skipped if it is inside the scanned roo
 Use a directory only your account can access; on Windows set its access permissions
 before recording. Space history is separate from the file catalog.
 
+In the desktop **Space history** view, choose that exact sampled folder and the
+existing private history store, then select **Read saved history**. The 20 latest
+samples show logical and allocated bytes separately and label incomplete totals.
+Logical change is shown only between neighboring complete, comparable samples.
+The desktop view only reads saved history; recording still uses the CLI above.
+
 ### Search a local file catalog
 
 The opt-in CLI catalog persists relative paths, categories and logical sizes in SQLite.
