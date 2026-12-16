@@ -47,6 +47,8 @@ pub struct Facts {
     pub nvme_media_errors: Option<u64>,
     pub nvme_critical_warning_bits: Option<u8>,
     pub reported_command_errors: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub temperature_only: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +185,7 @@ pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, Prob
         nvme_media_errors: nvme["media_errors"].as_u64(),
         nvme_critical_warning_bits: critical,
         reported_command_errors: command_errors,
+        temperature_only: false,
     };
     if facts.verdict == Verdict::Unknown
         && facts.temperature_celsius.is_none()
@@ -408,6 +411,86 @@ pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
     parse_json(&output, exit, kind)
 }
 
+/// Desktop-only fallback: a permitted kernel sensor gives temperature, not SMART health.
+/// This still requires the same one-shot NVMe wake approval as a direct check.
+#[cfg(target_os = "linux")]
+pub fn read_desktop_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
+    match read_device(path, allow_wake) {
+        Err(error @ (ProbeError::PermissionDenied | ProbeError::ProviderUnavailable))
+            if allow_wake && device_kind(path) == Ok(DeviceKind::Nvme) =>
+        {
+            let name = path.file_name().ok_or(ProbeError::InvalidDevice)?;
+            nvme_composite_temperature(&Path::new("/sys/class/nvme").join(name))
+                .map(temperature_sample)
+                .ok_or(error)
+        }
+        other => other,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn temperature_sample(temperature_celsius: i64) -> Facts {
+    Facts {
+        verdict: Verdict::Unknown,
+        temperature_celsius: Some(temperature_celsius),
+        power_on_hours: None,
+        nvme_percentage_used: None,
+        nvme_available_spare_percent: None,
+        nvme_media_errors: None,
+        nvme_critical_warning_bits: None,
+        reported_command_errors: false,
+        temperature_only: true,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn nvme_composite_temperature(controller: &Path) -> Option<i64> {
+    // Only a composite 'nvme' sensor canonically attached to this controller.
+    // Never read a similarly named sensor on a different device or a generic
+    // motherboard temperature.
+    let topology = std::fs::canonicalize(controller).ok()?;
+    let entries = std::fs::read_dir(&topology).ok()?;
+    let mut candidate = None;
+    for (count, item) in entries.enumerate() {
+        if count == 512 {
+            return None;
+        }
+        let item = item.ok()?;
+        let name = item.file_name();
+        if !name.to_str().is_some_and(|name| {
+            name.strip_prefix("hwmon")
+                .is_some_and(|tail| !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()))
+        }) {
+            continue;
+        }
+        let sensor = std::fs::canonicalize(item.path()).ok()?;
+        if sensor.parent() != Some(&topology)
+            || inventory_field(&sensor.join("name")).as_deref() != Some("nvme")
+            || inventory_field(&sensor.join("temp1_label")).as_deref() != Some("Composite")
+        {
+            continue;
+        }
+        if candidate.replace(sensor).is_some() {
+            return None;
+        }
+    }
+    let sensor = candidate?;
+    let input = sensor.join("temp1_input");
+    if !std::fs::symlink_metadata(&input)
+        .ok()?
+        .file_type()
+        .is_file()
+    {
+        return None;
+    }
+    let millidegrees = inventory_field(&input)?.parse::<i64>().ok()?;
+    if !(-273_150..=200_000).contains(&millidegrees) {
+        return None;
+    }
+    (std::fs::canonicalize(controller).ok()? == topology)
+        .then(|| (millidegrees + 500).div_euclid(1000))
+}
+
 #[cfg(target_os = "linux")]
 fn capture(
     command: &mut std::process::Command,
@@ -588,6 +671,42 @@ mod tests {
                 "/dev/sdg",
             ],
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn optional_composite_sensor_is_exact_and_never_implies_smart_health() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let controller = dir.path().join("nvme0");
+        let unrelated = dir.path().join("hwmon9");
+        let correct = controller.join("hwmon7");
+        fs::create_dir_all(&controller).unwrap();
+        fs::create_dir_all(&unrelated).unwrap();
+        symlink(&unrelated, controller.join("hwmon9")).unwrap();
+        for (p, sample) in [(&unrelated, "65000"), (&correct, "42500")] {
+            fs::create_dir_all(p).unwrap();
+            fs::write(p.join("name"), "nvme").unwrap();
+            fs::write(p.join("temp1_label"), "Composite").unwrap();
+            fs::write(p.join("temp1_input"), sample).unwrap();
+        }
+        let temperature = nvme_composite_temperature(&controller).unwrap();
+        assert_eq!(temperature, 43);
+        let facts = temperature_sample(temperature);
+        assert_eq!(facts.verdict, Verdict::Unknown);
+        assert!(facts.temperature_only);
+        assert_eq!(facts.nvme_percentage_used, None);
+        assert_eq!(facts.nvme_critical_warning_bits, None);
+        fs::write(correct.join("temp1_input"), "9999999").unwrap();
+        assert_eq!(nvme_composite_temperature(&controller), None);
+        fs::write(correct.join("temp1_input"), "45500").unwrap();
+        fs::write(correct.join("temp1_label"), "Sensor 1").unwrap();
+        assert_eq!(nvme_composite_temperature(&controller), None);
+        fs::write(correct.join("temp1_label"), "Composite").unwrap();
+        fs::remove_file(correct.join("temp1_input")).unwrap();
+        symlink(unrelated.join("temp1_input"), correct.join("temp1_input")).unwrap();
+        assert_eq!(nvme_composite_temperature(&controller), None);
     }
 
     #[cfg(target_os = "linux")]

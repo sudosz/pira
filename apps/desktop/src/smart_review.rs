@@ -149,7 +149,7 @@ impl Workspace {
         };
         let revision = request.revision;
         let probe = cx.background_spawn(async move {
-            smart::read_device(&request.device.path, request.allow_wake)
+            smart::read_desktop_device(&request.device.path, request.allow_wake)
         });
         cx.spawn(async move |weak, cx| {
             let result = probe.await;

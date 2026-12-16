@@ -357,6 +357,10 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             "Checking SMART…",
             "Waiting for telemetry from the selected drive.",
         ),
+        (Some(Ok(facts)), _) if facts.temperature_only => (
+            "Temperature available",
+            "Linux reported the SSD temperature. SMART health and wear are unavailable.",
+        ),
         (Some(Ok(facts)), _) => (
             verdict(facts),
             match facts.verdict {
