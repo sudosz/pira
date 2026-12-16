@@ -590,12 +590,11 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     if count > 0 {
         card = card.child(metrics);
     }
-    if let Some(facts) = facts {
-        if device.kind == DeviceKind::Nvme
-            && let Some(endurance) = nvme_endurance(facts, p)
-        {
-            card = card.child(endurance);
-        }
+    if device.kind == DeviceKind::Nvme
+        && let Some(facts) = facts
+        && let Some(endurance) = nvme_endurance(facts, p)
+    {
+        card = card.child(endurance);
     }
 
     if state.live.active() || state.status_sharing() {
