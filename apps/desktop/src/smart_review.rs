@@ -478,8 +478,22 @@ mod tests {
         assert!(review.begin_live_poll(epoch).is_none());
 
         let (epoch, rev, _) = review.start_live().unwrap();
-        let sample =
-            || smart::parse_json(br#"{"smart_status":{"passed":true}}"#, 0, DeviceKind::Nvme);
+        // A confirmed live result comes from UDisks, not the smartctl JSON parser.
+        let sample = || {
+            Ok(Facts {
+                verdict: smart::Verdict::Passed,
+                temperature_celsius: Some(43),
+                power_on_hours: Some(128),
+                nvme_percentage_used: Some(2),
+                nvme_available_spare_percent: Some(100),
+                nvme_media_errors: Some(0),
+                nvme_critical_warning_bits: None,
+                reported_command_errors: false,
+                temperature_only: false,
+                cached_at_unix: Some(1_800_000_000),
+                refreshed_by_udisks: true,
+            })
+        };
         assert!(review.finish_live(epoch, rev, sample()));
         assert!(review.begin_live_poll(epoch).is_some());
         assert!(!review.finish_live(epoch, rev, Err(ProbeError::SystemCheckUnconfirmed)));
