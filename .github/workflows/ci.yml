@@ -54,6 +54,8 @@ jobs:
           python3 scripts/ci/verify-doc-links.py
       - name: Check unsigned Linux artifact preflight
         run: python3 scripts/ci/test-verify-linux-inventory.py
+      - name: Check Linux upgrade input review
+        run: python3 scripts/ci/test-verify-linux-upgrade.py
       - name: Check offline signed release verification
         run: python3 scripts/ci/test-verify-release.py
       - name: Lint Actions workflows

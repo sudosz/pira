@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Review an independently pinned older package or rehearse its real upgrade in CI.
+set -euo pipefail
+export LC_ALL=C
+script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd -- "$script/../.." && pwd)
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ $# == 5 ]] || fail 'Usage: verify-linux-upgrade.sh review|accept BASELINE_DEB BASELINE_SHA256 CANDIDATE_DIR CANDIDATE_COMMIT'
+phase=$1
+baseline=$2
+baseline_pin=$3
+bundle=$4
+commit=$5
+case "$phase" in
+  review) ;;
+  accept)
+    [[ ${PIRA_TEST_DISPOSABLE:-} == 1 && $EUID == 0 &&
+       ( -f /.dockerenv || -f /run/.containerenv ) ]] &&
+      grep -Fxq 'ID=ubuntu' /etc/os-release &&
+      grep -Fxq 'VERSION_ID="24.04"' /etc/os-release ||
+      fail 'Upgrade acceptance requires an explicitly disposable Ubuntu 24.04 container.'
+    ;;
+  *) fail 'Expected review or accept.' ;;
+esac
+[[ "$baseline_pin" =~ ^[0-9a-f]{64}$ && ! -L "$baseline" && -f "$baseline" && -s "$baseline" ]] ||
+  fail 'Expected a regular baseline package and its independently obtained SHA-256.'
+baseline=$(realpath -e -- "$baseline")
+actual=$(sha256sum < "$baseline")
+[[ ${actual%% *} == "$baseline_pin" ]] || fail 'Baseline package hash differs from the independent pin.'
+bash "$script/verify-linux-inventory.sh" "$bundle" "$commit"
+bundle=$(realpath -e -- "$bundle")
+arch=$(dpkg --print-architecture)
+[[ "$arch" == amd64 ]] || fail 'Upgrade acceptance covers Ubuntu amd64 only.'
+workspace_version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"$/\1/p' "$root/Cargo.toml")
+new_version=${workspace_version/-alpha./~alpha.}
+candidate="$bundle/pira-$workspace_version-linux-$arch.deb"
+package_version() {
+  local package=$1
+  [[ $(dpkg-deb --field "$package" Package) == pira &&
+     $(dpkg-deb --field "$package" Architecture) == "$arch" ]] ||
+    fail 'Both packages must be Pira for the native architecture.'
+  dpkg-deb --field "$package" Version
+}
+old_version=$(package_version "$baseline")
+[[ "$old_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(~alpha\.[0-9]+)?$ &&
+   $(package_version "$candidate") == "$new_version" ]] ||
+  fail 'Package versions must match the supported baseline and current workspace version.'
+dpkg --compare-versions "$old_version" lt "$new_version" ||
+  fail 'The authentic baseline must be strictly older; a reinstall is not an upgrade.'
+printf 'Reviewed Pira amd64 package pair: %s -> %s.\n' "$old_version" "$new_version"
+[[ "$phase" == accept ]] || exit 0
+
+# This phase calls APT only inside the guarded disposable container.
+paths=(usr/bin/pira usr/bin/pira-desktop
+       usr/share/applications/io.github.sudosz.pira.desktop
+       usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg)
+[[ -z $(dpkg-query -W -f='${db:Status-Status}' pira 2>/dev/null || true) ]] ||
+  fail 'The disposable container already knows a Pira package.'
+for path in "${paths[@]}"; do
+  [[ ! -e "/$path" && ! -L "/$path" ]] || fail "Pira files already exist: /$path"
+done
+
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/packages" "$work/user"
+chown nobody:nogroup "$work/user"
+chmod 0711 "$work"
+chmod 0755 "$work/packages"
+# Use private copies of the reviewed bytes. The candidate digest is read from
+# the exact allowlisted manifest verified above, never used as a path.
+recorded=$(awk -v name="${candidate##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
+[[ "$recorded" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified candidate digest.'
+install -m 644 -- "$baseline" "$work/packages/baseline.deb"
+install -m 644 -- "$candidate" "$work/packages/candidate.deb"
+(
+  cd -- "$work/packages"
+  printf '%s  baseline.deb\n%s  candidate.deb\n' "$baseline_pin" "$recorded" |
+    sha256sum --strict --check
+)
+dpkg_status_version() {
+  [[ $(dpkg-query -W -f='${db:Status-Status}' pira) == installed ]] &&
+    [[ $(dpkg-query -W -f='${Version}' pira) == "$1" ]]
+}
+assert_package_files() {
+  local expected_archive=$1 path
+  # Compare each installed file with the exact verified .deb, not merely the
+  # package database which could say upgraded while stale files still exist.
+  dpkg-deb --fsys-tarfile "$expected_archive" > "$work/payload.tar"
+  for path in "${paths[@]}"; do
+    local owned
+    owned=$(dpkg-query -S "/$path")
+    [[ "$owned" == "pira: /$path" && -f "/$path" && ! -L "/$path" ]] ||
+      fail "Missing installed package file: /$path"
+    tar -xOf "$work/payload.tar" "./$path" | cmp -s - "/$path" ||
+      fail "Installed bytes do not match package: /$path"
+  done
+}
+lifecycle="$script/verify-linux-install.sh"
+fixture="$work/user"
+as_test_user() { runuser -u nobody -- bash "$lifecycle" "$1" "$fixture"; }
+
+export DEBIAN_FRONTEND=noninteractive
+as_test_user prepare
+apt-get update
+apt-get -y --no-remove install "$work/packages/baseline.deb"
+dpkg_status_version "$old_version" || fail 'APT did not install the exact baseline version.'
+assert_package_files "$work/packages/baseline.deb"
+as_test_user cli
+apt-get -y --no-install-recommends install xvfb xauth xdotool desktop-file-utils libglib2.0-bin
+bash "$lifecycle" prepare-x11
+as_test_user desktop
+as_test_user retained
+apt-get -y --no-remove install "$work/packages/candidate.deb"
+dpkg_status_version "$new_version" || fail 'APT did not replace the baseline with the exact candidate version.'
+assert_package_files "$work/packages/candidate.deb"
+as_test_user cli
+as_test_user desktop
+as_test_user retained
+bash "$lifecycle" purge
+as_test_user retained
+printf '%s\n' 'APT upgraded Pira in place; installed bytes, unprivileged CLI and launcher, synthetic preferences, and purge passed.'
