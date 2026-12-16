@@ -3323,7 +3323,7 @@ impl Render for Workspace {
                     let candidates = self
                         .cleanup
                         .as_ref()
-                        .map(|c| c.candidate_logical_bytes)
+                        .map(|c| c.plan.candidate_logical_bytes)
                         .unwrap_or(0);
                     body = body.child(
                         div()
