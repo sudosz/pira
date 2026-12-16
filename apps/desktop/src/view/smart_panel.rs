@@ -583,7 +583,9 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 title,
                 has_report,
                 p,
-                |this, _, _, cx| this.read_smart(cx),
+                |this, _, _, cx| {
+                    this.read_smart(cx);
+                },
                 cx,
             ))
         });
