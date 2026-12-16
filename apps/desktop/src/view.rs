@@ -2787,14 +2787,30 @@ fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     )
 }
 
+const STORAGE_PAGES: [Page; 5] = [
+    Page::Overview,
+    Page::Files,
+    Page::Cleanup,
+    Page::Duplicates,
+    Page::Health,
+];
+const MORE_PAGES: [Page; 7] = [
+    Page::Compare,
+    Page::History,
+    Page::Catalog,
+    Page::Backups,
+    Page::Remote,
+    Page::Organizer,
+    Page::Tools,
+];
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
         let viewport = window.viewport_size();
         let compact = viewport.height < px(650.) || viewport.width < px(1024.);
-        let mut nav = div()
+        let nav = div()
             .id("sidebar")
-            .overflow_y_scroll()
             .w(px(if compact { 185. } else { 208. }))
             .flex_none()
             .flex()
@@ -2810,6 +2826,7 @@ impl Render for Workspace {
                     .items_center()
                     .gap_3()
                     .h(px(if compact { 42. } else { 50. }))
+                    .flex_none()
                     .child(
                         div()
                             .size(px(38.))
@@ -2844,120 +2861,122 @@ impl Render for Workspace {
                             )),
                     ),
             )
-            .child(div().h(px(if compact { 8. } else { 18. })))
-            .child(caption("WORKSPACE", p));
-        for (index, page) in [
-            (0, Page::Overview),
-            (1, Page::Files),
-            (2, Page::Cleanup),
-            (3, Page::Duplicates),
-            (4, Page::Compare),
-            (5, Page::Tools),
-            (6, Page::Health),
-            (7, Page::Catalog),
-            (8, Page::Backups),
-            (9, Page::Remote),
-            (10, Page::Organizer),
-            (11, Page::History),
+            .child(div().h(px(if compact { 8. } else { 18. })).flex_none());
+        let mut links = div()
+            .id("workspace-navigation")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (name, pages) in [
+            ("STORAGE", STORAGE_PAGES.as_slice()),
+            ("MORE TOOLS", MORE_PAGES.as_slice()),
         ] {
-            nav = nav.child(
-                div()
-                    .id(("nav", index as usize))
-                    .tab_index(0)
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(5.))
-                    .cursor_pointer()
-                    .bg(rgb(if self.page == page { p.active } else { p.side }))
-                    .hover(move |s| s.bg(rgb(p.active)))
-                    .when(self.page == page, |row| {
-                        row.child(
+            links = links.child(div().flex_none().pt_1().child(caption(name, p)));
+            for &page in pages {
+                links = links.child(
+                    div()
+                        .id(("nav", page as usize))
+                        .flex_none()
+                        .tab_index(0)
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .px_3()
+                        .py(px(if compact { 5. } else { 8. }))
+                        .rounded(px(5.))
+                        .cursor_pointer()
+                        .bg(rgb(if self.page == page { p.active } else { p.side }))
+                        .hover(move |s| s.bg(rgb(p.active)))
+                        .when(self.page == page, |row| {
+                            row.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.))
+                                    .top(px(9.))
+                                    .bottom(px(9.))
+                                    .w(px(2.))
+                                    .rounded(px(2.))
+                                    .bg(rgb(p.muted)),
+                            )
+                        })
+                        .child(sidebar_icon::icon(
+                            page,
+                            if self.page == page { p.text } else { p.muted },
+                        ))
+                        .child(
                             div()
-                                .absolute()
-                                .left(px(2.))
-                                .top(px(9.))
-                                .bottom(px(9.))
-                                .w(px(2.))
-                                .rounded(px(2.))
-                                .bg(rgb(p.muted)),
+                                .text_size(px(14.))
+                                .font_weight(if self.page == page {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .child(page.title()),
                         )
-                    })
-                    .child(sidebar_icon::icon(
-                        page,
-                        if self.page == page { p.text } else { p.muted },
-                    ))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(if self.page == page {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .child(page.title()),
-                    )
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.page != page {
-                            #[cfg(target_os = "linux")]
-                            if this.organizer.actions.committing || this.manual_hold.committing {
-                                return;
-                            }
-                            if this.page == Page::Remote {
-                                this.remote.leave(window, cx);
-                            }
-                            if this.page == Page::Catalog {
-                                this.saved_catalog.refresh_confirm = false;
-                                this.saved_catalog.close_store_form();
-                            }
-                            if this.page == Page::Backups {
-                                this.saved_backup.dismiss_review();
-                            }
-                            if this.page == Page::Organizer {
-                                this.organizer.clear_preview();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.page != page {
                                 #[cfg(target_os = "linux")]
-                                this.organizer.actions.leave();
+                                if this.organizer.actions.committing || this.manual_hold.committing
+                                {
+                                    return;
+                                }
+                                if this.page == Page::Remote {
+                                    this.remote.leave(window, cx);
+                                }
+                                if this.page == Page::Catalog {
+                                    this.saved_catalog.refresh_confirm = false;
+                                    this.saved_catalog.close_store_form();
+                                }
+                                if this.page == Page::Backups {
+                                    this.saved_backup.dismiss_review();
+                                }
+                                if this.page == Page::Organizer {
+                                    this.organizer.clear_preview();
+                                    #[cfg(target_os = "linux")]
+                                    this.organizer.actions.leave();
+                                }
+                                #[cfg(target_os = "linux")]
+                                if this.page == Page::Cleanup {
+                                    this.manual_hold.leave();
+                                }
+                                if this.page == Page::History {
+                                    this.space_history.invalidate();
+                                }
+                                #[cfg(windows)]
+                                if this.page == Page::Health {
+                                    this.windows_health.leave();
+                                }
+                                #[cfg(target_os = "linux")]
+                                if this.page == Page::Health {
+                                    this.smart_review.invalidate();
+                                    this.smart_discovery.leave();
+                                    this.smart_manual = false;
+                                }
+                                #[cfg(target_os = "linux")]
+                                if this.page == Page::Duplicates {
+                                    this.duplicate_review.reset();
+                                }
+                                this.page = page;
+                                #[cfg(target_os = "linux")]
+                                if page == Page::Health {
+                                    this.find_smart_devices(cx);
+                                }
+                                this.file_inspection = None;
+                                this.categories_open = false;
+                                this.motion_epoch = this.motion_epoch.wrapping_add(1);
+                                cx.notify();
                             }
-                            #[cfg(target_os = "linux")]
-                            if this.page == Page::Cleanup {
-                                this.manual_hold.leave();
-                            }
-                            if this.page == Page::History {
-                                this.space_history.invalidate();
-                            }
-                            #[cfg(windows)]
-                            if this.page == Page::Health {
-                                this.windows_health.leave();
-                            }
-                            #[cfg(target_os = "linux")]
-                            if this.page == Page::Health {
-                                this.smart_review.invalidate();
-                                this.smart_discovery.leave();
-                                this.smart_manual = false;
-                            }
-                            #[cfg(target_os = "linux")]
-                            if this.page == Page::Duplicates {
-                                this.duplicate_review.reset();
-                            }
-                            this.page = page;
-                            #[cfg(target_os = "linux")]
-                            if page == Page::Health {
-                                this.find_smart_devices(cx);
-                            }
-                            this.file_inspection = None;
-                            this.categories_open = false;
-                            this.motion_epoch = this.motion_epoch.wrapping_add(1);
-                            cx.notify();
-                        }
-                    })),
-            );
+                        })),
+                );
+            }
         }
-        nav = nav.child(div().flex_1()).child(appearance_controls::render(
+        let nav = nav.child(links).child(appearance_controls::render(
             self,
             if self.page == Page::Remote {
                 "READ-ONLY SFTP"
