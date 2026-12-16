@@ -3900,6 +3900,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "walkdir",
+ "windows-registry",
 ]
 
 [[package]]

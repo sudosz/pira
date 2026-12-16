@@ -245,6 +245,8 @@ pub struct Workspace {
     pub tools: Vec<providers::Provider>,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
+    #[cfg(windows)]
+    pub windows_health: crate::view::windows_health::WindowsHealth,
     #[cfg(target_os = "linux")]
     pub smart_input: Entity<SearchInput>,
     #[cfg(target_os = "linux")]
@@ -372,6 +374,8 @@ impl Workspace {
             tools: providers::discover(),
             health_result: None,
             health_pending: false,
+            #[cfg(windows)]
+            windows_health: Default::default(),
             #[cfg(target_os = "linux")]
             smart_input,
             #[cfg(target_os = "linux")]

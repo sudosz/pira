@@ -6,6 +6,8 @@ mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
 mod smart_panel;
+#[cfg(windows)]
+pub(crate) mod windows_health;
 
 use crate::{
     file_filter::CATEGORIES,
@@ -2928,6 +2930,10 @@ impl Render for Workspace {
                             if this.page == Page::History {
                                 this.space_history.invalidate();
                             }
+                            #[cfg(windows)]
+                            if this.page == Page::Health {
+                                this.windows_health.leave();
+                            }
                             #[cfg(target_os = "linux")]
                             if this.page == Page::Health {
                                 this.smart_review.invalidate();
@@ -3470,7 +3476,11 @@ impl Render for Workspace {
                 {
                     body = body.child(smart_panel::render(self, p, cx));
                 }
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(windows)]
+                {
+                    body = body.child(windows_health::render(self, p, cx));
+                }
+                #[cfg(not(any(target_os = "linux", windows)))]
                 {
                     body = body.child(panel(p).child(heading("Drive diagnostics", p)).child(
                         label("SMART drive checks are currently Linux-only.", p.muted),
