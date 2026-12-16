@@ -108,16 +108,18 @@ fn reading(name: &str, value: &str, p: Palette) -> Div {
         )
 }
 
+fn nvme_endurance_detail(used: u64) -> String {
+    match used {
+        0..=99 => format!("{used}% of rated endurance used. Not a prediction of failure."),
+        255 => "Rated endurance consumed (more than 254% reported). This alone does not indicate failure.".into(),
+        _ => format!("Rated endurance consumed ({used}% reported). This alone does not indicate failure."),
+    }
+}
+
 fn nvme_endurance(facts: &Facts, p: Palette) -> Option<Div> {
     let used = facts.nvme_percentage_used?;
     let remaining = facts.estimated_nvme_endurance_remaining()?;
-    let detail = if used < 100 {
-        format!("{used}% of rated endurance used. Not a prediction of failure.")
-    } else {
-        format!(
-            "Rated endurance consumed ({used}% reported). This alone does not indicate failure."
-        )
-    };
+    let detail = nvme_endurance_detail(used);
     let summary = reading(
         "Rated endurance remaining · estimate",
         &format!("{remaining}%"),
@@ -784,6 +786,14 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endurance_saturation_is_not_an_exact_measurement() {
+        assert!(nvme_endurance_detail(3).starts_with("3% of rated endurance used."));
+        assert!(nvme_endurance_detail(125).contains("125% reported"));
+        assert!(nvme_endurance_detail(255).contains("more than 254% reported"));
+        assert!(!nvme_endurance_detail(255).contains("255%"));
+    }
 
     #[test]
     fn drive_labels_do_not_guess_when_sata_medium_is_unknown() {
