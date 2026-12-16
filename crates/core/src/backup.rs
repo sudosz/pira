@@ -1,9 +1,12 @@
 //! Explicit local encrypted backup through a trusted restic executable.
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fmt, fs, io,
+    io::Read,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -12,6 +15,9 @@ pub enum Operation<'a> {
     Init,
     Create(&'a Path),
     List,
+    RetentionPreview {
+        keep_last: u16,
+    },
     Check,
     Restore {
         snapshot: &'a str,
@@ -158,6 +164,130 @@ fn bounded_check(mut command: Command, limit: Duration) -> io::Result<()> {
     Err(error)
 }
 
+const MAX_PREVIEW_BYTES: u64 = 8 * 1024 * 1024;
+
+fn preview_output(mut command: Command, limit: Duration) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + limit;
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let (send, receive) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let output = stdout
+            .take(MAX_PREVIEW_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = send.send(output);
+    });
+    let mut collect = || {
+        let timeout = || {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "restic retention preview timed out",
+            )
+        };
+        let bytes = receive
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| timeout())??;
+        if bytes.len() as u64 > MAX_PREVIEW_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "restic retention preview exceeds its output limit",
+            ));
+        }
+        loop {
+            match child.try_wait()? {
+                Some(status) if status.success() => return Ok(bytes),
+                Some(_) => return Err(io::Error::other("restic retention preview failed")),
+                None if Instant::now() >= deadline => return Err(timeout()),
+                None => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    };
+    let result = collect();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn retention_report(bytes: &[u8], keep_last: u16) -> io::Result<Value> {
+    fn malformed() -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected restic retention preview",
+        )
+    }
+    // Older restic versions emit no JSON for a successful empty preview.
+    let raw: Vec<Value> = if bytes.iter().all(u8::is_ascii_whitespace) {
+        Vec::new()
+    } else {
+        serde_json::from_slice(bytes).map_err(|_| malformed())?
+    };
+    let mut groups = Vec::new();
+    let mut seen = HashSet::new();
+    for group in &raw {
+        let host = group
+            .get("host")
+            .and_then(Value::as_str)
+            .ok_or_else(malformed)?;
+        let paths = group
+            .get("paths")
+            .and_then(Value::as_array)
+            .ok_or_else(malformed)?;
+        if paths.is_empty()
+            || paths
+                .iter()
+                .any(|path| path.as_str().is_none_or(str::is_empty))
+        {
+            return Err(malformed());
+        }
+        let mut ids = |key| -> io::Result<Vec<&str>> {
+            let entries = group.get(key).ok_or_else(malformed)?;
+            if entries.is_null() {
+                return Ok(Vec::new());
+            }
+            entries
+                .as_array()
+                .ok_or_else(malformed)?
+                .iter()
+                .map(|entry| {
+                    let id = entry
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .ok_or_else(malformed)?;
+                    if id.len() != 64
+                        || !id
+                            .bytes()
+                            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                        || !seen.insert(id)
+                    {
+                        return Err(malformed());
+                    }
+                    Ok(id)
+                })
+                .collect()
+        };
+        let keep = ids("keep")?;
+        let candidates = ids("remove")?;
+        if keep.is_empty() || (!candidates.is_empty() && keep.len() != usize::from(keep_last)) {
+            return Err(malformed());
+        }
+        groups
+            .push(json!({ "host": host, "paths": paths, "keep": keep, "candidates": candidates }));
+    }
+    Ok(json!({
+        "mode": "retention-preview",
+        "keep_last": keep_last,
+        "group_by": ["host", "paths"],
+        "groups": groups
+    }))
+}
+
 pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
     let (mut command, repo, pass) = local_command(repository, password_file)?;
     let creating = matches!(operation, Operation::Create(_));
@@ -184,6 +314,27 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         }
         Operation::List => {
             command.arg("snapshots");
+        }
+        Operation::RetentionPreview { keep_last } => {
+            if keep_last == 0 {
+                return Err(invalid(
+                    "retention preview requires at least one kept snapshot",
+                ));
+            }
+            command
+                .args([
+                    "--no-lock",
+                    "forget",
+                    "--dry-run",
+                    "--group-by",
+                    "host,paths",
+                    "--keep-last",
+                ])
+                .arg(keep_last.to_string());
+            return retention_report(
+                &preview_output(command, Duration::from_secs(30))?,
+                keep_last,
+            );
         }
         Operation::Check => {
             command.args(["check", "--read-data"]);
@@ -252,5 +403,45 @@ mod tests {
         let error = bounded_check(blocked, Duration::from_millis(100)).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
         assert!(start.elapsed() < Duration::from_secs(3));
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn retention_requires_exact_disjoint_ids_and_a_kept_snapshot() {
+        let kept = "a".repeat(64);
+        let old = "b".repeat(64);
+        let fixture = |remove| {
+            json!([{
+                "host": "fixture", "paths": ["/demo"], "keep": [{"id": kept}], "remove": remove
+            }])
+        };
+        let encode = |value| serde_json::to_vec(&value).unwrap();
+        let valid = encode(fixture(json!([{"id": old}])));
+        let result = retention_report(&valid, 1).unwrap();
+        assert_eq!(result["groups"][0]["keep"], json!([kept]));
+        assert_eq!(result["groups"][0]["candidates"], json!([old]));
+        for invalid in [
+            encode(fixture(json!([{"id": kept}]))),
+            encode(fixture(json!([{"id": "abcd"}]))),
+            encode(
+                json!([{"host": "fixture", "paths": ["/demo"], "keep": null, "remove": [{"id": old}]}]),
+            ),
+            b"not json".to_vec(),
+        ] {
+            assert_eq!(
+                retention_report(&invalid, 1).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        assert!(retention_report(&valid, 2).is_err());
+        assert_eq!(retention_report(b"", 1).unwrap()["groups"], json!([]));
+        assert_eq!(
+            retention_report(&encode(fixture(Value::Null)), 3).unwrap()["groups"][0]["candidates"],
+            json!([])
+        );
     }
 }

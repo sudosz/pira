@@ -288,6 +288,12 @@ enum BackupAction {
         source: PathBuf,
     },
     List,
+    /// Preview which snapshots a policy would keep; never forget or prune anything.
+    RetentionPreview {
+        /// Keep the newest N snapshots in each host and source-path group.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        keep_last: u16,
+    },
     Check,
     Restore {
         snapshot: String,
@@ -565,6 +571,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 BackupAction::Init => backup::Operation::Init,
                 BackupAction::Create { source } => backup::Operation::Create(source),
                 BackupAction::List => backup::Operation::List,
+                BackupAction::RetentionPreview { keep_last } => {
+                    backup::Operation::RetentionPreview {
+                        keep_last: *keep_last,
+                    }
+                }
                 BackupAction::Check => backup::Operation::Check,
                 BackupAction::Restore {
                     snapshot,

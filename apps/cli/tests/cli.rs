@@ -167,6 +167,21 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
             .any(|entry| entry["id"] == id)
     );
 
+    let preview = json(backup(&["retention-preview", "--keep-last", "1"]));
+    assert_eq!(preview["mode"], "retention-preview");
+    assert_eq!(preview["keep_last"], 1);
+    assert_eq!(preview["group_by"], serde_json::json!(["host", "paths"]));
+    let groups = preview["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["candidates"], serde_json::json!([id]));
+    assert_eq!(groups[0]["keep"].as_array().unwrap().len(), 1);
+    assert_ne!(groups[0]["keep"][0], id);
+    assert_eq!(json(backup(&["list"])), updated);
+    assert!(fs::read_dir(repo.join("locks")).unwrap().next().is_none());
+    let invalid = backup(&["retention-preview", "--keep-last", "0"]);
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+
     let unverified = area.path().join("unverified");
     let failed = backup(&["restore", &"f".repeat(64), path(&unverified)]);
     assert!(!failed.status.success());
