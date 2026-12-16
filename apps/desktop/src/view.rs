@@ -767,6 +767,85 @@ fn folder_usage(
         ))
 }
 
+fn saved_space_chart(recent: &crate::space_history::Recent, p: Palette) -> Div {
+    use crate::space_history::{chart_samples, completeness, timestamp};
+    let (max, samples) = chart_samples(&recent.newest);
+    let heading_row = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(heading("Saved space at a glance", p))
+        .child(label(
+            max.map(|bytes| format!("Scale: 0 B to {}", human_bytes(bytes)))
+                .unwrap_or_else(|| "No complete total".into()),
+            p.muted,
+        ));
+    let first = samples.first().map(|bar| bar.point.sample.sampled_unix_ns);
+    let last = samples.last().map(|bar| bar.point.sample.sampled_unix_ns);
+    let bars = div()
+        .h(px(108.))
+        .flex()
+        .items_end()
+        .gap_1()
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .children(samples.into_iter().enumerate().map(|(index, bar)| {
+            let sample = &bar.point.sample;
+            let description = if let Some(reason) = completeness(sample) {
+                format!(
+                    "{} · Incomplete ({reason}); no total plotted",
+                    timestamp(sample.sampled_unix_ns)
+                )
+            } else {
+                format!(
+                    "{} · {} logical",
+                    timestamp(sample.sampled_unix_ns),
+                    human_bytes(sample.logical_bytes)
+                )
+            };
+            div()
+                .id(("history-chart-sample", index))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_end()
+                .justify_center()
+                .hover(move |style| style.bg(rgb(p.active)))
+                .tooltip(move |_, cx| {
+                    cx.new(|_| FullPathTip {
+                        value: description.clone(),
+                        palette: p,
+                    })
+                    .into()
+                })
+                .child(match bar.height {
+                    Some(height) => div()
+                        .w(relative(0.72))
+                        .max_w(px(32.))
+                        .h(px((height * 96.).max(2.)))
+                        .rounded(px(3.))
+                        .bg(rgb(p.text)),
+                    None => div()
+                        .w(px(5.))
+                        .h(px(5.))
+                        .mb_1()
+                        .border_1()
+                        .border_color(rgb(p.dim))
+                        .rounded(px(3.)),
+                })
+        }));
+    panel(p)
+        .child(heading_row)
+        .child(bars)
+        .child(div().flex().flex_wrap().justify_between().gap_2()
+            .when_some(first, |row, first| row.child(label(timestamp(first), p.dim)))
+            .when_some(last.filter(|last| Some(*last) != first), |row, last| row.child(label(timestamp(last), p.dim))))
+        .child(label("One column per saved sample, oldest first. A hollow mark is an incomplete sample, not zero. Uneven time gaps are not shown to scale.", p.muted))
+}
+
 fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::space_history::{Location, completeness, difference, timestamp};
     let model = &this.space_history;
@@ -883,7 +962,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             Err(error) => body.child(panel(p).child(heading("History could not be loaded", p)).child(label(*error, p.text))),
             Ok(recent) if recent.total == 0 => body.child(panel(p).child(heading("No saved samples", p))
                 .child(label("This pair has no history. Choose a different store or record a sample with the CLI.", p.muted))),
-            Ok(recent) => body.child(panel(p)
+            Ok(recent) => body.child(saved_space_chart(recent, p)).child(panel(p)
                 .child(heading("Recent samples", p))
                 .child(label(format!("Showing {} of {} · newest first", recent.newest.len(), recent.total), p.muted))
                 .child(label("Logical change compares neighboring complete samples with the same scope and store exclusion. An incomplete sample breaks the comparison.", p.muted))

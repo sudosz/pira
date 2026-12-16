@@ -26,6 +26,34 @@ impl Recent {
     }
 }
 
+/// Only complete saved totals contribute to the vertical scale.
+/// Missing samples preserve their slot and never add an invented zero.
+pub struct ChartSample<'a> {
+    pub point: &'a history::Point,
+    pub height: Option<f32>,
+}
+
+pub fn chart_samples(newest: &[history::Point]) -> (Option<u64>, Vec<ChartSample<'_>>) {
+    let complete = |point: &history::Point| {
+        let sample = &point.sample;
+        (!sample.truncated && !sample.cancelled && sample.error_count == 0)
+            .then_some(sample.logical_bytes)
+    };
+    let max = newest.iter().filter_map(complete).max();
+    let chart = newest
+        .iter()
+        .rev()
+        .map(|point| {
+            let height = complete(point).map(|bytes| match max {
+                Some(max) if max > 0 => (bytes as f64 / max as f64) as f32,
+                _ => 0.0,
+            });
+            ChartSample { point, height }
+        })
+        .collect();
+    (max, chart)
+}
+
 #[derive(Default)]
 pub struct SpaceHistory {
     pub scope: Option<PathBuf>,
@@ -330,6 +358,44 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn chart_uses_saved_order_and_does_not_scale_or_connect_partial_totals() {
+        fn point(time: u64, bytes: u64, errors: u64) -> history::Point {
+            let sample = serde_json::from_value(serde_json::json!({
+                "schema": 1, "sampled_unix_ns": time, "logical_bytes": bytes,
+                "allocated_bytes": null, "files": 1, "directories": 0, "skipped_links": 0,
+                "error_count": errors, "truncated": false, "cancelled": false,
+                "excluded_store": null
+            }))
+            .unwrap();
+            history::Point {
+                sample,
+                logical_change_bytes: None,
+            }
+        }
+        let points = [
+            point(4, 20, 0),
+            point(3, u64::MAX, 1),
+            point(2, 10, 0),
+            point(1, 0, 0),
+        ];
+        let (max, samples) = chart_samples(&points);
+        assert_eq!(max, Some(20));
+        assert_eq!(
+            samples
+                .iter()
+                .map(|bar| bar.point.sample.sampled_unix_ns)
+                .collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            samples.iter().map(|bar| bar.height).collect::<Vec<_>>(),
+            [Some(0.), Some(0.5), None, Some(1.)]
+        );
+        assert_eq!(chart_samples(&points[1..2]).0, None);
+        assert_eq!(chart_samples(&points[3..]).0, Some(0));
+    }
+
     use super::*;
     use serde_json::json;
 
