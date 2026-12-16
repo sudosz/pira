@@ -871,27 +871,57 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             Location::Store,
         ),
     ] {
-        selectors = selectors.child(
-            panel(p)
-                .flex_1()
-                .min_w(px(220.))
-                .child(heading(title, p))
-                .child(label(
-                    path.map(typography::path_label)
-                        .unwrap_or_else(|| "Not selected".into()),
-                    p.muted,
+        let section = panel(p)
+            .flex_1()
+            .min_w(px(220.))
+            .child(heading(title, p))
+            .child(label(
+                path.map(typography::path_label)
+                    .unwrap_or_else(|| "Not selected".into()),
+                p.muted,
+            ))
+            .when(ready, |section| {
+                section.child(action(
+                    id,
+                    button,
+                    p,
+                    false,
+                    move |this, _, _, cx| this.choose_history_location(location, cx),
+                    cx,
                 ))
-                .when(ready, |section| {
-                    section.child(action(
-                        id,
-                        button,
-                        p,
-                        false,
-                        move |this, _, _, cx| this.choose_history_location(location, cx),
-                        cx,
-                    ))
-                }),
-        );
+            });
+        #[cfg(target_os = "linux")]
+        let section = section.when(ready && matches!(location, Location::Scope), |section| {
+            section.when_some(
+                this.history_capture
+                    .as_ref()
+                    .filter(|capture| model.scope.as_deref() != Some(capture.root())),
+                |section, capture| {
+                    let shown_root = capture.root().to_owned();
+                    section
+                        .child(label(
+                            format!(
+                                "Last completed scan: {}",
+                                typography::path_label(&shown_root)
+                            ),
+                            p.muted,
+                        ))
+                        .child(action(
+                            "history-use-completed-scope",
+                            "Use completed scan folder",
+                            p,
+                            model.scope.is_none(),
+                            move |this, _, window, cx| {
+                                if this.use_history_capture_scope(&shown_root, cx) {
+                                    window.focus(&this.focus, cx);
+                                }
+                            },
+                            cx,
+                        ))
+                },
+            )
+        });
+        selectors = selectors.child(section);
     }
     let mut body = div().flex().flex_col().gap_4().child(selectors);
 

@@ -83,6 +83,17 @@ impl SpaceHistory {
     }
 
     #[cfg(target_os = "linux")]
+    fn select_capture_scope(&mut self, root: &std::path::Path) -> bool {
+        if self.scope.as_deref() == Some(root) {
+            return false;
+        }
+        self.invalidate();
+        self.record_notice = None;
+        self.scope = Some(root.to_owned());
+        true
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn reviewed_record(&self) -> Option<(&history::Sample, &history::RecordReview)> {
         self.record
             .as_ref()
@@ -249,6 +260,30 @@ impl Workspace {
 
 #[cfg(target_os = "linux")]
 impl Workspace {
+    pub fn use_history_capture_scope(
+        &mut self,
+        shown_root: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let model = &mut self.space_history;
+        if self.page != Page::History || self.picker_open || model.pending || model.record.is_some()
+        {
+            return false;
+        }
+        // Don't select a different folder if the completed scan changed
+        // between rendering the shortcut and activating it.
+        if self
+            .history_capture
+            .as_ref()
+            .is_some_and(|capture| capture.root() == shown_root)
+            && model.select_capture_scope(shown_root)
+        {
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
     pub fn scan_history_scope_in_overview(&mut self, cx: &mut Context<Self>) {
         if self.page != Page::History
             || self.picker_open
@@ -425,6 +460,33 @@ mod tests {
             Some("cancelled · 1 read error")
         );
         assert_eq!(difference(&incomplete), "Not comparable");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn using_completed_scan_updates_only_scope_and_invalidates_old_results() {
+        let old = PathBuf::from("/fixtures/old");
+        let new = PathBuf::from("/fixtures/current");
+        let store = PathBuf::from("/private-store");
+        let mut model = SpaceHistory {
+            scope: Some(old),
+            store: Some(store.clone()),
+            result: Some(Ok(Recent::from_points(vec![]))),
+            generation: 17,
+            record_notice: Some("Previous scope"),
+            ..SpaceHistory::default()
+        };
+        assert!(model.select_capture_scope(&new));
+        assert_eq!(model.scope.as_deref(), Some(new.as_path()));
+        assert_eq!(model.store.as_deref(), Some(store.as_path()));
+        assert!(model.result.is_none());
+        assert!(model.record_notice.is_none());
+        assert_eq!(model.generation, 18);
+
+        model.result = Some(Err("Current scope"));
+        assert!(!model.select_capture_scope(&new));
+        assert_eq!(model.generation, 18);
+        assert!(matches!(model.result, Some(Err("Current scope"))));
     }
 
     #[test]
