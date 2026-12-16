@@ -19,12 +19,24 @@ struct Sample {
     condition: Condition,
 }
 
+fn sample_age(sampled_at: u64, now: u64) -> Option<u64> {
+    if sampled_at == 0 {
+        return None;
+    }
+    now.checked_sub(sampled_at)
+        .filter(|&age| age <= EXPIRES_AFTER_SECONDS)
+}
+
+/// Whether an existing publication is recent enough for any status consumer.
+pub fn is_recent(sampled_at: Option<u64>, now: u64) -> bool {
+    sampled_at
+        .and_then(|stamp| sample_age(stamp, now))
+        .is_some()
+}
+
 impl Sample {
     fn age(self, now: u64) -> Option<u64> {
-        (self.sampled_at != 0)
-            .then(|| now.checked_sub(self.sampled_at))
-            .flatten()
-            .filter(|&age| age <= EXPIRES_AFTER_SECONDS)
+        sample_age(self.sampled_at, now)
     }
 }
 
@@ -113,6 +125,22 @@ pub fn status() -> Status {
 pub fn waybar_status() -> WaybarStatus {
     let (sample, now) = read_snapshot();
     waybar_view(sample, now)
+}
+
+#[cfg(test)]
+#[test]
+fn desktop_publication_and_cli_agree_at_expiration() {
+    let sample = Sample {
+        sampled_at: 300,
+        temperature_celsius: Some(43),
+        condition: Condition::Warning,
+    };
+    for (now, recent) in [(299, false), (300, true), (450, true), (451, false)] {
+        assert_eq!(is_recent(Some(sample.sampled_at), now), recent);
+        assert_eq!(waybar_view(Some(sample), now).class != "offline", recent);
+    }
+    assert!(!is_recent(None, 300));
+    assert!(!is_recent(Some(0), 100));
 }
 
 #[cfg(target_os = "linux")]

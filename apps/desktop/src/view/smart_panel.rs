@@ -656,15 +656,26 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     }
     if cfg!(target_os = "linux") && state.live == LiveState::Running {
         let sharing = state.status_sharing();
+        let stamp = facts
+            .filter(|facts| facts.refreshed_by_udisks)
+            .and_then(|facts| facts.cached_at_unix);
+        let recent = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_ok_and(|now| pira_core::health_status::is_recent(stamp, now.as_secs()));
         let (title, detail) = if state.status_sharing_failed {
             (
                 "Local status not published",
                 "Pira couldn’t write a private status snapshot. Live checks are still on.",
             )
-        } else if sharing {
+        } else if sharing && recent {
             (
                 "Local status published",
                 "Matching CLI: pira health-status. This doesn’t add a panel item; publishing stops when you leave Health.",
+            )
+        } else if sharing {
+            (
+                "Publishing enabled",
+                "Waiting for a fresh sample. Local tools show no recent reading until then.",
             )
         } else {
             (
