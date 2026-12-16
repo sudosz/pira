@@ -16,14 +16,60 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Restore locked Cargo downloads from native Linux CI
+        id: cargo_registry
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: platform-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Restore or seed Linux release compiler cache
+        id: release_compiler_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/pira-release-sccache
+          key: pira-sccache-v0.16.0-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/ci/linux-deps.sh') }}
       - name: Validate source before packaging
         run: |
           python3 scripts/ci/verify-tree.py
           cargo fmt --all -- --check
       - name: Install Linux compilation dependencies
         run: bash scripts/ci/linux-deps.sh package
+      - name: Install verified compiler-cache helper
+        id: sccache
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          name=sccache-v0.16.0-x86_64-unknown-linux-musl
+          archive="$RUNNER_TEMP/$name.tar.gz"
+          curl -fsSL --retry 2 --connect-timeout 8 --max-time 45 -o "$archive" \
+            "https://github.com/mozilla/sccache/releases/download/v0.16.0/$name.tar.gz"
+          printf '%s  %s\n' aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588 "$archive" | sha256sum --strict --check
+          tar -xOf "$archive" "$name/sccache" > "$RUNNER_TEMP/pira-sccache"
+          chmod 0700 "$RUNNER_TEMP/pira-sccache"
+          "$RUNNER_TEMP/pira-sccache" --version
       - name: Build locked optimized binaries
-        run: cargo build --release --locked -p pira-cli -p pira-desktop
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/pira-release-sccache
+          SCCACHE_CACHE_SIZE: 512M
+          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
+          USE_SCCACHE: ${{ steps.sccache.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          if [[ "$USE_SCCACHE" == true ]]; then
+            export RUSTC_WRAPPER="$RUNNER_TEMP/pira-sccache"
+          else
+            echo '::notice::Compiler cache helper unavailable; building without it.'
+          fi
+          start=$SECONDS
+          cargo build --release --locked -p pira-cli -p pira-desktop
+          printf 'Linux optimized build: %s s\n\n' "$((SECONDS-start))" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$USE_SCCACHE" == true ]]; then
+            if stats="$("$RUSTC_WRAPPER" --show-stats)"; then
+              printf '\x60\x60\x60\n%s\n\x60\x60\x60\n' "$stats" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
       - name: Package and record build inputs
         run: |
           set -euo pipefail

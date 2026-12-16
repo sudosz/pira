@@ -35,3 +35,14 @@ On the GitHub repository, maintainers can configure **Required cross-platform ch
 Locally run `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `python3 scripts/ci/verify-tree.py`. On Linux use `scripts/smoke-linux-desktop.sh` for a window smoke test. The Linux consumer checks the exact unsigned bundle inventory, hashes, commit and lockfile before dependency installation or use of artifacts. Run `bash scripts/ci/verify-linux-package.sh ARTIFACT_DIRECTORY FULL_COMMIT_SHA` from a matching checkout to verify the artifact and run the native smoke test without installing Pira. The separate lifecycle check uses the digest-pinned official Ubuntu image, resolves package dependencies before installing test tools, and exercises the desktop entry as an unprivileged user. It is a CI-only unsigned rehearsal on Ubuntu 24.04 amd64: not an upgrade test, not coverage for other distributions or architectures, and not permission to publish or add a one-command installer.
 
 See [offline signed release verification](release-verification.md) for the release trust contract and synthetic Linux candidate tests. The Linux package producer binds the exact committed Cargo.lock into BUILD-INFO.txt, and its independent consumer checks that binding against the committed lockfile before recording the verified inventory digest for later review. The digest is not signing or provenance attestation; unsigned CI dry runs do not satisfy the release trust contract.
+
+
+### Linux compilation caches
+
+The optimized Linux job restores Cargo's locked download cache from the native
+Linux checks. A separate bounded sccache store reuses compiler outputs for the
+same Rust toolchain, lockfile, architecture, and Linux dependency setup. Builds
+still run with `--locked`; timing and cache statistics are recorded per run.
+Neither the artifact checks nor the clean APT lifecycle use these caches. The
+lifecycle pulls the same digest-pinned Docker Official Ubuntu image from
+its AWS public mirror.
