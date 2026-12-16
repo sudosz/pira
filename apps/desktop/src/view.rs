@@ -592,6 +592,138 @@ fn chart_breadcrumbs(
         )
 }
 
+// The chart deliberately summarizes small/zero-byte branches. Keep those
+// folders reachable via a bounded set of ordinary keyboard-focusable rows.
+fn chart_folder_list(
+    root_path: &Path,
+    root: &crate::folders::Folder,
+    folders: &crate::folders::Folders,
+    this: &Workspace,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    use crate::folder_rings::drill_into;
+    let nav = &this.ring_navigation;
+    let count = root.children.len();
+    let mut section = div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .border_t_1()
+        .border_color(rgb(p.border))
+        .pt_2()
+        .child(
+            div().flex().justify_start().child(
+                chart_button(
+                    "chart-all-folders",
+                    p,
+                    |this, _, _, cx| {
+                        let nav = &mut this.ring_navigation;
+                        nav.folder_list_open = !nav.folder_list_open;
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .aria_expanded(nav.folder_list_open)
+                .aria_label(if nav.folder_list_open {
+                    "Hide indexed subfolders"
+                } else {
+                    "Browse all indexed subfolders"
+                })
+                .hover(move |style| style.bg(rgb(p.active)))
+                .child(label(
+                    if nav.folder_list_open {
+                        format!("▾  All indexed subfolders ({count})")
+                    } else {
+                        format!("▸  All indexed subfolders ({count})")
+                    },
+                    p.text,
+                )),
+            ),
+        );
+    if !nav.folder_list_open {
+        return section;
+    }
+    let (page, pages, range) = crate::folders::chart_folder_page(count, nav.folder_list_page);
+    let first = range.start;
+    for index in range {
+        let path = &root.children[index];
+        let Some(folder) = folders.get(path) else {
+            continue;
+        };
+        let title = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
+        let full_path = typography::path_label(&root_path.join(path));
+        let size = human_bytes(folder.total.bytes);
+        let target = path.clone();
+        section = section.child(
+            chart_button(
+                ("chart-list-folder", index),
+                p,
+                move |this, _, window, cx| {
+                    drill_into(this, &target, window, cx);
+                },
+                cx,
+            )
+            .w_full()
+            .when(index == first, |row| {
+                row.track_focus(&nav.folder_list_first)
+            })
+            .aria_label(format!("Open chart for {full_path}; {size} indexed"))
+            .hover(move |style| style.bg(rgb(p.active)))
+            .tooltip(move |_, cx| {
+                cx.new(|_| FullPathTip {
+                    value: full_path.clone(),
+                    palette: p,
+                })
+                .into()
+            })
+            .child(label(title, p.text).truncate().flex_1().min_w_0())
+            .child(label(size, p.muted).flex_none()),
+        );
+    }
+    if pages > 1 {
+        section = section.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .when(page > 0, |row| {
+                    row.child(
+                        chart_button(
+                            "chart-list-prev",
+                            p,
+                            move |this, _, window, cx| {
+                                this.ring_navigation.folder_list_page = page - 1;
+                                window.focus(&this.ring_navigation.folder_list_first, cx);
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                        .child(label("Previous", p.text)),
+                    )
+                })
+                .child(label(format!("Page {} of {pages}", page + 1), p.muted))
+                .when(page + 1 < pages, |row| {
+                    row.child(
+                        chart_button(
+                            "chart-list-next",
+                            p,
+                            move |this, _, window, cx| {
+                                this.ring_navigation.folder_list_page = page + 1;
+                                window.focus(&this.ring_navigation.folder_list_first, cx);
+                                cx.notify();
+                            },
+                            cx,
+                        )
+                        .child(label("Next", p.text)),
+                    )
+                }),
+        );
+    }
+    section
+}
+
 fn folder_usage(
     root_path: &Path,
     root: &crate::folders::Folder,
@@ -721,7 +853,9 @@ fn folder_usage(
         }
     }
     if root.total.bytes == 0 {
-        return block.child(list);
+        return block.child(list).when(!root.children.is_empty(), |block| {
+            block.child(chart_folder_list(root_path, root, folders, this, p, cx))
+        });
     }
     let colors = crate::folder_rings::ChartColors {
         shades,
@@ -766,9 +900,12 @@ fn folder_usage(
                 .child(list),
         )
         .child(label(
-            "The inner ring groups this folder; the outer ring shows one level deeper. Hover or use arrows to inspect; click or press Enter to open a folder.",
+            "The inner ring groups this folder; outer rings show deeper folders. Hover or use arrows to inspect; click or press Enter to open a folder.",
             p.muted,
         ))
+        .when(!root.children.is_empty(), |block| {
+            block.child(chart_folder_list(root_path, root, folders, this, p, cx))
+        })
 }
 
 fn saved_space_chart(recent: &crate::space_history::Recent, p: Palette) -> Div {

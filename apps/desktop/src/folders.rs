@@ -5,6 +5,21 @@ use std::{
 };
 
 pub const TOP_FOLDERS: usize = 6;
+const CHART_PAGE_SIZE: usize = 12;
+
+pub(crate) fn chart_folder_page(
+    count: usize,
+    requested: usize,
+) -> (usize, usize, std::ops::Range<usize>) {
+    let pages = count.div_ceil(CHART_PAGE_SIZE);
+    let page = requested.min(pages.saturating_sub(1));
+    let start = page * CHART_PAGE_SIZE;
+    (
+        page,
+        pages,
+        start..start.saturating_add(CHART_PAGE_SIZE).min(count),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SizeSummary {
@@ -120,6 +135,20 @@ mod tests {
     use std::{fs, sync::atomic::AtomicBool};
 
     #[test]
+    fn chart_pages_are_bounded_complete_and_stable() {
+        assert_eq!(chart_folder_page(0, usize::MAX), (0, 0, 0..0));
+        assert_eq!(chart_folder_page(12, 7), (0, 1, 0..12));
+        assert_eq!(chart_folder_page(25, 1), (1, 3, 12..24));
+        assert_eq!(chart_folder_page(25, usize::MAX), (2, 3, 24..25));
+        let mut paths = Vec::new();
+        for page in 0..3 {
+            paths.extend(chart_folder_page(25, page).2);
+        }
+        assert_eq!(paths, (0..25).collect::<Vec<_>>());
+        assert_eq!(chart_folder_page(usize::MAX, usize::MAX).2.end, usize::MAX);
+    }
+
+    #[test]
     fn groups_only_direct_files_and_keeps_unique_sorted_ancestors() {
         let dir = tempfile::tempdir().unwrap();
         for folder in ["b/inner", "a/empty"] {
@@ -156,6 +185,33 @@ mod tests {
         assert_eq!(root.largest[0].0, Path::new("b"));
         assert_eq!(root.largest[0].1.files, 2);
     }
+    #[test]
+    fn chart_pages_find_zero_byte_and_unranked_folders_from_the_same_scan() {
+        let tmp = tempfile::tempdir().unwrap();
+        for n in (0..25).rev() {
+            let leaf = tmp.path().join(format!("folder-{n:02}"));
+            fs::create_dir(&leaf).unwrap();
+            fs::write(
+                leaf.join("sample.txt"),
+                if n == 24 { &b""[..] } else { &b"x"[..] },
+            )
+            .unwrap();
+        }
+        let snapshot = scan(tmp.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let index = Folders::from_scan(&snapshot);
+        let root = index.get(Path::new("")).unwrap();
+        let zero = Path::new("folder-24");
+        assert_eq!(root.total.files, 25);
+        assert_eq!(root.total.bytes, 24);
+        assert!(!root.largest.iter().any(|(path, _)| path == zero));
+        let (_, _, last_page) = chart_folder_page(root.children.len(), 2);
+        assert_eq!(&root.children[last_page], &[zero.to_owned()]);
+        assert_eq!(
+            index.get(zero).unwrap().total,
+            SizeSummary { bytes: 0, files: 1 }
+        );
+    }
+
     #[test]
     fn ranked_folders_are_bounded_and_ties_stable() {
         let dir = tempfile::tempdir().unwrap();

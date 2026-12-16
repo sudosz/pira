@@ -131,6 +131,9 @@ pub(crate) struct Navigation {
     scope: PathBuf,
     epoch: u64,
     choice: usize,
+    pub(crate) folder_list_open: bool,
+    pub(crate) folder_list_page: usize,
+    pub(crate) folder_list_first: FocusHandle,
     active_pointer: Rc<Cell<bool>>,
     tips: Rc<Cell<Tips>>,
 }
@@ -142,6 +145,9 @@ impl Navigation {
             scope: PathBuf::new(),
             epoch: 0,
             choice: 0,
+            folder_list_open: false,
+            folder_list_page: 0,
+            folder_list_first: cx.focus_handle().tab_stop(true),
             active_pointer: Rc::new(Cell::new(false)),
             tips: Rc::default(),
         }
@@ -155,6 +161,7 @@ impl Navigation {
     }
 
     pub(crate) fn reset(&mut self) {
+        self.folder_list_open = false;
         self.load_scope(PathBuf::new(), 0);
     }
 
@@ -162,6 +169,7 @@ impl Navigation {
         self.scope = scope;
         self.epoch = epoch;
         self.choice = 0;
+        self.folder_list_page = 0;
         self.active_pointer.set(false);
         self.tips.set(Tips::default());
     }
