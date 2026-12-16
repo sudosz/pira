@@ -2,6 +2,8 @@ mod appearance_controls;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
 mod health_capacity;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_health;
 mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
@@ -2982,6 +2984,10 @@ impl Render for Workspace {
                                 if this.page == Page::Health {
                                     this.windows_health.leave();
                                 }
+                                #[cfg(target_os = "macos")]
+                                if this.page == Page::Health {
+                                    this.macos_health.leave();
+                                }
                                 #[cfg(target_os = "linux")]
                                 if this.page == Page::Health {
                                     this.smart_review.invalidate();
@@ -3546,11 +3552,9 @@ impl Render for Workspace {
                 {
                     body = body.child(windows_health::render(self, p, cx));
                 }
-                #[cfg(not(any(target_os = "linux", windows)))]
+                #[cfg(target_os = "macos")]
                 {
-                    body = body.child(panel(p).child(heading("Drive diagnostics", p)).child(
-                        label("SMART drive checks are currently Linux-only.", p.muted),
-                    ));
+                    body = body.child(macos_health::render(self, p, cx));
                 }
                 body = body.child(health_capacity::render(self, p, cx));
                 if let Some(coverage) = self

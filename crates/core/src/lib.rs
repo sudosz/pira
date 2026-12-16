@@ -9,6 +9,8 @@ pub mod duplicate;
 pub mod health;
 pub mod health_status;
 pub mod history;
+#[cfg(any(target_os = "macos", test))]
+pub mod macos_health;
 pub mod organize;
 pub mod packages;
 pub mod plan;

@@ -21,6 +21,10 @@ rustix = { version = "=1.1.6", features = ["fs", "process"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustix = { version = "=1.1.6", features = ["fs"] }
+roxmltree = "=0.21.3"
+
+[dev-dependencies]
+roxmltree = "=0.21.3"
 
 [target.'cfg(windows)'.dependencies]
 fs4 = { version = "=1.1.1", default-features = false }

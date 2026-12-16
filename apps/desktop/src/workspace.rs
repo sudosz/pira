@@ -249,6 +249,8 @@ pub struct Workspace {
     pub health_pending: bool,
     #[cfg(windows)]
     pub windows_health: crate::view::windows_health::WindowsHealth,
+    #[cfg(target_os = "macos")]
+    pub macos_health: crate::view::macos_health::MacosHealth,
     #[cfg(target_os = "linux")]
     pub smart_input: Entity<SearchInput>,
     #[cfg(target_os = "linux")]
@@ -380,6 +382,8 @@ impl Workspace {
             health_pending: false,
             #[cfg(windows)]
             windows_health: Default::default(),
+            #[cfg(target_os = "macos")]
+            macos_health: Default::default(),
             #[cfg(target_os = "linux")]
             smart_input,
             #[cfg(target_os = "linux")]

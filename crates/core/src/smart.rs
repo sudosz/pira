@@ -565,7 +565,7 @@ fn nvme_composite_temperature(controller: &Path) -> Option<i64> {
         .then(|| (millidegrees + 500).div_euclid(1000))
 }
 
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn capture(
     command: &mut std::process::Command,
     timeout: std::time::Duration,

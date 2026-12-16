@@ -3893,6 +3893,7 @@ dependencies = [
  "blake3",
  "caseless",
  "fs4",
+ "roxmltree",
  "rusqlite",
  "rustix",
  "serde",
