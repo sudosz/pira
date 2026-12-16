@@ -3014,7 +3014,8 @@ impl Render for Workspace {
                     .when(
                         !matches!(
                             self.page,
-                            Page::Catalog
+                            Page::Tools
+                                | Page::Catalog
                                 | Page::Backups
                                 | Page::Remote
                                 | Page::Organizer
@@ -3047,7 +3048,8 @@ impl Render for Workspace {
                     .when(
                         !matches!(
                             self.page,
-                            Page::Catalog
+                            Page::Tools
+                                | Page::Catalog
                                 | Page::Backups
                                 | Page::Remote
                                 | Page::Organizer
@@ -3076,7 +3078,8 @@ impl Render for Workspace {
             .when(
                 !matches!(
                     self.page,
-                    Page::Catalog
+                    Page::Tools
+                        | Page::Catalog
                         | Page::Backups
                         | Page::Remote
                         | Page::Organizer
@@ -3094,7 +3097,14 @@ impl Render for Workspace {
                             .py_2()
                             .border_1()
                             .border_color(rgb(p.border))
-                            .child(label("LOCATION", p.dim))
+                            .child(label(
+                                if self.page == Page::Compare {
+                                    "FIRST FOLDER"
+                                } else {
+                                    "LOCATION"
+                                },
+                                p.dim,
+                            ))
                             .child(
                                 div()
                                     .flex_1()
@@ -3341,19 +3351,18 @@ impl Render for Workspace {
                 if let Some(manual) = manual {
                     body = body.child(manual);
                 } else {
-                    #[cfg(target_os = "linux")]
-                    {
-                        body = body.child(manual_hold_panel(self, p, cx));
-                    }
-                    body = body.child(cargo_recovery_panel(self, p, cx));
                     if let Some(plan) = &self.cleanup {
                         let mut list = panel(p)
                         .child(heading(
-                            format!(
-                                "{} potential candidates · {}",
+                            if plan.candidates.is_empty() {
+                                "No cleanup suggestions in this scan".to_owned()
+                            } else {
+                                format!(
+                                "{} items to review · {}",
                                 plan.candidates.len(),
                                 human_bytes(plan.candidate_logical_bytes)
-                            ),
+                                )
+                            },
                             p,
                         ))
                         .child(label(
@@ -3386,8 +3395,14 @@ impl Render for Workspace {
                         }
                         body = body.child(list);
                     } else {
-                        body = body.child(empty("Scan a folder first.", p));
+                        body = body
+                            .child(empty("Choose a folder to look for cleanup suggestions.", p));
                     }
+                    #[cfg(target_os = "linux")]
+                    {
+                        body = body.child(manual_hold_panel(self, p, cx));
+                    }
+                    body = body.child(cargo_recovery_panel(self, p, cx));
                 }
             }
             Page::Duplicates => {
@@ -3398,7 +3413,11 @@ impl Render for Workspace {
                 if at_groups && self.scan.is_some() && self.cancel.is_none() && !self.picker_open {
                     body = body.child(div().flex().child(action(
                         "find-dupes",
-                        "Compare file content",
+                        if self.duplicates.is_some() {
+                            "Search again"
+                        } else {
+                            "Find duplicate files"
+                        },
                         p,
                         true,
                         |this, _, _, cx| this.find_duplicates(cx),
@@ -3434,6 +3453,7 @@ impl Render for Workspace {
                     body = body.child(
                         panel(p)
                             .flex_row()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
                             .child(
@@ -3455,7 +3475,7 @@ impl Render for Workspace {
                                         "Choose second folder"
                                     },
                                     p,
-                                    false,
+                                    self.compare_right.is_none(),
                                     |this, _, _, cx| this.choose_compare_folder(cx),
                                     cx,
                                 ))
@@ -3464,11 +3484,8 @@ impl Render for Workspace {
                 }
                 if let Some(rows) = &self.comparison {
                     body = body.child(compare_results(self, rows.len(), p, cx));
-                } else if self.compare_right.is_none() {
-                    body = body.child(empty(
-                        "Choose the first folder, then select a second folder to compare.",
-                        p,
-                    ));
+                } else if self.root.is_none() {
+                    body = body.child(empty("Choose a folder to start the comparison.", p));
                 }
             }
             Page::Health => {
