@@ -67,7 +67,10 @@ limit; use the CLI for longer checks.
 Use `pira backup --repository REPO --password-file FILE retention-preview --keep-last 3`
 to see the exact IDs that would be kept and the older candidates for each host
 and source-path group. It is a read-only preview: Pira does not schedule, forget,
-or prune snapshots. Run it when the repository is idle so its view is current.
+or prune snapshots. The keep list is based on snapshot order, not recoverability:
+a newer snapshot can be incomplete. Keep a known-good backup until you verify
+that the newer one restores everything you need. Run the preview when the
+repository is idle so its view is current.
 
 ### CLI quick start
 

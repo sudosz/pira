@@ -284,6 +284,7 @@ fn retention_report(bytes: &[u8], keep_last: u16) -> io::Result<Value> {
         "mode": "retention-preview",
         "keep_last": keep_last,
         "group_by": ["host", "paths"],
+        "recoverability_verification": "not_performed",
         "groups": groups
     }))
 }

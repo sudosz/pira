@@ -228,6 +228,7 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
 
     let preview = json(backup(&["retention-preview", "--keep-last", "1"]));
     assert_eq!(preview["mode"], "retention-preview");
+    assert_eq!(preview["recoverability_verification"], "not_performed");
     assert_eq!(preview["keep_last"], 1);
     assert_eq!(preview["group_by"], serde_json::json!(["host", "paths"]));
     let groups = preview["groups"].as_array().unwrap();
@@ -302,6 +303,35 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
             assert!(String::from_utf8_lossy(&incomplete.stderr).contains("incomplete snapshot"));
             let snapshots = json(backup(&["list"]));
             assert_eq!(snapshots.as_array().unwrap().len(), 3);
+            let partial_id = snapshots
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| {
+                    !updated
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|old| old["id"] == entry["id"])
+                })
+                .unwrap()["id"]
+                .as_str()
+                .unwrap();
+            let preview = json(backup(&["retention-preview", "--keep-last", "1"]));
+            assert_eq!(preview["recoverability_verification"], "not_performed");
+            assert_eq!(
+                preview["groups"][0]["keep"],
+                serde_json::json!([partial_id])
+            );
+            assert!(
+                preview["groups"][0]["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|candidate| candidate == id)
+            );
+            assert_eq!(json(backup(&["list"])), snapshots);
+            assert!(fs::read_dir(repo.join("locks")).unwrap().next().is_none());
             // Repository integrity checks stored data, not the omitted file.
             json(backup(&["check"]));
         }
