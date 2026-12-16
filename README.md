@@ -72,6 +72,15 @@ a newer snapshot can be incomplete. Keep a known-good backup until you verify
 that the newer one restores everything you need. Run the preview when the
 repository is idle so its view is current.
 
+### Add an SSH server
+
+In **Remote**, choose **+ Add server** and enter the host and SSH username.
+The port defaults to 22. Select a `known_hosts` file containing a host key
+you have independently verified. **Review server** stays offline; only
+**Connect and list** contacts the server. Direct connections use your running
+SSH agent, are session-only, and list files without writing to the server.
+Use **Import rclone profile** for existing SFTP profiles and saved bookmarks.
+
 ### CLI quick start
 
 The CLI does not require GPUI.

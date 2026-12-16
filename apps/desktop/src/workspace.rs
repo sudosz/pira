@@ -61,7 +61,7 @@ impl Page {
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "See your drives and their reported health.",
             Self::Tools => "Discover optional tools without running them.",
-            Self::Remote => "Browse a verified SFTP host without changing its files.",
+            Self::Remote => "Add an SSH server and browse its files without changing them.",
             Self::Organizer => "Preview numbered names for selected files without changing them.",
             Self::History => "Read saved totals for one folder without rescanning it.",
             Self::Catalog => "Search saved file metadata without scanning your disk.",
@@ -1229,6 +1229,9 @@ impl Workspace {
             &self.file_query,
             &self.remote.input,
             &self.remote.bookmark_name,
+            &self.remote.server_host,
+            &self.remote.server_user,
+            &self.remote.server_port,
             &self.cargo_name,
             &self.cargo_receipt,
             &self.saved_catalog.query,
@@ -1444,6 +1447,7 @@ pub fn run() {
                             }
                             Launch::Remote(config, pins) => {
                                 app.page = Page::Remote;
+                                app.remote.setup = Some(crate::remote_browser::Setup::Import);
                                 app.remote.config = Some(config);
                                 app.remote.pins = Some(pins);
                             }

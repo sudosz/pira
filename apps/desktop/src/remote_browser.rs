@@ -22,6 +22,13 @@ type Outcome<T> = Result<T, &'static str>;
 pub enum LocalFile {
     Config,
     Pins,
+    DirectPins,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Setup {
+    Direct,
+    Import,
 }
 
 fn check_local(path: &Path, kind: LocalFile) -> Outcome<()> {
@@ -37,7 +44,7 @@ fn check_local(path: &Path, kind: LocalFile) -> Outcome<()> {
             LocalFile::Config if mode & 0o077 != 0 => {
                 return Err("Choose a private rclone config, accessible only to its owner.");
             }
-            LocalFile::Pins if mode & 0o022 != 0 => {
+            LocalFile::Pins | LocalFile::DirectPins if mode & 0o022 != 0 => {
                 return Err("Choose a known_hosts file that others cannot modify.");
             }
             _ => {}
@@ -126,7 +133,7 @@ pub struct Selection {
     pub profile: String,
     pub bookmark_label: Option<String>,
     pub root: String,
-    config: PathBuf,
+    config: Option<PathBuf>,
     pins: PathBuf,
     pub connection: Arc<PreparedSftp>,
     pub folder: String,
@@ -134,6 +141,10 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn imported(&self) -> bool {
+        self.config.is_some()
+    }
+
     pub fn can_go_up(&self) -> bool {
         self.items.is_some() && self.folder != self.root && in_scope(&self.root, &self.folder)
     }
@@ -164,7 +175,7 @@ fn prepare_selection(
     }
     Ok(Selection {
         profile,
-        config,
+        config: Some(config),
         pins,
         folder: root.clone(),
         root,
@@ -175,6 +186,11 @@ fn prepare_selection(
 }
 
 pub struct RemoteBrowser {
+    pub setup: Option<Setup>,
+    pub server_host: Entity<SearchInput>,
+    pub server_user: Entity<SearchInput>,
+    pub server_port: Entity<SearchInput>,
+    pub server_pins: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub pins: Option<PathBuf>,
     pub input: Entity<SearchInput>,
@@ -192,6 +208,11 @@ pub struct RemoteBrowser {
 impl RemoteBrowser {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
         Self {
+            setup: None,
+            server_host: cx.new(|cx| SearchInput::with_placeholder(dark, "server.example.com", cx)),
+            server_user: cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. alex", cx)),
+            server_port: cx.new(|cx| SearchInput::with_placeholder(dark, "22", cx)),
+            server_pins: None,
             config: None,
             pins: None,
             input: cx
@@ -217,6 +238,11 @@ impl RemoteBrowser {
 
     pub fn leave(&mut self, window: &Window, cx: &mut Context<Workspace>) {
         self.change_profile();
+        self.setup = None;
+        self.server_pins = None;
+        for input in [&self.server_host, &self.server_user, &self.server_port] {
+            input.update(cx, |input, cx| input.reset(window, cx));
+        }
         self.profiles.clear();
         self.input.update(cx, |input, cx| input.reset(window, cx));
         self.bookmark_name
@@ -234,6 +260,62 @@ impl Workspace {
         self.page == Page::Remote && !self.picker_open && self.remote.busy.is_none()
     }
 
+    pub fn review_direct_server(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_ready()
+            || self.remote.selection.is_some()
+            || self.remote.setup != Some(Setup::Direct)
+        {
+            return;
+        }
+        let host = self.remote.server_host.read(cx).query().trim().to_owned();
+        let user = self.remote.server_user.read(cx).query().trim().to_owned();
+        let port_text = self.remote.server_port.read(cx).query().trim();
+        let port = if port_text.is_empty() {
+            Some(22)
+        } else {
+            port_text.parse::<u16>().ok().filter(|port| *port > 0)
+        };
+        let Some(port) = port else {
+            self.remote.notice = Some("Enter a port between 1 and 65535.");
+            cx.notify();
+            return;
+        };
+        let path = self.remote.input.read(cx).query();
+        let folder = if path.is_empty() { "/" } else { path }.to_owned();
+        if !folder_allowed(&folder) || host.is_empty() || user.is_empty() {
+            self.remote.notice =
+                Some("Enter a hostname, an SSH username and a valid absolute folder.");
+            cx.notify();
+            return;
+        }
+        let Some(pins) = self.remote.server_pins.clone() else {
+            self.remote.notice =
+                Some("Choose a known_hosts file containing a host key you verified independently.");
+            cx.notify();
+            return;
+        };
+        self.run_remote(
+            "Reviewing server details and host keys offline…",
+            move || {
+                check_local(&pins, LocalFile::DirectPins)?;
+                let connection = remote::prepare_sftp_agent(&host, &user, port, &pins)
+                    .map_err(|_| "Check the hostname, username and verified known_hosts file.")?;
+                Ok(Selection {
+                    profile: "SSH / SFTP".into(),
+                    bookmark_label: None,
+                    root: folder.clone(),
+                    config: None,
+                    pins,
+                    connection: Arc::new(connection),
+                    folder,
+                    items: None,
+                })
+            },
+            |state, review| state.selection = Some(review),
+            cx,
+        );
+    }
+
     pub fn choose_remote_file(&mut self, kind: LocalFile, cx: &mut Context<Self>) {
         if !self.remote_ready() || self.remote.selection.is_some() {
             return;
@@ -248,7 +330,7 @@ impl Workspace {
             prompt: Some(
                 match kind {
                     LocalFile::Config => "Choose a private rclone config",
-                    LocalFile::Pins => "Choose a verified known_hosts file",
+                    LocalFile::Pins | LocalFile::DirectPins => "Choose a verified known_hosts file",
                 }
                 .into(),
             ),
@@ -269,6 +351,7 @@ impl Workspace {
                             match kind {
                                 LocalFile::Config => this.remote.config = Some(path),
                                 LocalFile::Pins => this.remote.pins = Some(path),
+                                LocalFile::DirectPins => this.remote.server_pins = Some(path),
                             }
                         }
                     }
@@ -422,10 +505,13 @@ impl Workspace {
         let Some(review) = self.remote.selection.as_ref() else {
             return;
         };
+        let Some(config) = review.config.clone() else {
+            return;
+        };
         let label = self.remote.bookmark_name.read(cx).query().trim().to_owned();
         let item = Bookmark {
             label,
-            config: review.config.clone(),
+            config,
             pins: review.pins.clone(),
             profile: review.profile.clone(),
             root: review.root.clone(),

@@ -1,10 +1,10 @@
 use super::{Palette, action, heading, label, panel};
 use crate::{
-    remote_browser::{Browse, LocalFile, PAGE_SIZE, RemoteBrowser, Selection},
+    remote_browser::{Browse, LocalFile, PAGE_SIZE, RemoteBrowser, Selection, Setup},
     typography,
     workspace::Workspace,
 };
-use gpui::{Context, Div, div, prelude::*, rgb};
+use gpui::{Context, Div, div, prelude::*, px, rgb};
 use pira_core::human_bytes;
 use std::path::Path;
 
@@ -234,6 +234,103 @@ fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: 
     section
 }
 
+fn direct_server(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
+    let fields = [
+        ("Hostname or IP", &state.server_host),
+        ("SSH username", &state.server_user),
+        ("Port (optional)", &state.server_port),
+        ("Starting folder (optional)", &state.input),
+    ];
+    panel(p)
+        .child(heading("SSH / SFTP", p))
+        .child(label(
+            "Browse one folder at a time. This connection is not saved.",
+            p.muted,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .children(fields.into_iter().map(|(title, input)| {
+                    div()
+                        .min_w(px(180.))
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(label(title, p.text))
+                        .child(input.clone())
+                })),
+        )
+        .child(label(
+            "Authentication: use your running SSH agent. No password is stored by Pira.",
+            p.muted,
+        ))
+        .child(label(
+            "Host key: choose a known_hosts file with a key you verified independently.",
+            p.muted,
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .when(ready, |row| {
+                    row.child(action(
+                        "server-pins",
+                        "Choose host keys",
+                        p,
+                        false,
+                        |this, _, _, cx| this.choose_remote_file(LocalFile::DirectPins, cx),
+                        cx,
+                    ))
+                })
+                .child(file_label(state.server_pins.as_deref(), p.muted)),
+        )
+        .when(ready, |section| {
+            section.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "review-direct-server",
+                        "Review server",
+                        p,
+                        true,
+                        |this, _, _, cx| this.review_direct_server(cx),
+                        cx,
+                    ))
+                    .child(action(
+                        "import-server-config",
+                        "Import rclone profile",
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.remote.setup = Some(Setup::Import);
+                            this.remote.notice = None;
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .child(action(
+                        "cancel-add-server",
+                        "Back",
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.remote.setup = None;
+                            this.remote.notice = None;
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            )
+        })
+}
+
 fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
     let host = review.connection.host();
     let port = review.connection.port();
@@ -248,15 +345,17 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
         .child(full_label(&format!("Profile: {}", review.profile), p.muted))
         .when_some(review.bookmark_label.as_deref(), |section, saved| section.child(full_label(&format!("Saved host: {saved}"), p.muted)))
         .child(full_label(&format!("Host: {endpoint}"), p.text))
+        .child(full_label(&format!("Username: {}", review.connection.user()), p.text))
         .child(full_label(&format!("Folder: {}", review.folder), p.text))
-        .child(label("Each request lists one folder using the reviewed configuration and host keys. Return to profiles to reload changed settings.", p.muted))
+        .child(label("Each request lists one folder using the reviewed configuration and host keys. Go back and review again to load changed settings.", p.muted))
         .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
             .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and list" }, p, true,
                 |this, _, _, cx| this.browse_remote(Browse::Current, cx), cx))
             .when(review.can_go_up(), |row| row.child(action("remote-up", "Parent folder", p, false,
                 |this, _, _, cx| this.browse_remote(Browse::Parent, cx), cx)))
-            .child(action("remote-change", "Back to profiles", p, false, |this, _, _, cx| {
+            .child(action("remote-change", "Back to servers", p, false, |this, _, _, cx| {
                 this.remote.change_profile();
+                this.remote.setup = None;
                 cx.notify();
             }, cx))))
 }
@@ -269,15 +368,36 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         body = body.child(panel(p).child(label(note, p.text)));
     }
     let Some(review) = &state.selection else {
-        return body
-            .child(bookmarks(state, p, cx, ready))
-            .child(sources(state, p, cx, ready))
-            .when(ready && !state.profiles.is_empty(), |body| {
-                body.child(profiles(state, p, cx))
-            });
+        return match state.setup {
+            Some(Setup::Direct) => body.child(direct_server(state, p, cx, ready)),
+            Some(Setup::Import) => body
+                .child(div().flex().when(ready, |row| row.child(action(
+                    "server-back-to-direct", "Back to add server", p, false,
+                    |this, _, _, cx| {
+                        this.remote.setup = Some(Setup::Direct);
+                        this.remote.notice = None;
+                        cx.notify();
+                    }, cx,
+                ))))
+                .child(sources(state, p, cx, ready))
+                .when(ready && !state.profiles.is_empty(), |body| body.child(profiles(state, p, cx))),
+            None => body
+                .child(panel(p)
+                    .child(heading("Servers", p))
+                    .child(label("Connect to an SSH server to browse files over SFTP. No files are changed.", p.muted))
+                    .when(ready, |section| section.child(div().flex().child(action(
+                        "add-server", "+ Add server", p, true,
+                        |this, _, _, cx| {
+                            this.remote.setup = Some(Setup::Direct);
+                            this.remote.notice = None;
+                            cx.notify();
+                        }, cx,
+                    )))))
+                .child(bookmarks(state, p, cx, ready)),
+        };
     };
     body = body.child(endpoint(review, p, cx, ready));
-    if ready && review.bookmark_label.is_none() && review.items.is_none() {
+    if ready && review.imported() && review.bookmark_label.is_none() && review.items.is_none() {
         body = body.child(
             panel(p)
                 .child(heading("Save this host", p))

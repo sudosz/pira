@@ -255,6 +255,10 @@ impl PreparedSftp {
         &self.profile["host"]
     }
 
+    pub fn user(&self) -> &str {
+        &self.profile["user"]
+    }
+
     pub fn port(&self) -> u16 {
         self.profile
             .get("port")
@@ -306,6 +310,42 @@ pub fn prepare_sftp(config: &Path, name: &str, known_hosts: &Path) -> io::Result
             .ok_or_else(|| invalid("configured remote not found"))?,
         known_hosts,
     )
+}
+
+/// Review a directly entered SFTP server offline, with explicit agent authentication.
+/// No configuration file is created and no host is contacted during review.
+pub fn prepare_sftp_agent(
+    host: &str,
+    user: &str,
+    port: u16,
+    verified_pins: &Path,
+) -> io::Result<PreparedSftp> {
+    if port == 0
+        || user.is_empty()
+        || user.len() > 128
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
+    {
+        return Err(invalid("enter a valid SSH username and port"));
+    }
+    let options = Profile::from([
+        ("type".into(), "sftp".into()),
+        ("host".into(), host.into()),
+        ("user".into(), user.into()),
+        ("port".into(), port.to_string()),
+        ("key_use_agent".into(), "true".into()),
+    ]);
+    let profile = checked_sftp(options, true)?;
+    let pins = read_bounded_with_mask(verified_pins, 0o022)?;
+    if pins.is_empty() {
+        return Err(invalid("known_hosts file must contain a verified host key"));
+    }
+    Ok(PreparedSftp {
+        name: "server".into(),
+        profile,
+        pins,
+    })
 }
 
 fn prepare_profile(name: &str, profile: Profile, known_hosts: &Path) -> io::Result<PreparedSftp> {
@@ -622,5 +662,37 @@ mod tests {
             run(large, Duration::from_secs(5)).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+}
+
+#[cfg(test)]
+mod direct_agent_review_tests {
+    use super::*;
+
+    #[test]
+    fn direct_agent_review_checks_fields_and_uses_an_immutable_pin_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        let pins = d.path().join("known_hosts");
+        fs::write(&pins, b"synthetic pin bytes").unwrap();
+        let reviewed = prepare_sftp_agent("example.invalid", "alice", 2222, &pins).unwrap();
+        assert_eq!(reviewed.host(), "example.invalid");
+        assert_eq!(reviewed.user(), "alice");
+        assert_eq!(reviewed.port(), 2222);
+        assert_eq!(reviewed.profile["key_use_agent"], "true");
+        assert!(!reviewed.profile.contains_key("pass"));
+        let fingerprint = reviewed.review_fingerprint();
+        fs::write(&pins, b"replacement pin bytes").unwrap();
+        assert_eq!(reviewed.review_fingerprint(), fingerprint);
+        assert_ne!(
+            prepare_sftp_agent("example.invalid", "alice", 2222, &pins)
+                .unwrap()
+                .review_fingerprint(),
+            fingerprint
+        );
+        assert!(prepare_sftp_agent("https://example.invalid", "alice", 22, &pins).is_err());
+        assert!(prepare_sftp_agent("example.invalid", "alice\npass=x", 22, &pins).is_err());
+        assert!(prepare_sftp_agent("example.invalid", "alice", 0, &pins).is_err());
+        fs::write(&pins, b"").unwrap();
+        assert!(prepare_sftp_agent("example.invalid", "alice", 22, &pins).is_err());
     }
 }
