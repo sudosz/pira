@@ -99,7 +99,7 @@ jobs:
       - name: Summarize delivery gate
         run: |
           inventory="$(sha256sum "$RUNNER_TEMP/downloaded/SHA256SUMS")"
-          printf 'Verified the exact commit, Debian package, portable archive, and native Linux startup. These artifacts are unsigned; nothing was released.\n\nSHA256SUMS digest: `%s`\n' "${inventory%% *}" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Verified the exact commit, Debian package, portable archive, and native Linux startup. These artifacts are unsigned; nothing was released.\n\nSHA256SUMS digest: %s\n' "${inventory%% *}" >> "$GITHUB_STEP_SUMMARY"
   install-lifecycle:
     name: Test APT install, launch and purge on clean Ubuntu
     needs: consumer
