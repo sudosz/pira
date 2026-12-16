@@ -217,6 +217,15 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Preview seven future daily backup times. Does not configure or start a backup.
+    BackupSchedulePreview {
+        /// Local time of day in 24-hour HH:MM format.
+        #[arg(long)]
+        at: String,
+        /// Fixed UTC offset, for example +03:30 or -05:00. Does not follow DST.
+        #[arg(long, allow_hyphen_values = true)]
+        utc_offset: String,
+    },
     /// Manage an explicitly selected encrypted local restic repository.
     Backup {
         #[arg(long)]
@@ -600,6 +609,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let (report, success) = sync::run(&source, &destination, approve.as_deref())?;
             complete = success;
             report
+        }
+        Command::BackupSchedulePreview { at, utc_offset } => {
+            backup::preview_daily_schedule(&at, &utc_offset)?
         }
         Command::Backup {
             repository,

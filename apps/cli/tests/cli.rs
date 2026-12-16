@@ -74,6 +74,50 @@ fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
 }
 
 #[test]
+fn cli_backup_schedule_preview_is_password_free_and_does_not_write() {
+    let area = tempfile::tempdir().unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .current_dir(area.path())
+            .env("PATH", "")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let plan = json(invoke(&[
+        "backup-schedule-preview",
+        "--at",
+        "02:00",
+        "--utc-offset",
+        "-05:00",
+    ]));
+    assert_eq!(plan["configured"], false);
+    assert_eq!(plan["observes_daylight_saving_time"], false);
+    let dates = plan["next_runs"].as_array().unwrap();
+    assert_eq!(dates.len(), 7);
+    assert!(dates.iter().all(|date| {
+        date["local_time"]
+            .as_str()
+            .unwrap()
+            .ends_with("T02:00:00-05:00")
+    }));
+    assert!(dates.windows(2).all(|pair| {
+        pair[1]["unix_seconds"].as_i64().unwrap() - pair[0]["unix_seconds"].as_i64().unwrap()
+            == 86_400
+    }));
+    let invalid = invoke(&[
+        "backup-schedule-preview",
+        "--at",
+        "02:00",
+        "--utc-offset",
+        "local",
+    ]);
+    assert!(!invalid.status.success());
+    assert!(invalid.stdout.is_empty());
+    assert!(fs::read_dir(area.path()).unwrap().next().is_none());
+}
+
+#[test]
 fn cli_clean_filters_cache_hints_and_preserves_every_file() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();
