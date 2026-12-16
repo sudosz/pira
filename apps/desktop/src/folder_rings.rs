@@ -1,6 +1,6 @@
 use crate::{
     folders::{Folder, Folders},
-    ring_math::{Arc, INNER, ring_at, spans},
+    ring_math::{Arc, ring_at, ring_bands, spans},
     typography,
     workspace::{Page, Workspace},
 };
@@ -234,28 +234,44 @@ fn segments(
         direct,
         other,
     );
-    let outer: Vec<_> = result
-        .iter()
-        .flat_map(|parent| {
-            let Some(path) = &parent.path else {
-                return Vec::new();
-            };
-            let Some(folder) = folders.get(path) else {
-                return Vec::new();
-            };
-            ring_segments(
-                folder,
-                path,
-                1,
-                parent.arc,
-                |n| tint(parent.color, if n % 2 == 0 { 0xeeeeee } else { 0x131313 }),
-                direct,
-                other,
-            )
-        })
-        .collect();
+    let next_level = |parents: &[Segment], ring| {
+        parents
+            .iter()
+            .filter_map(|parent| {
+                let path = parent.path.as_deref()?;
+                let folder = folders.get(path)?;
+                if ring == 2
+                    && (parent.arc.end - parent.arc.start < MIN_GRANDCHILD_BRANCH
+                        || !folder.largest.iter().any(|(_, size)| size.bytes > 0))
+                {
+                    return None;
+                }
+                Some(ring_segments(
+                    folder,
+                    path,
+                    ring,
+                    parent.arc,
+                    |n| tint(parent.color, if n % 2 == 0 { 0xeeeeee } else { 0x131313 }),
+                    direct,
+                    other,
+                ))
+            })
+            .flatten()
+            .collect::<Vec<_>>()
+    };
+    let outer = next_level(&result, 1);
+    let deepest = next_level(&outer, 2);
     result.extend(outer);
+    result.extend(deepest);
     result
+}
+
+// Don't add a third row of almost invisible wedges to very small branches.
+// Narrow paths remain reachable by drilling into their parent.
+const MIN_GRANDCHILD_BRANCH: f64 = 0.02;
+
+fn bands(sectors: &[Segment]) -> &'static [(f64, f64)] {
+    ring_bands(sectors.last().is_some_and(|sector| sector.ring == 2))
 }
 
 fn tint(a: u32, b: u32) -> u32 {
@@ -272,6 +288,7 @@ fn hit(sectors: &[Segment], bounds: Bounds<Pixels>, mouse: Point<Pixels>) -> Opt
     }
     let offset = mouse - bounds.center();
     let (ring, turn) = ring_at(
+        bands(sectors),
         f64::from(f32::from(offset.x)) / r,
         f64::from(f32::from(offset.y)) / r,
     )?;
@@ -421,6 +438,7 @@ pub(crate) fn chart(
     } = colors;
     let sectors = Rc::new(segments(root, nav.scope(), folders, shades, direct, other));
     let count = sectors.len();
+    let ring_bands = bands(&sectors);
     let focus = nav.focus.clone();
     let keyboard_choice = nav.choice.min(count.saturating_sub(1));
     let pointer = nav.active_pointer.clone();
@@ -538,7 +556,7 @@ pub(crate) fn chart(
                     if let Some(index) = selected {
                         let segment = &for_tip[index];
                         let anchor = if keyboard {
-                            let (inner, outer) = INNER[segment.ring];
+                            let (inner, outer) = ring_bands[segment.ring];
                             spot(
                                 bounds.center(),
                                 radius(bounds) * (inner + outer) / 2.,
@@ -581,7 +599,7 @@ pub(crate) fn chart(
                     }
                     for (index, sector) in for_paint.iter().enumerate() {
                         let arc = inset(sector.arc);
-                        let (inner, outer) = INNER[sector.ring];
+                        let (inner, outer) = ring_bands[sector.ring];
                         let slices = (((arc.end - arc.start) * 96.).ceil() as usize).max(1);
                         let at = |radius: f64, n: usize| {
                             let turn = arc.start + (arc.end - arc.start) * n as f64 / slices as f64;
@@ -813,6 +831,45 @@ mod tests {
         ] {
             assert_eq!(hit(&rows, bounds, at(part, turn)), None, "{part}, {turn}");
         }
+    }
+
+    #[test]
+    fn third_ring_preserves_branch_extent_and_local_shares() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in [
+            ("Alpha/Inner/Deep/z", 30),
+            ("Alpha/Inner/local", 30),
+            ("Alpha/direct", 20),
+            ("Tiny/Inner/Deep/z", 1),
+            ("root", 19),
+        ] {
+            let file = dir.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, vec![b'x'; bytes]).unwrap();
+        }
+        let scan = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let folders = Folders::from_scan(&scan);
+        let root = folders.get(Path::new("")).unwrap();
+        let rows = segments(root, Path::new(""), &folders, [0; 6], 0, 0);
+        assert_eq!(bands(&rows).len(), 3);
+        let bounds = Bounds::new(Point::default(), size(px(300.), px(220.)));
+        let at = |part, turn| spot(bounds.center(), radius(bounds) * part, turn);
+        let third = &rows[hit(&rows, bounds, at(0.88, 0.15)).unwrap()];
+        assert_eq!(third.ring, 2);
+        assert_eq!(third.scope, Path::new("Alpha").join("Inner"));
+        assert_eq!(third.path, Some(third.scope.join("Deep")));
+        assert_eq!(third.denominator(), "parent folder");
+        assert_eq!(third.share(), "50.0%");
+        assert_eq!(
+            third.arc,
+            Arc {
+                start: 0.,
+                end: 0.3
+            }
+        );
+        assert_eq!(hit(&rows, bounds, at(0.76, 0.15)), None);
+        assert_eq!(hit(&rows, bounds, at(0.88, 0.805)), None);
+        assert_eq!(hit(&rows, bounds, at(0.88, 0.95)), None);
     }
 
     #[test]
