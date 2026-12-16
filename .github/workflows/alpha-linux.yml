@@ -85,8 +85,7 @@ jobs:
       - name: Install declared Linux runtime and smoke dependencies
         run: |
           cd "$RUNNER_TEMP/downloaded"
-          sha256sum --strict --check SHA256SUMS
-          grep -Fxq "commit=$GITHUB_SHA" BUILD-INFO.txt
+          bash "$GITHUB_WORKSPACE/scripts/ci/verify-linux-inventory.sh" "$PWD" "$GITHUB_SHA"
           bash "$GITHUB_WORKSPACE/scripts/ci/linux-deps.sh" consumer "$PWD"
       - name: Verify layout, hashes and native smoke test
         run: bash scripts/ci/verify-linux-package.sh "$RUNNER_TEMP/downloaded" "$GITHUB_SHA"

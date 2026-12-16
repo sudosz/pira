@@ -3,19 +3,15 @@ set -euo pipefail
 shopt -s nullglob
 export LC_ALL=C
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-cd -- "${1:?pass package directory}"
+directory=${1:?pass package directory}
+commit=${2:?pass the exact expected commit}
+bash "$root/scripts/ci/verify-linux-inventory.sh" "$directory" "$commit"
+cd -- "$directory"
 debs=(./*.deb)
 archives=(./*.tar.gz)
 [[ ${#debs[@]} == 1 && ${#archives[@]} == 1 ]]
-[[ $(wc -l < SHA256SUMS) == 4 ]]
-test -s Pira-Source.tar.zst
-sha256sum --strict --check SHA256SUMS
 [[ $(dpkg-deb --field "${debs[0]}" Package) == pira ]]
 [[ $(dpkg-deb --field "${debs[0]}" Architecture) == "$(dpkg --print-architecture)" ]]
-expected_commit=${2:-}
-if [[ -n "$expected_commit" ]]; then
-  grep -Fxq "commit=$expected_commit" BUILD-INFO.txt
-fi
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/deb" "$tmp/archive" "$tmp/fixture"

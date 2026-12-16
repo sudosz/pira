@@ -39,14 +39,13 @@ case "$phase" in
     ;;
   install)
     disposable_root
-    cd -- "${1:?supply the verified artifact directory}"
+    directory=${1:?supply the verified artifact directory}
     commit=${2:?supply exact commit}
-    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA.'
+    bash "$(dirname -- "${BASH_SOURCE[0]}")/verify-linux-inventory.sh" "$directory" "$commit"
+    cd -- "$directory"
     shopt -s nullglob
     packages=(./*.deb)
     [[ ${#packages[@]} == 1 ]] || fail 'Expected exactly one .deb.'
-    sha256sum --strict --check SHA256SUMS
-    grep -Fxq "commit=$commit" BUILD-INFO.txt
     [[ $(dpkg-deb --field "${packages[0]}" Package) == pira ]] || fail 'Unexpected package name.'
     [[ $(dpkg-deb --field "${packages[0]}" Architecture) == "$(dpkg --print-architecture)" ]] ||
       fail 'Package and container architectures do not match.'

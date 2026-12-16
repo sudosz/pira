@@ -52,6 +52,8 @@ jobs:
           find scripts -name '*.sh' -print0 | xargs -0 -r -n 1 bash -n
           python3 scripts/ci/verify-tree.py
           python3 scripts/ci/verify-doc-links.py
+      - name: Check unsigned Linux artifact preflight
+        run: python3 scripts/ci/test-verify-linux-inventory.py
       - name: Check offline signed release verification
         run: python3 scripts/ci/test-verify-release.py
       - name: Lint Actions workflows
