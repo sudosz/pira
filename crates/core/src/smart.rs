@@ -90,15 +90,13 @@ impl std::error::Error for ProbeError {}
 pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, ProbeError> {
     let value: Value = serde_json::from_slice(json).map_err(|_| ProbeError::ProviderFailed)?;
     // Never return provider messages: device paths and serials can be present.
-    let message_has = |needle: &str| {
+    let messages = || {
         value
             .pointer("/smartctl/messages")
             .and_then(Value::as_array)
-            .is_some_and(|list| {
-                list.iter()
-                    .filter_map(|m| m.get("string").and_then(Value::as_str))
-                    .any(|s| s.to_ascii_lowercase().contains(needle))
-            })
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.get("string").and_then(Value::as_str))
     };
     if value
         .pointer("/smartctl/exit_status")
@@ -107,12 +105,34 @@ pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, Prob
     {
         return Err(ProbeError::ProviderFailed);
     }
-    if message_has("permission denied") || message_has("operation not permitted") {
+    if messages().any(|message| {
+        let message = message.to_ascii_lowercase();
+        message.contains("permission denied") || message.contains("operation not permitted")
+    }) {
         return Err(ProbeError::PermissionDenied);
     }
     if kind == DeviceKind::Sata {
-        if exit == 3 && (message_has("standby") || message_has("sleep")) {
-            return Err(ProbeError::Sleeping);
+        if exit == 3 {
+            // smartctl's -n standby,3,5 deliberately returns 3 for a guarded
+            // check, but the generic exit code is a bitmask. Require a positive
+            // power-mode result rather than a keyword in a provider error.
+            let sleeping = match value.get("power_mode") {
+                Some(mode) => matches!(
+                    mode.get("name").and_then(Value::as_str),
+                    Some("STANDBY" | "SLEEP")
+                ),
+                None => messages().any(|message| {
+                    matches!(
+                        message.trim(),
+                        "Device is in STANDBY mode, exit(3)" | "Device is in SLEEP mode, exit(3)"
+                    )
+                }),
+            };
+            return Err(if sleeping {
+                ProbeError::Sleeping
+            } else {
+                ProbeError::ProviderFailed
+            });
         }
         if exit == 5 {
             return Err(ProbeError::UnsupportedDevice);
@@ -622,7 +642,7 @@ mod tests {
         for (exit, report, expected) in [
             (
                 3,
-                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Device is in STANDBY mode"}]}}"#,
+                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Device is in STANDBY mode, exit(3)"}]}}"#,
                 ProbeError::Sleeping,
             ),
             (
@@ -648,6 +668,44 @@ mod tests {
         }
         let facts = parse_json(br#"{"smartctl":{"exit_status":8}}"#, 8, DeviceKind::Sata).unwrap();
         assert_eq!(facts.verdict, Verdict::Failing);
+    }
+
+    #[test]
+    fn only_confirmed_ata_guard_results_are_reported_as_asleep() {
+        for (report, kind, expected) in [
+            (
+                r#"{"smartctl":{"exit_status":3},"power_mode":{"name":"STANDBY","ata_value":0}}"#,
+                DeviceKind::Sata,
+                ProbeError::Sleeping,
+            ),
+            (
+                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Device is in SLEEP mode, exit(3)"}]}}"#,
+                DeviceKind::Sata,
+                ProbeError::Sleeping,
+            ),
+            (
+                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Could not check standby"}]}}"#,
+                DeviceKind::Sata,
+                ProbeError::ProviderFailed,
+            ),
+            (
+                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Device is in STANDBY mode, exit(3)"}]},"power_mode":{"name":"ACTIVE or IDLE"}}"#,
+                DeviceKind::Sata,
+                ProbeError::ProviderFailed,
+            ),
+            (
+                r#"{"smartctl":{"exit_status":3,"messages":[{"string":"Open failed: Permission denied"}]},"power_mode":{"name":"SLEEP"}}"#,
+                DeviceKind::Sata,
+                ProbeError::PermissionDenied,
+            ),
+            (
+                r#"{"smartctl":{"exit_status":3},"power_mode":{"name":"STANDBY"}}"#,
+                DeviceKind::Nvme,
+                ProbeError::ProviderFailed,
+            ),
+        ] {
+            assert_eq!(parse_json(report.as_bytes(), 3, kind), Err(expected));
+        }
     }
 
     #[cfg(target_os = "linux")]
