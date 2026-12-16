@@ -340,10 +340,13 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 let owned_disk = device.clone();
                 // Other disks retain the same action and last result while one
                 // provider is active. Only the selected card reports progress.
-                let hold = this
-                    .smart_review
-                    .pending()
-                    .then_some("Another disk is being checked");
+                let hold = if this.smart_review.live.active() {
+                    Some("Stop live updates on the other disk before checking this disk")
+                } else {
+                    this.smart_review
+                        .pending()
+                        .then_some("Another disk is being checked")
+                };
                 let actions = div().flex().items_center().gap_2().child(check_disk(
                     ("health-check-device", index),
                     &name,

@@ -85,7 +85,7 @@ impl Review {
     }
 
     pub fn select_listed(&mut self, disk: &ListedDevice) -> bool {
-        if self.pending() {
+        if self.pending() || self.live.active() {
             return false;
         }
         let Some(path) = disk.path.to_str() else {
@@ -499,6 +499,18 @@ mod tests {
             })
         };
         assert!(review.finish_live(epoch, rev, sample()));
+        let hdd = ListedDevice {
+            path: "/dev/sda".into(),
+            kind: DeviceKind::Sata,
+            model: None,
+            capacity_bytes: None,
+            rotational: Some(true),
+        };
+        assert!(
+            !review.select_listed(&hdd),
+            "do not silently stop another disk’s live session"
+        );
+        assert_eq!(review.live, LiveState::Running);
         assert!(review.begin_live_poll(epoch).is_some());
         assert!(!review.finish_live(epoch, rev, Err(ProbeError::SystemCheckUnconfirmed)));
         assert!(matches!(review.result, Some(Ok(_))));
