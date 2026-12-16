@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Exercise unsigned archive layout and content checks without installing Pira."""
+import importlib.util
+import io
+from pathlib import Path
+import tarfile
+import unittest
+
+SCRIPTS = Path(__file__).resolve().parent
+SPEC = importlib.util.spec_from_file_location("linux_payload", SCRIPTS / "verify-linux-payload.py")
+assert SPEC is not None and SPEC.loader is not None
+PAYLOAD = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PAYLOAD)
+PREFIX = "pira-0.1.0-alpha.1-linux-amd64"
+
+
+def fixture(prefix, transform=lambda members: members):
+    members = []
+    for name in sorted(PAYLOAD.DIRECTORIES):
+        info = tarfile.TarInfo(prefix + (f"/{name}" if name else ""))
+        info.type = tarfile.DIRTYPE
+        info.mode = 0o755
+        members.append((info, b""))
+    for name in sorted(PAYLOAD.FILES):
+        source = PAYLOAD.COPIED_SOURCES.get(name)
+        data = (PAYLOAD.ROOT / source).read_bytes() if source else name.encode()
+        info = tarfile.TarInfo(f"{prefix}/{name}")
+        info.mode = 0o644 if source else 0o755
+        info.size = len(data)
+        members.append((info, data))
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for info, data in transform(members):
+            archive.addfile(info, io.BytesIO(data))
+    stream.seek(0)
+    return stream
+
+
+class LinuxPayload(unittest.TestCase):
+    def test_deb_and_portable_roots_have_equal_manifests(self):
+        deb = PAYLOAD.inspect(fixture("."), ".")
+        portable = PAYLOAD.inspect(fixture(PREFIX), PREFIX)
+        PAYLOAD.compare(portable, deb)
+
+    def test_mismatched_executable_is_rejected(self):
+        deb = PAYLOAD.inspect(fixture("."), ".")
+        portable = PAYLOAD.inspect(fixture(PREFIX), PREFIX)
+        portable["usr/bin/pira"] = b"mismatched fixture digest"
+        with self.assertRaisesRegex(ValueError, "Debian and portable files differ: usr/bin/pira"):
+            PAYLOAD.compare(portable, deb)
+
+    def test_missing_and_repeated_members(self):
+        for transform in (lambda members: members[:-1], lambda members: members + members[-1:]):
+            with self.assertRaises(ValueError):
+                PAYLOAD.inspect(fixture(PREFIX, transform), PREFIX)
+
+    def test_wrong_copied_notice_is_rejected(self):
+        def changed(members):
+            info, data = members[-1]
+            return members[:-1] + [(info, bytes([data[0] ^ 1]) + data[1:])]
+
+        with self.assertRaisesRegex(ValueError, "differs from the checkout"):
+            PAYLOAD.inspect(fixture(PREFIX, changed), PREFIX)
+
+    def test_links_or_unexpected_paths_are_rejected(self):
+        for form in ("extra", "link"):
+            def changed(members):
+                info, data = members[-1]
+                if form == "extra":
+                    info.name = f"{PREFIX}/unexpected"
+                else:
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "LICENSE"
+                    info.size = 0
+                return members[:-1] + [(info, data)]
+
+            with self.assertRaisesRegex(ValueError, "Unexpected file or archive member type"):
+                PAYLOAD.inspect(fixture(PREFIX, changed), PREFIX)
+
+    def test_wrong_owner_or_permissions_are_rejected(self):
+        for attribute, value in (("uid", 123), ("mode", 0o777)):
+            def changed(members):
+                setattr(members[-1][0], attribute, value)
+                return members
+
+            with self.assertRaises(ValueError):
+                PAYLOAD.inspect(fixture(PREFIX, changed), PREFIX)
+
+
+if __name__ == "__main__":
+    unittest.main()

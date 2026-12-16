@@ -22,11 +22,7 @@ grep -Fxq 'pira-source/.cargo/config.toml' "$tmp/source-entries"
 grep -Eq '^pira-source/vendor/[^/]+/Cargo.toml$' "$tmp/source-entries"
 tar --zstd -xOf Pira-Source.tar.zst pira-source/Cargo.lock | cmp - "$root/Cargo.lock"
 tar --zstd -xOf Pira-Source.tar.zst pira-source/LICENSE | cmp - "$root/LICENSE"
-tar -tzf "${archives[0]}" > "$tmp/entries"
-awk '
-  $0 !~ /^pira-[[:alnum:].+-]+\// || $0 ~ /(^|\/)\.\.(\/|$)/ { exit 1 }
-  END { if (NR == 0) exit 1 }
-' "$tmp/entries"
+python3 "$root/scripts/ci/verify-linux-payload.py" "${debs[0]}" "${archives[0]}"
 dpkg-deb --extract "${debs[0]}" "$tmp/deb"
 tar --no-same-owner --no-same-permissions -xzf "${archives[0]}" -C "$tmp/archive"
 unpacked=("$tmp/archive"/*/)
@@ -42,6 +38,4 @@ for tree in "$tmp/deb" "${unpacked[0]}"; do
   done
   [[ -z $(find "$tree" -type l -print -quit) ]]
 done
-cmp "$tmp/deb/usr/bin/pira" "${unpacked[0]}/usr/bin/pira"
-cmp "$tmp/deb/usr/bin/pira-desktop" "${unpacked[0]}/usr/bin/pira-desktop"
 bash "$root/scripts/smoke-linux-desktop.sh" "$tmp/deb/usr/bin/pira-desktop"
