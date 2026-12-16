@@ -1,8 +1,11 @@
-//! The device review is intentionally independent of the selected filesystem.
-use super::{Palette, action, caption, heading, label, panel};
-use crate::{typography, workspace::Workspace};
-use gpui::{Context, Div, Focusable, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
-use pira_core::smart::{DeviceKind, Facts, ProbeError, Verdict};
+//! Health dashboard. Automatic discovery never runs a hardware check.
+use super::{Palette, action, caption, heading, human_bytes, label, panel, sidebar_icon};
+use crate::{
+    typography,
+    workspace::{Page, Workspace},
+};
+use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
+use pira_core::smart::{DeviceKind, Facts, ListedDevice, ProbeError, Verdict};
 
 fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
     let allowed = this.smart_review.allow_wake;
@@ -91,43 +94,26 @@ fn verdict(facts: &Facts) -> &'static str {
     }
 }
 
-fn measurements(facts: &Facts, p: Palette) -> Div {
-    let mut card = div().flex().flex_col().gap_2();
-    card = card.child(heading(verdict(facts), p));
-    if facts.verdict == Verdict::Failing {
-        card = card.child(label("Back up important data.", p.text));
-    }
-    let readings = reading_values(facts);
-    if !readings.is_empty() {
-        let mut grid = div().flex().flex_wrap().gap_2();
-        for (name, value) in readings {
-            grid = grid.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .min_w(px(138.))
-                    .p_2()
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .rounded(px(6.))
-                    .child(label(name, p.muted))
-                    .child(
-                        label(value, p.text)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .font_features(typography::tabular()),
-                    ),
-            );
-        }
-        card = card.child(grid);
-    }
-    card = card.child(label(
-        "Reported at check time. Unreported values aren’t shown.",
-        p.dim,
-    ));
-    if facts.reported_command_errors {
-        card = card.child(label("Some measurements could not be read.", p.muted));
-    }
-    card
+fn tile(name: &str, value: &str, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(140.))
+        .gap_1()
+        .p_3()
+        .bg(rgb(p.bg))
+        .border_1()
+        .border_color(rgb(p.border))
+        .rounded(px(8.))
+        .child(label(name.to_owned(), p.muted))
+        .child(
+            label(value.to_owned(), p.text)
+                .text_size(px(23.))
+                .line_height(px(29.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .font_features(typography::tabular()),
+        )
 }
 
 fn kind_label(kind: DeviceKind) -> &'static str {
@@ -137,259 +123,429 @@ fn kind_label(kind: DeviceKind) -> &'static str {
     }
 }
 
-fn candidate_picker(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+fn display_name(device: &ListedDevice) -> &str {
+    device
+        .model
+        .as_deref()
+        .unwrap_or_else(|| kind_label(device.kind))
+}
+
+fn health_status(error: ProbeError) -> (&'static str, &'static str) {
+    match error {
+        ProbeError::Sleeping => (
+            "Drive asleep",
+            "Pira skipped SMART to avoid waking the drive. Check again when it’s active.",
+        ),
+        ProbeError::PermissionDenied => (
+            "Access denied",
+            "This account cannot read SMART on this drive. Pira won’t request administrator access.",
+        ),
+        ProbeError::ProviderUnavailable => (
+            "SMART reader unavailable",
+            "This check needs smartmontools (smartctl) installed on your system.",
+        ),
+        ProbeError::UnsupportedDevice | ProbeError::InvalidDevice => (
+            "Drive not supported",
+            "This connection doesn’t expose the checks Pira needs.",
+        ),
+        ProbeError::TimedOut => (
+            "Check timed out",
+            "The drive didn’t return telemetry in time. You can try again.",
+        ),
+        ProbeError::NoTelemetry => (
+            "No SMART data",
+            "The device didn’t report usable telemetry.",
+        ),
+        _ => (
+            "Check unavailable",
+            "No health reading was recorded. Try again if the drive is connected and active.",
+        ),
+    }
+}
+
+fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let discovery = &this.smart_discovery;
-    let mut buttons = div().flex().flex_wrap().gap_2().items_center();
-    let mut picker = div().flex().flex_col().gap_2();
-    if discovery.result.is_some() && !discovery.open {
-        return picker.child(buttons.child(action(
-            "show-smart-candidates",
-            "Show device candidates",
+    let active = this.smart_review.device.as_ref().map(|d| d.path.as_path());
+    let mut list = panel(p)
+        .child(heading("Drives", p))
+        .child(label("Direct SATA and NVMe", p.muted));
+    match discovery.result.as_ref() {
+        None => {
+            list = list.child(label("Detecting drives…", p.muted));
+        }
+        Some(Ok(devices)) if devices.is_empty() => {
+            list = list
+                .child(label("No compatible drives found.", p.text))
+                .child(label(
+                    "USB bridges, RAID and virtual disks aren’t listed here.",
+                    p.muted,
+                ));
+        }
+        Some(Err(error)) => {
+            list = list.child(label(
+                if *error == ProbeError::PermissionDenied {
+                    "Linux denied access to the drive list."
+                } else {
+                    "Couldn’t load the Linux drive list."
+                },
+                p.text,
+            ));
+        }
+        Some(Ok(_)) => {
+            for (index, device) in discovery.visible().iter().enumerate() {
+                let device = device.clone();
+                let selected = active == Some(device.path.as_path());
+                let path = typography::path_label(&device.path);
+                let subtitle = device.capacity_bytes.map_or_else(
+                    || path.to_string(),
+                    |capacity| format!("{path} · {}", human_bytes(capacity)),
+                );
+                list = list.child(
+                    div()
+                        .id(("health-drive", index))
+                        .role(Role::Button)
+                        .aria_label(format!("Select {}, {path}", display_name(&device)))
+                        .aria_toggled(if selected {
+                            Toggled::True
+                        } else {
+                            Toggled::False
+                        })
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_h(px(48.))
+                        .px_2()
+                        .py_1()
+                        .border_1()
+                        .border_color(rgb(if selected { p.focus } else { p.border }))
+                        .rounded(px(7.))
+                        .bg(rgb(if selected { p.active } else { p.bg }))
+                        .child(sidebar_icon::icon(Page::Health, p.muted))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    label(display_name(&device).to_owned(), p.text)
+                                        .truncate()
+                                        .font_weight(FontWeight::MEDIUM),
+                                )
+                                .child(label(subtitle, p.dim).truncate()),
+                        )
+                        .when(!this.smart_review.pending(), |row| {
+                            row.tab_index(0)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(rgb(p.active)))
+                                .focus_visible(move |style| style.border_color(rgb(p.text)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !selected {
+                                        this.review_found_smart_device(&device, cx);
+                                    }
+                                }))
+                        }),
+                );
+            }
+        }
+    }
+    let mut controls = div().flex().flex_wrap().items_center().gap_2();
+    if discovery.result.is_some() && !this.smart_review.pending() {
+        controls = controls.child(action(
+            "health-refresh-drives",
+            "Refresh drives",
             p,
             false,
-            |this, _, _, cx| {
-                this.smart_discovery.open = true;
-                cx.notify();
-            },
+            |this, _, _, cx| this.find_smart_devices(cx),
             cx,
-        )));
+        ));
     }
-    buttons = buttons.child(action(
-        "find-smart-candidates",
-        if discovery.result.is_some() {
-            "Refresh candidates"
-        } else {
-            "Find compatible devices"
-        },
-        p,
-        false,
-        |this, _, _, cx| this.find_smart_devices(cx),
-        cx,
-    ));
-    if discovery.pending() {
-        return picker.child(buttons.child(label("Reading Linux device metadata…", p.muted)));
+    if discovery.pages() > 1 {
+        controls = controls
+            .child(label(
+                format!("{}/{}", discovery.page + 1, discovery.pages()),
+                p.muted,
+            ))
+            .when(discovery.page > 0, |row| {
+                row.child(action(
+                    "health-previous",
+                    "Previous",
+                    p,
+                    false,
+                    |this, _, _, cx| {
+                        this.smart_discovery.change_page(-1);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            })
+            .when(discovery.page + 1 < discovery.pages(), |row| {
+                row.child(action(
+                    "health-next",
+                    "Next",
+                    p,
+                    false,
+                    |this, _, _, cx| {
+                        this.smart_discovery.change_page(1);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+            });
     }
-    let Some(result) = &discovery.result else {
-        return picker.child(buttons.child(label(
-            "Reads Linux metadata only. No SMART checks or device wakes.",
-            p.muted,
-        )));
+    list.child(controls)
+}
+
+fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let state = &this.smart_review;
+    let mut card = panel(p)
+        .flex_1()
+        .min_w_0()
+        .child(caption("DRIVE OVERVIEW", p));
+    let Some(device) = &state.device else {
+        return card
+            .child(heading("No drive selected", p))
+            .child(label(
+                if state.pending() {
+                    "The previous check is finishing."
+                } else {
+                    "Select a drive to view its details and check SMART."
+                },
+                p.muted,
+            ))
+            .child(label(
+                "Detecting drives does not run SMART or open device nodes.",
+                p.dim,
+            ));
     };
-    buttons = buttons.child(action(
-        "hide-smart-candidates",
-        "Hide candidates",
+    let found = this
+        .smart_discovery
+        .result
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|devices| devices.iter().find(|row| row.path == device.path));
+    let title = found.map_or_else(|| kind_label(device.kind), display_name);
+    let status = match (&state.result, state.pending()) {
+        (_, true) => (
+            "Checking SMART…",
+            "Waiting for telemetry from the selected drive.",
+        ),
+        (Some(Ok(facts)), _) => (
+            verdict(facts),
+            match facts.verdict {
+                Verdict::Passed => {
+                    "The drive’s SMART self-assessment passed. This is not a prediction of drive life."
+                }
+                Verdict::Failing => "Back up important data. The drive reported a SMART warning.",
+                Verdict::Unknown => "The drive did not provide a conclusive SMART verdict.",
+            },
+        ),
+        (Some(Err(error)), _) => health_status(*error),
+        (None, false) => (
+            "Not checked",
+            "No SMART measurements have been taken for this selection.",
+        ),
+    };
+    let status_ink = match (&state.result, this.dark) {
+        (Some(Ok(facts)), true) if facts.verdict == Verdict::Failing => 0xffc583,
+        (Some(Ok(facts)), false) if facts.verdict == Verdict::Failing => 0x7d420c,
+        (Some(Ok(facts)), true) if facts.verdict == Verdict::Passed => 0xa2dfb6,
+        (Some(Ok(facts)), false) if facts.verdict == Verdict::Passed => 0x23603b,
+        _ => p.text,
+    };
+    let subtitle = format!(
+        "{} · {}",
+        kind_label(device.kind),
+        typography::path_label(&device.path)
+    );
+    card = card
+        .child(
+            heading(title.to_owned(), p)
+                .text_size(px(22.))
+                .line_height(px(29.))
+                .truncate(),
+        )
+        .child(label(subtitle, p.muted))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded(px(8.))
+                .p_3()
+                .bg(rgb(p.active))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .flex_none()
+                                .rounded(px(7.))
+                                .bg(rgb(status_ink)),
+                        )
+                        .child(label(status.0, status_ink).font_weight(FontWeight::SEMIBOLD)),
+                )
+                .child(label(status.1, p.muted)),
+        );
+    let facts = state
+        .result
+        .as_ref()
+        .and_then(|result| result.as_ref().ok());
+    let readings = facts.map(reading_values).unwrap_or_default();
+    let mut metrics = div().flex().flex_wrap().gap_2();
+    for name in if device.kind == DeviceKind::Nvme {
+        ["Temperature", "Power-on hours", "NVMe percentage used"].as_slice()
+    } else {
+        ["Temperature", "Power-on hours"].as_slice()
+    } {
+        let value = readings
+            .iter()
+            .find(|(key, _)| key == name)
+            .map_or("—", |(_, value)| value);
+        let title = if *name == "NVMe percentage used" {
+            "Rated endurance used"
+        } else {
+            name
+        };
+        metrics = metrics.child(tile(title, value, p));
+    }
+    card = card.child(metrics);
+    if let Some(facts) = facts {
+        let mut attributes = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(caption("ADDITIONAL SMART DATA", p));
+        let mut count = 0;
+        for (name, value) in readings.into_iter().filter(|(name, _)| {
+            !matches!(
+                *name,
+                "Temperature" | "Power-on hours" | "NVMe percentage used"
+            )
+        }) {
+            count += 1;
+            attributes = attributes.child(label(format!("{name}: {value}"), p.muted));
+        }
+        if facts.reported_command_errors {
+            attributes = attributes.child(label("Some measurements could not be read.", p.muted));
+            count += 1;
+        }
+        if count > 0 {
+            card = card.child(attributes);
+        }
+    }
+    if !state.pending() {
+        if device.kind == DeviceKind::Nvme {
+            card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
+        }
+        card = card.child(div().flex().flex_wrap().items_center().gap_2().when_else(
+            state.can_read(),
+            |row| {
+                row.child(action(
+                    "health-check-smart",
+                    "Check SMART",
+                    p,
+                    true,
+                    |this, _, _, cx| {
+                        this.read_smart(cx);
+                    },
+                    cx,
+                ))
+            },
+            |row| row.child(label("Allow wake to check SMART.", p.muted)),
+        ));
+    }
+    card
+}
+
+pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>, compact: bool) -> Div {
+    let drives = drive_list(this, p, cx);
+    let mut dashboard = div().flex().flex_col().gap_2().child(
+        div()
+            .flex()
+            .items_start()
+            .gap_3()
+            .when(compact, |layout| layout.flex_col().items_stretch())
+            .child(drives.when(!compact, |drives| drives.w(px(245.)).flex_none()))
+            .child(drive_detail(this, p, cx)),
+    );
+    let advanced = if this.smart_manual {
+        "Hide manual entry"
+    } else {
+        "Enter device path manually"
+    };
+    dashboard = dashboard.child(div().flex().child(action(
+        "health-manual-entry",
+        advanced,
         p,
         false,
-        |this, _, window, cx| {
-            this.smart_discovery.open = false;
-            window.focus(&this.smart_input.read(cx).focus_handle(cx), cx);
+        |this, _, _, cx| {
+            this.smart_manual = !this.smart_manual;
             cx.notify();
         },
         cx,
-    ));
-    picker = picker.child(buttons);
-    let devices = match result {
-        Ok(devices) if devices.is_empty() => {
-            return picker.child(label("No compatible candidates found in Linux metadata. You can still enter a device path.", p.muted));
-        }
-        Ok(devices) => devices,
-        Err(error) => {
-            return picker.child(label(
-                if *error == ProbeError::PermissionDenied {
-                    "Linux denied access to device metadata. You can still enter an exact path."
-                } else {
-                    "Could not read Linux device metadata. You can still enter an exact path."
-                },
+    )));
+    if this.smart_manual {
+        let mut manual = panel(p)
+            .child(label(
+                "Enter a whole SATA disk or NVMe controller path, such as /dev/sda or /dev/nvme0.",
                 p.muted,
-            ));
-        }
-    };
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .p_2()
-        .bg(rgb(p.bg))
-        .border_1()
-        .border_color(rgb(p.border))
-        .rounded(px(7.))
-        .child(label(
-            format!("{} candidates · choose a path to review it", devices.len()),
-            p.muted,
-        ));
-    if discovery.pages() > 1 {
-        let mut pagination = div().flex().flex_wrap().items_center().gap_2().child(label(
-            format!("Page {} of {}", discovery.page + 1, discovery.pages()),
-            p.muted,
-        ));
-        if discovery.page > 0 {
-            pagination = pagination.child(action(
-                "previous-smart-candidates",
-                "Previous",
-                p,
-                false,
-                |this, _, window, cx| {
-                    this.smart_discovery.change_page(-1);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        if discovery.page + 1 < discovery.pages() {
-            pagination = pagination.child(action(
-                "next-smart-candidates",
-                "Next",
-                p,
-                false,
-                |this, _, window, cx| {
-                    this.smart_discovery.change_page(1);
-                    window.focus(&this.focus, cx);
-                    cx.notify();
-                },
-                cx,
-            ));
-        }
-        list = list.child(pagination);
-    }
-    for (index, device) in discovery.visible().iter().enumerate() {
-        let device = device.clone();
-        let path = typography::path_label(&device.path);
-        let accessible = format!("Review {path}, {}", kind_label(device.kind));
-        let editable = !this.smart_review.pending();
-        list = list.child(
-            div()
-                .id(("smart-candidate", index))
-                .role(Role::Button)
-                .aria_label(accessible)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .min_h(px(35.))
-                .px_2()
-                .border_1()
-                .border_color(rgb(p.border))
-                .rounded(px(5.))
-                .child(label(path, p.text).font_weight(FontWeight::MEDIUM))
-                .child(label(kind_label(device.kind), p.muted).flex_1())
-                .child(label("Review", p.muted).flex_none())
-                .when(editable, |row| {
-                    row.tab_index(0)
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(rgb(p.active)))
-                        .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.review_found_smart_device(&device, cx) {
-                                window.focus(&this.smart_input.read(cx).focus_handle(cx), cx);
-                            }
-                        }))
-                }),
-        );
-    }
-    picker.child(list)
-}
-
-pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    let state = &this.smart_review;
-    let input_has_text = !this.smart_input.read(cx).query().trim().is_empty();
-    let mut card = panel(p)
-        .child(heading("Drive diagnostics", p))
-        .child(label("Hardware-reported SMART facts, separate from filesystem capacity. Not a prediction of drive life.", p.muted))
-        .child(label("Enter a whole, directly attached SATA disk or an NVMe controller. Checking requires a system installation of smartctl.", p.muted))
-        .child(div().flex().flex_wrap().gap_2().items_center()
-            .child(div().flex_1().min_w(px(200.)).child(this.smart_input.clone()))
-            .when(input_has_text && !state.pending(), |row| row.child(action(
-                "review-device-smart", "Review device", p, false,
-                |this, _, _, cx| this.review_smart_target(cx), cx,
-            ))))
-        .child(label("No automatic checks, self-tests or administrator prompts.", p.dim))
-        .child(candidate_picker(this, p, cx));
-    if let Some(error) = state.selection_error {
-        card = card.child(label(format!("Device not selected: {error}"), p.text));
-    }
-    if state.pending() && state.device.is_none() {
-        card = card.child(label(
-            "The previous check is finishing. Its result won’t be shown.",
-            p.muted,
-        ));
-    }
-    if let Some(device) = &state.device {
-        let kind = kind_label(device.kind);
-        let mut review = div()
-            .bg(rgb(p.bg))
-            .border_1()
-            .border_color(rgb(p.border))
-            .rounded(px(7.))
-            .p_3()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(caption("SELECTED FOR THIS CHECK", p))
+            ))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
+                    .gap_2()
                     .items_center()
-                    .gap_3()
                     .child(
-                        label(typography::path_label(&device.path), p.text)
-                            .font_weight(FontWeight::SEMIBOLD),
+                        div()
+                            .flex_1()
+                            .min_w(px(160.))
+                            .child(this.smart_input.clone()),
                     )
-                    .child(label(kind, p.muted)),
-            );
-        if state.pending() {
-            review = review.child(label("Reading device-reported facts…", p.muted));
-        } else {
-            review = review.child(label(match device.kind {
-                DeviceKind::Sata => "Pira requests the standby guard and won’t request telemetry if the provider reports sleep or standby.",
-                DeviceKind::Nvme => "This check may wake the controller. Approval applies to one check only.",
-            }, p.muted));
-            if device.kind == DeviceKind::Nvme {
-                review = review.child(wake_consent(this, p, cx));
-            }
-            review = review.child(div().flex().when_else(
-                state.can_read(),
-                |row| {
-                    row.child(action(
-                        "read-device-smart",
-                        "Read SMART facts",
-                        p,
-                        true,
-                        |this, _, window, cx| {
-                            if this.read_smart(cx) {
-                                window.focus(&this.smart_input.read(cx).focus_handle(cx), cx);
-                            }
+                    .when(
+                        !this.smart_input.read(cx).query().trim().is_empty()
+                            && !this.smart_review.pending(),
+                        |row| {
+                            row.child(action(
+                                "health-select-path",
+                                "Select drive",
+                                p,
+                                false,
+                                |this, _, _, cx| this.review_smart_target(cx),
+                                cx,
+                            ))
                         },
-                        cx,
-                    ))
-                },
-                |row| {
-                    row.child(
-                        label("Read SMART facts", p.dim)
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .rounded(px(7.))
-                            .px_4()
-                            .py_2(),
-                    )
-                },
-            ));
+                    ),
+            );
+        if let Some(error) = this.smart_review.selection_error {
+            manual = manual.child(label(format!("Device not selected: {error}"), p.text));
         }
-        if let Some(result) = &state.result {
-            review = match result {
-                Ok(facts) => review.child(measurements(facts, p)),
-                Err(error) => review.child(label(format!("Not measured: {error}"), p.text)),
-            };
-        }
-        card = card.child(review);
+        dashboard = dashboard.child(manual);
     }
-    card
+    dashboard
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_telemetry_never_has_a_healthy_label() {
+        for (error, name) in [
+            (ProbeError::Sleeping, "Drive asleep"),
+            (ProbeError::PermissionDenied, "Access denied"),
+            (ProbeError::ProviderUnavailable, "SMART reader unavailable"),
+            (ProbeError::NoTelemetry, "No SMART data"),
+        ] {
+            let (title, copy) = health_status(error);
+            assert_eq!(title, name);
+            assert!(!copy.is_empty());
+        }
+    }
 
     #[test]
     fn synthetic_nvme_values_and_warning_are_presented_without_identifiers_or_fake_zero() {

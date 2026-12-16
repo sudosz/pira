@@ -1,4 +1,4 @@
-//! A metadata-only, opt-in drive candidate list. Finding never selects a device.
+//! A metadata-only drive list. Selecting a listed device never probes it.
 use crate::workspace::{Page, Workspace};
 use gpui::{AppContext, Context};
 use pira_core::smart::{self, ListedDevice, ProbeError};
@@ -10,7 +10,6 @@ pub struct Discovery {
     epoch: u64,
     worker: Option<u64>,
     pub result: Option<Result<Vec<ListedDevice>, ProbeError>>,
-    pub open: bool,
     pub page: usize,
 }
 
@@ -24,7 +23,6 @@ impl Discovery {
             return None;
         }
         self.result = None;
-        self.open = true;
         self.page = 0;
         self.worker = Some(self.epoch);
         Some(self.epoch)
@@ -42,7 +40,6 @@ impl Discovery {
 
     pub fn leave(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
-        self.open = false;
         self.result = None;
         self.page = 0;
     }
@@ -55,9 +52,6 @@ impl Discovery {
     }
 
     pub fn visible(&self) -> &[ListedDevice] {
-        if !self.open {
-            return &[];
-        }
         let devices = self.result.as_ref().and_then(|result| result.as_ref().ok());
         devices.map_or(&[], |devices| {
             let first = self.page * PAGE_SIZE;
@@ -82,11 +76,24 @@ impl Workspace {
         let Some(epoch) = self.smart_discovery.start() else {
             return;
         };
+        self.smart_review.invalidate();
         let lookup = cx.background_spawn(async { smart::list_devices() });
         cx.spawn(async move |weak, cx| {
             let result = lookup.await;
             let _ = weak.update(cx, |this, cx| {
                 this.smart_discovery.finish(epoch, result);
+                // Re-entry during an old lookup must not strand the dashboard.
+                if this.page == Page::Health {
+                    if this.smart_discovery.result.is_none() {
+                        this.find_smart_devices(cx);
+                    } else if !this.smart_manual
+                        && this.smart_review.device.is_none()
+                        && let Some(device) = this.smart_discovery.visible().first().cloned()
+                    {
+                        // Preselect the overview, not the hardware check or its wake consent.
+                        this.review_found_smart_device(&device, cx);
+                    }
+                }
                 cx.notify();
             });
         })
@@ -114,7 +121,6 @@ impl Workspace {
         self.smart_input
             .update(cx, |input, cx| input.set_exact_line(path, cx));
         self.review_smart_target(cx);
-        self.smart_discovery.open = false;
         cx.notify();
         true
     }
@@ -129,13 +135,14 @@ mod tests {
         ListedDevice {
             path: format!("/dev/nvme{index}").into(),
             kind: DeviceKind::Nvme,
+            model: None,
+            capacity_bytes: None,
         }
     }
 
     #[test]
     fn discovery_requires_a_request_and_keeps_only_current_candidates() {
         let mut discovery = Discovery::default();
-        assert!(!discovery.open);
         assert!(discovery.visible().is_empty());
         let old = discovery.start().unwrap();
         assert!(discovery.pending());
@@ -147,10 +154,6 @@ mod tests {
 
         let current = discovery.start().unwrap();
         discovery.finish(current, Ok(vec![simulated_device(1)]));
-        assert_eq!(discovery.visible(), [simulated_device(1)]);
-        discovery.open = false;
-        assert!(discovery.visible().is_empty());
-        discovery.open = true;
         assert_eq!(discovery.visible(), [simulated_device(1)]);
     }
 

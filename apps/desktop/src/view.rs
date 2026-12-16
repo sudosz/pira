@@ -2852,12 +2852,17 @@ impl Render for Workspace {
                             if this.page == Page::Health {
                                 this.smart_review.invalidate();
                                 this.smart_discovery.leave();
+                                this.smart_manual = false;
                             }
                             #[cfg(target_os = "linux")]
                             if this.page == Page::Duplicates {
                                 this.duplicate_review.reset();
                             }
                             this.page = page;
+                            #[cfg(target_os = "linux")]
+                            if page == Page::Health {
+                                this.find_smart_devices(cx);
+                            }
                             this.file_inspection = None;
                             this.categories_open = false;
                             this.motion_epoch = this.motion_epoch.wrapping_add(1);
@@ -2928,6 +2933,7 @@ impl Render for Workspace {
                                 | Page::Remote
                                 | Page::Organizer
                                 | Page::History
+                                | Page::Health
                         ) && !self.hold_panel_active()
                             && self.cancel.is_none()
                             && !self.picker_open,
@@ -2960,6 +2966,7 @@ impl Render for Workspace {
                                 | Page::Remote
                                 | Page::Organizer
                                 | Page::History
+                                | Page::Health
                         ) && !self.hold_panel_active()
                             && self.cancel.is_none()
                             && !self.picker_open
@@ -2983,7 +2990,12 @@ impl Render for Workspace {
             .when(
                 !matches!(
                     self.page,
-                    Page::Catalog | Page::Backups | Page::Remote | Page::Organizer | Page::History
+                    Page::Catalog
+                        | Page::Backups
+                        | Page::Remote
+                        | Page::Organizer
+                        | Page::History
+                        | Page::Health
                 ),
                 |layout| {
                     layout.child(
@@ -3374,6 +3386,16 @@ impl Render for Workspace {
                 }
             }
             Page::Health => {
+                #[cfg(target_os = "linux")]
+                {
+                    body = body.child(smart_panel::render(self, p, cx, compact));
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    body = body.child(panel(p).child(heading("Drive diagnostics", p)).child(
+                        label("SMART drive checks are currently Linux-only.", p.muted),
+                    ));
+                }
                 let mut capacity = panel(p)
                     .child(heading("Filesystem capacity", p))
                     .child(label("The filesystem containing the selected folder, not the size of the folder itself.", p.muted));
@@ -3439,17 +3461,24 @@ impl Render for Workspace {
                         p.muted,
                     ));
                 }
+                if let Some(root) = &self.root {
+                    capacity = capacity.child(
+                        div()
+                            .truncate()
+                            .child(label(typography::path_label(root), p.dim)),
+                    );
+                }
+                if self.cancel.is_none() && !self.picker_open {
+                    capacity = capacity.child(div().flex().child(action(
+                        "health-choose-folder",
+                        "Choose folder",
+                        p,
+                        false,
+                        |this, _, _, cx| this.choose(cx),
+                        cx,
+                    )));
+                }
                 body = body.child(capacity);
-                #[cfg(target_os = "linux")]
-                {
-                    body = body.child(smart_panel::render(self, p, cx));
-                }
-                #[cfg(not(target_os = "linux"))]
-                {
-                    body = body.child(panel(p).child(heading("Drive diagnostics", p)).child(
-                        label("SMART drive checks are currently Linux-only.", p.muted),
-                    ));
-                }
                 if let Some(coverage) = self
                     .scan
                     .as_ref()

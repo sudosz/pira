@@ -19,6 +19,11 @@ pub enum DeviceKind {
 pub struct ListedDevice {
     pub path: PathBuf,
     pub kind: DeviceKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Whole disk capacity from block metadata; NVMe controller sizes are not inferred.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -213,6 +218,24 @@ fn direct_ata(topology: &Path) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn inventory_field(path: &Path) -> Option<String> {
+    use std::{fs::File, io::Read};
+    let mut bytes = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(257)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > 256 {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?.trim();
+    // Do not display terminal controls or text direction overrides from a model field.
+    (!text.is_empty() && text.is_ascii() && !text.chars().any(char::is_control))
+        .then(|| text.to_owned())
+}
+
+#[cfg(target_os = "linux")]
 fn inventory(
     sys_class: &Path,
     mut has_node: impl FnMut(&ListedDevice) -> Result<bool, ProbeError>,
@@ -245,10 +268,30 @@ fn inventory(
             {
                 continue;
             }
-            let candidate = ListedDevice { path, kind };
-            if has_node(&candidate)? {
-                devices.push(candidate);
+            let mut candidate = ListedDevice {
+                path,
+                kind,
+                model: None,
+                capacity_bytes: None,
+            };
+            if !has_node(&candidate)? {
+                continue;
             }
+            let topology = entry.path();
+            match kind {
+                DeviceKind::Sata => {
+                    candidate.model = inventory_field(&topology.join("device/model"));
+                    // Linux sysfs reports these units as 512-byte sectors.
+                    candidate.capacity_bytes = inventory_field(&topology.join("size"))
+                        .and_then(|value| value.parse::<u64>().ok())
+                        .and_then(|sectors| sectors.checked_mul(512))
+                        .filter(|&bytes| bytes > 0);
+                }
+                DeviceKind::Nvme => {
+                    candidate.model = inventory_field(&topology.join("model"));
+                }
+            }
+            devices.push(candidate);
         }
     }
     devices.sort_unstable_by(|left, right| left.path.cmp(&right.path));
@@ -439,6 +482,10 @@ mod tests {
         for entry in ["nvme1", "nvme0", "nvme0n1"] {
             fs::create_dir(sys.join("nvme").join(entry)).unwrap();
         }
+        fs::write(sys.join("nvme/nvme0/model"), "Fixture NVMe   \n").unwrap();
+        fs::create_dir(sys.join("block/sda/device")).unwrap();
+        fs::write(sys.join("block/sda/device/model"), "  Fixture SATA\n").unwrap();
+        fs::write(sys.join("block/sda/size"), "8192\n").unwrap();
         let mut consulted = Vec::new();
         let devices = inventory(&sys, |candidate| {
             consulted.push(candidate.clone());
@@ -451,11 +498,15 @@ mod tests {
             [
                 ListedDevice {
                     path: "/dev/nvme0".into(),
-                    kind: DeviceKind::Nvme
+                    kind: DeviceKind::Nvme,
+                    model: Some("Fixture NVMe".into()),
+                    capacity_bytes: None,
                 },
                 ListedDevice {
                     path: "/dev/sda".into(),
-                    kind: DeviceKind::Sata
+                    kind: DeviceKind::Sata,
+                    model: Some("Fixture SATA".into()),
+                    capacity_bytes: Some(4_194_304),
                 },
             ],
         );

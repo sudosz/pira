@@ -59,7 +59,7 @@ impl Page {
             Self::Cleanup => "Review potential caches and build artifacts.",
             Self::Duplicates => "Find files with matching content fingerprints.",
             Self::Compare => "See how two folders differ without changing either.",
-            Self::Health => "Inspect storage capacity and see what diagnostics are available.",
+            Self::Health => "See your drives and their reported health.",
             Self::Tools => "Discover optional tools without running them.",
             Self::Remote => "Browse a verified SFTP host without changing its files.",
             Self::Organizer => "Preview numbered names for selected files without changing them.",
@@ -248,6 +248,8 @@ pub struct Workspace {
     #[cfg(target_os = "linux")]
     pub smart_input: Entity<SearchInput>,
     #[cfg(target_os = "linux")]
+    pub smart_manual: bool,
+    #[cfg(target_os = "linux")]
     pub smart_review: crate::smart_review::Review,
     #[cfg(target_os = "linux")]
     pub smart_discovery: crate::smart_discovery::Discovery,
@@ -372,6 +374,8 @@ impl Workspace {
             health_pending: false,
             #[cfg(target_os = "linux")]
             smart_input,
+            #[cfg(target_os = "linux")]
+            smart_manual: false,
             #[cfg(target_os = "linux")]
             smart_review: Default::default(),
             #[cfg(target_os = "linux")]
