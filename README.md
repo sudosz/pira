@@ -37,9 +37,9 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 | Duplicate candidate groups, Linux byte review and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
 | Light, dark and system appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
 
-**Health** reports filesystem capacity separately from disk condition. Capacity is available for selected folders on Linux and macOS and local drive paths on Windows; account quotas can affect Windows totals. On Linux the drive list reads metadata, not SMART. Select **Check drive** for a one-time read. This can wake an NVMe drive; Linux may ask for permission. SATA keeps its standby guard. You can separately start live NVMe updates while Health is open: Pira can ask Linux for access when you start, then pauses rather than showing repeated prompts if access stops. Pira does not elevate the desktop app. Without a fresh report, it can show a recent UDisks report with its age, a temperature-only reading, or an unavailable state. Estimated rated endurance is not a failure prediction. For optional local sharing, see [status integrations](docs/status-integrations.md).
+**Health** reports filesystem capacity separately from disk condition. Capacity is available for selected folders on Linux and macOS and local drive paths on Windows; account quotas can affect Windows totals. On Linux the drive list reads metadata, not SMART. Select the disk’s health-check button for a one-time read. Other disks keep their last readings until you leave Health or rescan the disk list. This can wake an NVMe drive; Linux may ask for permission. SATA keeps its standby guard. You can separately start live NVMe updates while Health is open: Pira can ask Linux for access when you start, then pauses rather than showing repeated prompts if access stops. Pira does not elevate the desktop app. Without a fresh report, it can show a recent UDisks report with its age, a temperature-only reading, or an unavailable state. Estimated rated endurance is not a failure prediction. For optional local sharing, see [status integrations](docs/status-integrations.md).
 
-Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview shows a two-ring map of the largest indexed folders and subfolders in the current chart scope. Click a folder segment, or focus the chart and press Enter on a highlighted folder, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview maps up to three levels of the largest indexed folders in the current chart scope. Click a folder segment, or focus the chart and press Enter on a highlighted folder, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Expand **All indexed subfolders** to open a child too small for its own chart segment. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
 ### Back up and restore locally
 
@@ -113,26 +113,28 @@ An optional Linux-only `pira smart /dev/sdX` command reads a directly attached S
 
 ### Browse a remote folder
 
-In **Remote**, choose a trusted plain rclone config and a previously verified
-`known_hosts` file. You can also preselect them with
-`pira-desktop --remote CONFIG KNOWN_HOSTS`. On Unix the config must be private
-(owner access only) and the host keys file must not be group- or world-writable.
-Windows ACLs are not validated. Both inputs must be regular, non-symlink files.
+In **Remote**, open **+ Add server**. Enter a hostname or IP and your SSH
+username, then choose a local `known_hosts` file containing a key you verified
+independently. Direct connections use your running SSH agent. Open **Advanced**
+for a non-default port or starting folder. Use **Import rclone profile** for
+an existing trusted plain config, or start with
+`pira-desktop --remote CONFIG KNOWN_HOSTS`. On Unix the imported config must
+be owner-only and the host keys file must not be group- or world-writable.
+Windows ACLs are not validated. Both files must be regular, not symlinks.
 
-**List profiles** and **Review** are local. Only supported direct SFTP profiles
-appear. Start at `/` or enter an absolute path such as `/home/alex`. Review the
-host, port and folder, then **Connect and list**. Each open, parent or refresh
-request uses rclone on PATH (tested with 1.76.0) to read just one directory with the reviewed settings
-and host keys. Return to profiles to reread changed settings. Responses over
-8 MiB or 4,096 entries are refused, not shown as complete.
+Review is offline. Check the host, account, port and folder, then choose
+**Connect and list** when ready. Each open, parent or refresh reads one
+directory through rclone on PATH (tested with 1.76.0). The browser will not
+navigate above the reviewed folder; the server account, not Pira, enforces
+filesystem confinement. Lists over 8 MiB or 4,096 entries are refused rather
+than displayed as complete.
 
-Before connecting, give the reviewed host a name and choose **Save bookmark**.
-**Load bookmarks** and **Review saved host** stay offline. Pira saves only the
-local file references, profile name, starting folder and a fingerprint that
-binds the reviewed host, account and host keys. It does not copy credentials or
-keys. A changed host, account or host-key file requires independent verification
-and a fresh bookmark. The browser stays at or below the reviewed folder; actual
-filesystem confinement is enforced by the server account, not by Pira.
+Before connecting, optionally name the reviewed server and choose **Save
+bookmark**. Pira saves the starting folder, a reference to the host keys file,
+a trust fingerprint, and either the direct address and username or a reference
+to the imported profile. It does not copy credentials or host keys.
+**Load bookmarks** and **Review saved host** do not connect. Changed server
+identity or key files require independent verification and a fresh bookmark.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
 
