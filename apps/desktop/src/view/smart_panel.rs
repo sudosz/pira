@@ -244,40 +244,23 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             for (index, device) in discovery.visible().iter().enumerate() {
                 let device = device.clone();
                 if active == Some(device.path.as_path()) {
-                    strip = strip.child(drive_detail(this, p, cx).flex_1().min_w(px(280.)));
+                    strip = strip.child(drive_detail(this, p, cx));
                     continue;
                 }
                 let name = display_name(&device).to_owned();
                 let path = typography::path_label(&device.path);
                 let identity = format!("{} · {path}", media_label(&device));
-                strip = strip.child(
-                    panel(p)
-                        .flex_1()
-                        .min_w(px(280.))
-                        .p_4()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(sidebar_icon::icon(Page::Health, p.dim))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .child(heading(name, p).truncate())
-                                        .child(label(identity, p.dim).truncate()),
-                                ),
-                        )
-                        .child(label("Check to see the drive’s status.", p.muted))
-                        .when(!this.smart_review.pending(), |card| {
-                            card.child(action(
+                let actions =
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(!this.smart_review.pending(), |row| {
+                            row.child(action(
                                 ("health-check-device", index),
                                 "Check drive",
                                 p,
-                                false,
+                                true,
                                 move |this, _, _, cx| {
                                     if this.review_found_smart_device(&device, cx) {
                                         this.read_smart(cx);
@@ -285,10 +268,21 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                                 },
                                 cx,
                             ))
-                        })
+                            .child(div().size(px(34.)).flex_none())
+                        });
+                strip = strip.child(
+                    drive_card(p)
+                        .child(drive_header(name, identity, actions, p))
+                        .child(drive_divider(p))
+                        .child(drive_status(
+                            "Not checked",
+                            "Run a check to see what this drive reports.",
+                            p.text,
+                            p,
+                        ))
                         .when(
                             device_kind_may_wake(discovery.visible()[index].kind),
-                            |card| card.child(label("May wake the SSD.", p.dim)),
+                            |card| card.child(label("Checking may wake the SSD.", p.dim)),
                         ),
                 );
             }
@@ -337,6 +331,49 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     }
 }
 
+fn drive_card(p: Palette) -> Div {
+    panel(p).flex_1().min_w(px(280.)).p_4()
+}
+
+fn drive_header(title: String, identity: String, actions: Div, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(sidebar_icon::icon(Page::Health, p.dim))
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(100.))
+                .flex()
+                .flex_col()
+                .child(heading(title, p).truncate())
+                .child(label(identity, p.dim).truncate()),
+        )
+        .child(actions.flex_none())
+}
+
+fn drive_divider(p: Palette) -> Div {
+    div().h(px(1.)).w_full().bg(rgb(p.border))
+}
+
+fn drive_status(status: &str, detail: &str, ink: u32, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().size(px(7.)).flex_none().rounded_full().bg(rgb(ink)))
+                .child(label(status.to_owned(), ink).font_weight(FontWeight::SEMIBOLD)),
+        )
+        .child(label(detail.to_owned(), p.muted))
+}
+
 fn sharing_copy(
     live_running: bool,
     sharing: bool,
@@ -373,7 +410,7 @@ fn sharing_copy(
 
 fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.smart_review;
-    let mut card = panel(p).min_w_0().p_5();
+    let mut card = drive_card(p);
     let Some(device) = &state.device else {
         return card.child(heading("Drive overview", p)).child(label(
             if state.pending() {
@@ -458,27 +495,10 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .as_ref()
         .and_then(|result| result.as_ref().ok());
     let readings = facts.map(reading_values).unwrap_or_default();
-    let primary = div()
+    let actions = div()
         .flex()
-        .flex_wrap()
         .items_center()
-        .justify_between()
-        .gap_3()
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_w(px(210.))
-                .child(
-                    heading(title.to_owned(), p)
-                        .text_size(px(27.))
-                        .line_height(px(33.))
-                        .truncate(),
-                )
-                .child(label(subtitle, p.muted)),
-        )
+        .gap_2()
         .when(
             primary_check_visible(
                 matches!(&state.result, Some(Ok(_))),
@@ -491,38 +511,16 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                     "Check drive",
                     p,
                     true,
-                    |this, _, _, cx| {
-                        this.read_smart(cx);
-                    },
+                    |this, _, _, cx| this.read_smart(cx),
                     cx,
                 ))
             },
         )
         .child(drive_options(this, device.kind, facts, &readings, p, cx));
     card = card
-        .child(primary)
-        .child(div().h(px(1.)).w_full().bg(rgb(p.border)))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .size(px(7.))
-                                .flex_none()
-                                .rounded(px(7.))
-                                .bg(rgb(status_ink)),
-                        )
-                        .child(label(status.0, status_ink).font_weight(FontWeight::SEMIBOLD)),
-                )
-                .child(label(status.1, p.muted)),
-        );
+        .child(drive_header(title.to_owned(), subtitle, actions, p))
+        .child(drive_divider(p))
+        .child(drive_status(status.0, status.1, status_ink, p));
     if device.kind == DeviceKind::Nvme
         && primary_check_visible(
             matches!(&state.result, Some(Ok(_))),
@@ -531,7 +529,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         )
     {
         card = card.child(label(
-            "Check drive reads this SSD once. It can wake the drive; Linux may ask for permission.",
+            "Checking may wake the SSD. Linux may ask for permission.",
             p.dim,
         ));
     }
