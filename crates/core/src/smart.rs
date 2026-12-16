@@ -59,6 +59,16 @@ pub struct Facts {
     pub refreshed_by_udisks: bool,
 }
 
+impl Facts {
+    /// Estimated unused portion of the manufacturer's rated NVMe endurance.
+    /// Neither missing wear data nor the drive verdict is a percentage.
+    pub fn estimated_nvme_endurance_remaining(&self) -> Option<u64> {
+        self.nvme_percentage_used
+            .filter(|&used| used <= u8::MAX.into())
+            .map(|used| 100_u64.saturating_sub(used))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeError {
     UnsupportedPlatform,
@@ -634,6 +644,26 @@ pub fn read_device(_path: &Path, _allow_wake: bool) -> Result<Facts, ProbeError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nvme_endurance_is_not_a_health_score_or_a_guess() {
+        let mut facts = parse_json(
+            br#"{"smartctl":{"exit_status":0},"smart_status":{"passed":false},"nvme_smart_health_information_log":{"percentage_used":3}}"#,
+            0, DeviceKind::Nvme,
+        ).unwrap();
+        assert_eq!(facts.estimated_nvme_endurance_remaining(), Some(97));
+        assert_eq!(facts.verdict, Verdict::Failing);
+        facts.nvme_percentage_used = Some(0);
+        assert_eq!(facts.estimated_nvme_endurance_remaining(), Some(100));
+        for used in [100, 125, 255] {
+            facts.nvme_percentage_used = Some(used);
+            assert_eq!(facts.estimated_nvme_endurance_remaining(), Some(0));
+        }
+        for unavailable in [None, Some(256)] {
+            facts.nvme_percentage_used = unavailable;
+            assert_eq!(facts.estimated_nvme_endurance_remaining(), None);
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

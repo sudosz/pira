@@ -108,6 +108,47 @@ fn reading(name: &str, value: &str, p: Palette) -> Div {
         )
 }
 
+fn nvme_endurance(facts: &Facts, p: Palette) -> Option<Div> {
+    let used = facts.nvme_percentage_used?;
+    let remaining = facts.estimated_nvme_endurance_remaining()?;
+    let detail = if used < 100 {
+        format!("{used}% of rated endurance used. Not a prediction of failure.")
+    } else {
+        format!(
+            "Rated endurance consumed ({used}% reported). This alone does not indicate failure."
+        )
+    };
+    let summary = reading(
+        "Rated endurance remaining · estimate",
+        &format!("{remaining}%"),
+        p,
+    );
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .min_w_0()
+            .max_w(px(410.))
+            .child(summary)
+            .child(
+                div()
+                    .w_full()
+                    .h(px(4.))
+                    .bg(rgb(p.active))
+                    .overflow_hidden()
+                    .rounded(px(2.))
+                    .child(
+                        div()
+                            .h_full()
+                            .w(relative(remaining as f32 / 100.))
+                            .bg(rgb(p.text)),
+                    ),
+            )
+            .child(label(detail, p.dim)),
+    )
+}
+
 fn kind_label(kind: DeviceKind) -> &'static str {
     match kind {
         DeviceKind::Sata => "SATA disk",
@@ -537,7 +578,6 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let mut count = 0;
     for (name, value) in &readings {
         let title = match *name {
-            "NVMe percentage used" => "Rated endurance used",
             "Temperature" | "Power-on hours" => *name,
             _ => continue,
         };
@@ -548,6 +588,11 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         card = card.child(metrics);
     }
     if let Some(facts) = facts {
+        if device.kind == DeviceKind::Nvme
+            && let Some(endurance) = nvme_endurance(facts, p)
+        {
+            card = card.child(endurance);
+        }
         let mut attributes = div()
             .flex()
             .flex_col()
