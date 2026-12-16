@@ -50,6 +50,7 @@ pub struct Review {
     status_publisher: Option<pira_core::health_status::Publisher>,
     pub status_sharing_failed: bool,
     pub sharing_options_open: bool,
+    pub drive_options_open: bool,
     pub device: Option<Device>,
     pub selection_error: Option<ProbeError>,
     pub result: Option<Result<Facts, ProbeError>>,
@@ -71,6 +72,7 @@ impl Review {
         self.revision = self.revision.wrapping_add(1);
         self.device = None;
         self.sharing_options_open = false;
+        self.drive_options_open = false;
         self.selection_error = None;
         self.result = None;
         // Do not start another provider while a discarded check is draining.
@@ -292,6 +294,13 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn toggle_smart_drive_options(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health && self.smart_review.device.is_some() {
+            self.smart_review.drive_options_open = !self.smart_review.drive_options_open;
+            cx.notify();
+        }
+    }
+
     pub fn toggle_smart_sharing_options(&mut self, cx: &mut Context<Self>) {
         if self.page == Page::Health {
             self.smart_review.sharing_options_open = !(self.smart_review.sharing_options_open
@@ -488,8 +497,10 @@ mod tests {
         review.edit("/dev/nvme17");
         review.review();
         review.sharing_options_open = true;
+        review.drive_options_open = true;
         review.edit("/dev/nvme18");
         assert!(!review.sharing_options_open);
+        assert!(!review.drive_options_open);
         assert!(!review.pending());
         assert!(!review.status_sharing());
     }

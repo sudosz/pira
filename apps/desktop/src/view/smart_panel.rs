@@ -1,5 +1,5 @@
 //! Health dashboard. Automatic discovery never runs a hardware check.
-use super::{Palette, action, caption, heading, human_bytes, label, panel, sidebar_icon};
+use super::{Palette, action, caption, heading, label, panel, sidebar_icon};
 use crate::smart_review::LiveState;
 use crate::{
     typography,
@@ -172,6 +172,14 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
     }
 }
 
+fn device_kind_may_wake(kind: DeviceKind) -> bool {
+    kind == DeviceKind::Nvme
+}
+
+fn primary_check_visible(has_report: bool, pending: bool, live_active: bool) -> bool {
+    !has_report && !pending && !live_active
+}
+
 fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let discovery = &this.smart_discovery;
     let active = this.smart_review.device.as_ref().map(|d| d.path.as_path());
@@ -179,28 +187,30 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     if discovery.result.is_some() && !this.smart_review.pending() {
         controls = controls.child(action(
             "health-refresh-drives",
-            "Refresh",
+            "Rescan drives",
             p,
             false,
             |this, _, _, cx| this.find_smart_devices(cx),
             cx,
         ));
     }
-    controls = controls.child(action(
-        "health-manual-entry",
-        if this.smart_manual {
-            "Hide manual entry"
-        } else {
-            "Manual entry"
-        },
-        p,
-        false,
-        |this, _, _, cx| {
-            this.smart_manual = !this.smart_manual;
-            cx.notify();
-        },
-        cx,
-    ));
+    if this.smart_manual || discovery.visible().is_empty() {
+        controls = controls.child(action(
+            "health-manual-entry",
+            if this.smart_manual {
+                "Hide manual entry"
+            } else {
+                "Manual entry"
+            },
+            p,
+            false,
+            |this, _, _, cx| {
+                this.smart_manual = !this.smart_manual;
+                cx.notify();
+            },
+            cx,
+        ));
+    }
     let top = div()
         .flex()
         .flex_wrap()
@@ -226,75 +236,57 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             },
             p.text,
         )),
-        Some(Ok(devices)) => {
-            let mut strip = div().flex().flex_wrap().gap_2();
+        Some(Ok(_)) => {
+            let mut strip = div().flex().flex_wrap().items_start().gap_3();
             for (index, device) in discovery.visible().iter().enumerate() {
                 let device = device.clone();
-                let selected = active == Some(device.path.as_path());
+                if active == Some(device.path.as_path()) {
+                    strip = strip.child(drive_detail(this, p, cx).flex_1().min_w(px(280.)));
+                    continue;
+                }
+                let name = display_name(&device).to_owned();
                 let path = typography::path_label(&device.path);
-                let protocol = match device.kind {
-                    DeviceKind::Sata => media_label(&device),
-                    DeviceKind::Nvme => "NVMe",
-                };
-                let matches = devices
-                    .iter()
-                    .filter(|other| display_name(other) == display_name(&device))
-                    .take(2)
-                    .count();
-                let subtitle = match (&device.model, device.capacity_bytes, matches) {
-                    (_, _, 2) | (None, None, _) => path.to_string(),
-                    (_, Some(size), _) => format!("{protocol} · {}", human_bytes(size)),
-                    (Some(_), None, _) => protocol.to_owned(),
-                };
+                let identity = format!("{} · {path}", media_label(&device));
                 strip = strip.child(
-                    div()
-                        .id(("health-drive", index))
-                        .role(Role::Button)
-                        .aria_label(format!("Select {}, {path}", display_name(&device)))
-                        .aria_toggled(if selected {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        })
-                        .flex()
-                        .items_center()
-                        .min_h(px(52.))
-                        .w(px(215.))
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .border_1()
-                        .border_color(rgb(if selected { p.focus } else { p.border }))
-                        .rounded(px(8.))
-                        .bg(rgb(if selected { p.active } else { p.panel }))
-                        .child(sidebar_icon::icon(
-                            Page::Health,
-                            if selected { p.text } else { p.dim },
-                        ))
+                    panel(p)
+                        .flex_1()
+                        .min_w(px(280.))
+                        .p_4()
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
                                 .flex()
-                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .child(sidebar_icon::icon(Page::Health, p.dim))
                                 .child(
-                                    label(display_name(&device).to_owned(), p.text)
-                                        .truncate()
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .child(label(subtitle, p.dim).truncate()),
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(heading(name, p).truncate())
+                                        .child(label(identity, p.dim).truncate()),
+                                ),
                         )
-                        .when(!this.smart_review.pending(), |row| {
-                            row.tab_index(0)
-                                .cursor_pointer()
-                                .hover(move |style| style.bg(rgb(p.active)))
-                                .focus_visible(move |style| style.border_color(rgb(p.text)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !selected {
-                                        this.review_found_smart_device(&device, cx);
+                        .child(label("Check to see the drive’s status.", p.muted))
+                        .when(!this.smart_review.pending(), |card| {
+                            card.child(action(
+                                ("health-check-device", index),
+                                "Check drive",
+                                p,
+                                false,
+                                move |this, _, _, cx| {
+                                    if this.review_found_smart_device(&device, cx) {
+                                        this.read_smart(cx);
                                     }
-                                }))
-                        }),
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(
+                            device_kind_may_wake(discovery.visible()[index].kind),
+                            |card| card.child(label("May wake the SSD.", p.dim)),
+                        ),
                 );
             }
             list = list.child(strip);
@@ -479,12 +471,14 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 )
                 .child(label(subtitle, p.muted)),
         )
-        .when(!state.live.active(), |row| {
-            if state.pending() {
-                return row.child(label("Checking…", p.muted));
-            }
-            if state.can_read() {
-                return row.child(action(
+        .when(
+            primary_check_visible(
+                matches!(&state.result, Some(Ok(_))),
+                state.pending(),
+                state.live.active(),
+            ),
+            |row| {
+                row.child(action(
                     "health-check-smart",
                     "Check drive",
                     p,
@@ -493,10 +487,31 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                         this.read_smart(cx);
                     },
                     cx,
-                ));
-            }
-            row
-        });
+                ))
+            },
+        )
+        .child(
+            div()
+                .id("health-drive-options")
+                .role(Role::Button)
+                .aria_label("Drive options")
+                .aria_toggled(if state.drive_options_open {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .tab_index(0)
+                .rounded(px(7.))
+                .px_3()
+                .py_1()
+                .border_1()
+                .border_color(rgb(p.border))
+                .hover(move |style| style.bg(rgb(p.active)))
+                .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_smart_drive_options(cx)))
+                .child(label("⋯", p.text).text_size(px(19.))),
+        );
     card = card
         .child(primary)
         .child(div().h(px(1.)).w_full().bg(rgb(p.border)))
@@ -521,7 +536,13 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 )
                 .child(label(status.1, p.muted)),
         );
-    if device.kind == DeviceKind::Nvme && !state.live.active() && !state.pending() {
+    if device.kind == DeviceKind::Nvme
+        && primary_check_visible(
+            matches!(&state.result, Some(Ok(_))),
+            state.pending(),
+            state.live.active(),
+        )
+    {
         card = card.child(label(
             "Check drive reads this SSD once. It can wake the drive; Linux may ask for permission.",
             p.dim,
@@ -575,173 +596,152 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         {
             card = card.child(endurance);
         }
-        let mut attributes = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(caption("ADDITIONAL SMART DATA", p));
-        let mut count = 0;
-        for (name, value) in readings.into_iter().filter(|(name, _)| {
-            !matches!(
-                *name,
-                "Temperature" | "Power-on hours" | "NVMe percentage used"
-            )
-        }) {
-            count += 1;
-            attributes = attributes.child(label(format!("{name}: {value}"), p.muted));
-        }
-        if facts.reported_command_errors {
-            attributes = attributes.child(label("Some measurements could not be read.", p.muted));
-            count += 1;
-        }
-        if count > 0 {
-            card = card.child(attributes);
-        }
     }
-    if cfg!(target_os = "linux") && device.kind == DeviceKind::Nvme {
-        let (title, detail) = match state.live {
-            LiveState::Off => (
-                "Live updates are off",
-                "Check about once a minute while this page is open. This can wake the drive.",
-            ),
-            LiveState::Starting => (
-                "Starting live updates…",
-                "Linux may ask for permission once.",
-            ),
-            LiveState::Running => (
-                "Live updates are on",
-                "Pira checks about once a minute. Updates pause if Linux takes back access.",
-            ),
-            LiveState::Paused => (
-                "Live updates paused",
-                "These are the last readings. Resume to ask Linux for access again.",
-            ),
-        };
-        let live_panel = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w(px(185.))
-            .gap_1()
-            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(label(detail, p.muted));
-        let row = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(live_panel);
-        card = card.child(if state.live.active() {
-            row.child(action(
-                "health-stop-live",
-                "Stop live updates",
-                p,
-                false,
-                |this, _, _, cx| this.stop_smart_live(cx),
-                cx,
-            ))
-        } else if state.can_start_live() {
-            row.child(action(
-                "health-start-live",
-                if state.live == LiveState::Paused {
-                    "Resume live updates"
-                } else {
-                    "Start live updates"
-                },
-                p,
-                false,
-                |this, _, _, cx| this.start_smart_live(cx),
-                cx,
-            ))
-        } else {
-            row
-        });
 
-        let sharing = state.status_sharing();
-        let expanded = state.sharing_options_open || sharing || state.status_sharing_failed;
-        let integration = div()
+    if state.live.active() || state.status_sharing() {
+        card = card.child(label(
+            if state.status_sharing() {
+                "Live updates · Sharing on"
+            } else {
+                "Live updates on"
+            },
+            p.dim,
+        ));
+    }
+    if state.drive_options_open {
+        let mut menu = div()
             .flex()
             .flex_col()
             .gap_2()
-            .border_1()
+            .border_t_1()
             .border_color(rgb(p.border))
-            .rounded(px(9.))
-            .p_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(190.))
-                            .gap_1()
-                            .child(
-                                label("Use readings in another app", p.text)
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            )
-                            .child(label(
-                                "Optional. Nothing is added to your desktop automatically.",
-                                p.muted,
-                            )),
-                    )
-                    .when(!sharing, |row| {
-                        row.child(action(
-                            "health-sharing-options",
-                            if expanded {
-                                "Hide options"
-                            } else {
-                                "Set up sharing"
-                            },
-                            p,
-                            false,
-                            |this, _, _, cx| this.toggle_smart_sharing_options(cx),
-                            cx,
+            .pt_3();
+        let mut buttons = div().flex().flex_wrap().gap_2();
+        if state.can_read() {
+            buttons = buttons.child(action(
+                "health-refresh-check",
+                "Refresh reading",
+                p,
+                false,
+                |this, _, _, cx| {
+                    this.read_smart(cx);
+                },
+                cx,
+            ));
+        }
+        if cfg!(target_os = "linux") && device.kind == DeviceKind::Nvme {
+            if state.live.active() {
+                buttons = buttons.child(action(
+                    "health-stop-live",
+                    "Stop live updates",
+                    p,
+                    false,
+                    |this, _, _, cx| this.stop_smart_live(cx),
+                    cx,
+                ));
+            } else if state.can_start_live() {
+                buttons = buttons.child(action(
+                    "health-start-live",
+                    if state.live == LiveState::Paused {
+                        "Resume live updates"
+                    } else {
+                        "Start live updates"
+                    },
+                    p,
+                    false,
+                    |this, _, _, cx| this.start_smart_live(cx),
+                    cx,
+                ));
+            }
+            buttons = buttons.child(action(
+                "health-sharing-options",
+                if state.sharing_options_open {
+                    "Hide sharing"
+                } else {
+                    "Use readings in another app"
+                },
+                p,
+                false,
+                |this, _, _, cx| this.toggle_smart_sharing_options(cx),
+                cx,
+            ));
+            menu = menu.child(buttons).child(label(
+                "Checks may wake the SSD. Live updates apply to this drive while Health is open.",
+                p.dim,
+            ));
+            if state.sharing_options_open || state.status_sharing_failed {
+                let sharing = state.status_sharing();
+                let stamp = facts
+                    .filter(|facts| facts.refreshed_by_udisks)
+                    .and_then(|facts| facts.cached_at_unix);
+                let recent = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|now| pira_core::health_status::is_recent(stamp, now.as_secs()));
+                let (status, detail) = sharing_copy(
+                    state.live == LiveState::Running,
+                    sharing,
+                    recent,
+                    state.status_sharing_failed,
+                );
+                menu = menu.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(7.))
+                        .bg(rgb(p.active))
+                        .child(label(status, p.text).font_weight(FontWeight::SEMIBOLD))
+                        .child(label(detail, p.muted))
+                        .child(label(
+                            "This does not add a panel item. Matching CLI: pira health-status.",
+                            p.dim,
                         ))
-                    }),
-            );
-        card = card.child(integration.when(expanded, |section| {
-            let stamp = facts
-                .filter(|facts| facts.refreshed_by_udisks)
-                .and_then(|facts| facts.cached_at_unix);
-            let recent = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .is_ok_and(|now| pira_core::health_status::is_recent(stamp, now.as_secs()));
-            let (status, detail) = sharing_copy(
-                state.live == LiveState::Running,
-                sharing,
-                recent,
-                state.status_sharing_failed,
-            );
-            section
-                .child(label(status, p.text).font_weight(FontWeight::SEMIBOLD))
-                .child(label(detail, p.muted))
-                .when(sharing, |section| {
-                    section.child(label("For tools: pira health-status (matching CLI)", p.dim))
-                })
-                .when(state.live == LiveState::Running, |section| {
-                    section.child(action(
-                        "health-toggle-status-sharing",
-                        if sharing {
-                            "Stop sharing"
-                        } else if state.status_sharing_failed {
-                            "Try sharing again"
-                        } else {
-                            "Turn on sharing"
-                        },
-                        p,
-                        false,
-                        |this, _, _, cx| this.toggle_smart_status_sharing(cx),
-                        cx,
-                    ))
-                })
-        }));
+                        .when(state.live == LiveState::Running, |section| {
+                            section.child(action(
+                                "health-toggle-status-sharing",
+                                if sharing {
+                                    "Stop sharing"
+                                } else {
+                                    "Turn on sharing"
+                                },
+                                p,
+                                false,
+                                |this, _, _, cx| this.toggle_smart_status_sharing(cx),
+                                cx,
+                            ))
+                        }),
+                );
+            }
+        } else {
+            menu = menu.child(buttons);
+        }
+        card = card.child(menu);
+        if let Some(facts) = facts {
+            let mut attributes = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(caption("ADDITIONAL SMART DATA", p));
+            let mut count = 0;
+            for (name, value) in readings.into_iter().filter(|(name, _)| {
+                !matches!(
+                    *name,
+                    "Temperature" | "Power-on hours" | "NVMe percentage used"
+                )
+            }) {
+                count += 1;
+                attributes = attributes.child(label(format!("{name}: {value}"), p.muted));
+            }
+            if facts.reported_command_errors {
+                attributes =
+                    attributes.child(label("Some measurements could not be read.", p.muted));
+                count += 1;
+            }
+            if count > 0 {
+                card = card.child(attributes);
+            }
+        }
     }
     card
 }
@@ -790,12 +790,29 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         }
         dashboard = dashboard.child(manual);
     }
-    dashboard.child(drive_detail(this, p, cx))
+    if this.smart_review.device.as_ref().is_some_and(|device| {
+        !this
+            .smart_discovery
+            .visible()
+            .iter()
+            .any(|row| row.path == device.path)
+    }) {
+        dashboard = dashboard.child(drive_detail(this, p, cx));
+    }
+    dashboard
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refresh_is_secondary_after_a_report_and_never_overlaps_live_work() {
+        assert!(primary_check_visible(false, false, false));
+        assert!(!primary_check_visible(true, false, false));
+        assert!(!primary_check_visible(false, true, false));
+        assert!(!primary_check_visible(false, false, true));
+    }
 
     #[test]
     fn sharing_explains_the_next_step_and_never_calls_a_stale_sample_live() {
