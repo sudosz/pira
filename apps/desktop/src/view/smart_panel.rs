@@ -511,7 +511,9 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                     "Check drive",
                     p,
                     true,
-                    |this, _, _, cx| this.read_smart(cx),
+                    |this, _, _, cx| {
+                        this.read_smart(cx);
+                    },
                     cx,
                 ))
             },
