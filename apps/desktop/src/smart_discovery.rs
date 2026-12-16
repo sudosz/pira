@@ -137,6 +137,7 @@ mod tests {
             kind: DeviceKind::Nvme,
             model: None,
             capacity_bytes: None,
+            rotational: None,
         }
     }
 

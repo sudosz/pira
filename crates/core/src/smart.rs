@@ -24,6 +24,9 @@ pub struct ListedDevice {
     /// Whole disk capacity from block metadata; NVMe controller sizes are not inferred.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity_bytes: Option<u64>,
+    /// Whether the Linux block queue reports a rotating medium (SATA only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotational: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -273,6 +276,7 @@ fn inventory(
                 kind,
                 model: None,
                 capacity_bytes: None,
+                rotational: None,
             };
             if !has_node(&candidate)? {
                 continue;
@@ -281,6 +285,13 @@ fn inventory(
             match kind {
                 DeviceKind::Sata => {
                     candidate.model = inventory_field(&topology.join("device/model"));
+                    candidate.rotational = inventory_field(&topology.join("queue/rotational"))
+                        .as_deref()
+                        .and_then(|value| match value {
+                            "0" => Some(false),
+                            "1" => Some(true),
+                            _ => None,
+                        });
                     // Linux sysfs reports these units as 512-byte sectors.
                     candidate.capacity_bytes = inventory_field(&topology.join("size"))
                         .and_then(|value| value.parse::<u64>().ok())
@@ -474,6 +485,9 @@ mod tests {
             ("sdb", "usb1"),
             ("sdc", "ata2"),
             ("sdd", "ata-controller"),
+            ("sde", "ata3"),
+            ("sdf", "ata3"),
+            ("sdg", "ata3"),
         ] {
             let topology = root.join("devices").join(bus).join(entry);
             fs::create_dir_all(&topology).unwrap();
@@ -486,6 +500,11 @@ mod tests {
         fs::create_dir(sys.join("block/sda/device")).unwrap();
         fs::write(sys.join("block/sda/device/model"), "  Fixture SATA\n").unwrap();
         fs::write(sys.join("block/sda/size"), "8192\n").unwrap();
+        for (name, flag) in [("sda", "1"), ("sde", "0"), ("sdf", "2")] {
+            let queue = sys.join("block").join(name).join("queue");
+            fs::create_dir(&queue).unwrap();
+            fs::write(queue.join("rotational"), format!("{flag}\n")).unwrap();
+        }
         let mut consulted = Vec::new();
         let devices = inventory(&sys, |candidate| {
             consulted.push(candidate.clone());
@@ -501,12 +520,35 @@ mod tests {
                     kind: DeviceKind::Nvme,
                     model: Some("Fixture NVMe".into()),
                     capacity_bytes: None,
+                    rotational: None,
                 },
                 ListedDevice {
                     path: "/dev/sda".into(),
                     kind: DeviceKind::Sata,
                     model: Some("Fixture SATA".into()),
                     capacity_bytes: Some(4_194_304),
+                    rotational: Some(true),
+                },
+                ListedDevice {
+                    path: "/dev/sde".into(),
+                    kind: DeviceKind::Sata,
+                    model: None,
+                    capacity_bytes: None,
+                    rotational: Some(false),
+                },
+                ListedDevice {
+                    path: "/dev/sdf".into(),
+                    kind: DeviceKind::Sata,
+                    model: None,
+                    capacity_bytes: None,
+                    rotational: None,
+                },
+                ListedDevice {
+                    path: "/dev/sdg".into(),
+                    kind: DeviceKind::Sata,
+                    model: None,
+                    capacity_bytes: None,
+                    rotational: None,
                 },
             ],
         );
@@ -516,7 +558,15 @@ mod tests {
                 .iter()
                 .map(|d| d.path.to_str().unwrap())
                 .collect::<Vec<_>>(),
-            ["/dev/nvme0", "/dev/nvme1", "/dev/sda", "/dev/sdc"],
+            [
+                "/dev/nvme0",
+                "/dev/nvme1",
+                "/dev/sda",
+                "/dev/sdc",
+                "/dev/sde",
+                "/dev/sdf",
+                "/dev/sdg",
+            ],
         );
     }
 

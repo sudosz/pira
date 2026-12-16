@@ -114,11 +114,19 @@ fn kind_label(kind: DeviceKind) -> &'static str {
     }
 }
 
+fn media_label(device: &ListedDevice) -> &'static str {
+    match (device.kind, device.rotational) {
+        (DeviceKind::Sata, Some(true)) => "SATA HDD",
+        (DeviceKind::Sata, Some(false)) => "SATA SSD",
+        (kind, _) => kind_label(kind),
+    }
+}
+
 fn display_name(device: &ListedDevice) -> &str {
     device
         .model
         .as_deref()
-        .unwrap_or_else(|| kind_label(device.kind))
+        .unwrap_or_else(|| media_label(device))
 }
 
 fn health_status(error: ProbeError) -> (&'static str, &'static str) {
@@ -215,7 +223,7 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 let selected = active == Some(device.path.as_path());
                 let path = typography::path_label(&device.path);
                 let protocol = match device.kind {
-                    DeviceKind::Sata => "SATA",
+                    DeviceKind::Sata => media_label(&device),
                     DeviceKind::Nvme => "NVMe",
                 };
                 let matches = devices
@@ -374,7 +382,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     };
     let subtitle = format!(
         "{} · {}",
-        kind_label(device.kind),
+        found.map_or_else(|| kind_label(device.kind), media_label),
         typography::path_label(&device.path)
     );
     let primary = div()
@@ -554,6 +562,25 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_labels_do_not_guess_when_sata_medium_is_unknown() {
+        let mut drive = ListedDevice {
+            path: "/dev/sda".into(),
+            kind: DeviceKind::Sata,
+            model: None,
+            capacity_bytes: None,
+            rotational: None,
+        };
+        assert_eq!(display_name(&drive), "SATA disk");
+        drive.rotational = Some(false);
+        assert_eq!(display_name(&drive), "SATA SSD");
+        drive.rotational = Some(true);
+        assert_eq!(display_name(&drive), "SATA HDD");
+        drive.model = Some("Test model".into());
+        assert_eq!(display_name(&drive), "Test model");
+        assert_eq!(media_label(&drive), "SATA HDD");
+    }
 
     #[test]
     fn unavailable_telemetry_never_has_a_healthy_label() {
