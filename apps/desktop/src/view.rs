@@ -2952,7 +2952,7 @@ impl Render for Workspace {
                                 .child(page.title()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.page != page {
+                            if this.page != page && !this.add_server_open() {
                                 #[cfg(target_os = "linux")]
                                 if this.organizer.actions.committing || this.manual_hold.committing
                                 {
@@ -3611,7 +3611,14 @@ impl Render for Workspace {
         });
         div()
             .id("pira")
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.add_server_open()
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                {
+                    cx.stop_propagation();
+                    this.close_add_server(window, cx);
+                }
                 if this.page == Page::Overview
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
@@ -3655,8 +3662,23 @@ impl Render for Workspace {
             .track_focus(&self.focus)
             .tab_group()
             .tab_stop(false)
-            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
-            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .on_action(cx.listener(|this, _: &NextControl, window, cx| {
+                if this.add_server_open() {
+                    cx.stop_propagation();
+                    this.focus_add_server_control(false, window, cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
+                if this.add_server_open() {
+                    cx.stop_propagation();
+                    this.focus_add_server_control(true, window, cx);
+                } else {
+                    window.focus_prev(cx);
+                }
+            }))
+            .relative()
             .size_full()
             .flex()
             .font(typography::ui(self.bundled_fonts))
@@ -3706,6 +3728,14 @@ impl Render for Workspace {
                             )),
                     ),
             )
+            .when(self.add_server_open(), |root| {
+                root.child(remote_panel::add_server_dialog(
+                    self,
+                    viewport.height,
+                    p,
+                    cx,
+                ))
+            })
     }
 }
 

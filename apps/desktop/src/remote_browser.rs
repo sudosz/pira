@@ -5,7 +5,7 @@ use crate::{
     search_input::SearchInput,
     workspace::{Page, Workspace},
 };
-use gpui::{AppContext, Context, Entity, PathPromptOptions, Window};
+use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Window};
 use pira_core::remote::{self, PreparedSftp};
 use serde_json::Value;
 use std::{
@@ -187,6 +187,13 @@ fn prepare_selection(
 
 pub struct RemoteBrowser {
     pub setup: Option<Setup>,
+    pub server_advanced: bool,
+    pub add_server_focus: FocusHandle,
+    pub import_focus: FocusHandle,
+    pub advanced_focus: FocusHandle,
+    pub keys_focus: FocusHandle,
+    pub cancel_server_focus: FocusHandle,
+    pub review_server_focus: FocusHandle,
     pub server_host: Entity<SearchInput>,
     pub server_user: Entity<SearchInput>,
     pub server_port: Entity<SearchInput>,
@@ -209,6 +216,13 @@ impl RemoteBrowser {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
         Self {
             setup: None,
+            server_advanced: false,
+            add_server_focus: cx.focus_handle(),
+            import_focus: cx.focus_handle(),
+            advanced_focus: cx.focus_handle(),
+            keys_focus: cx.focus_handle(),
+            cancel_server_focus: cx.focus_handle(),
+            review_server_focus: cx.focus_handle(),
             server_host: cx.new(|cx| SearchInput::with_placeholder(dark, "server.example.com", cx)),
             server_user: cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. alex", cx)),
             server_port: cx.new(|cx| SearchInput::with_placeholder(dark, "22", cx)),
@@ -239,6 +253,7 @@ impl RemoteBrowser {
     pub fn leave(&mut self, window: &Window, cx: &mut Context<Workspace>) {
         self.change_profile();
         self.setup = None;
+        self.server_advanced = false;
         self.server_pins = None;
         for input in [&self.server_host, &self.server_user, &self.server_port] {
             input.update(cx, |input, cx| input.reset(window, cx));
@@ -260,6 +275,56 @@ impl Workspace {
         self.page == Page::Remote && !self.picker_open && self.remote.busy.is_none()
     }
 
+    pub fn add_server_open(&self) -> bool {
+        self.page == Page::Remote
+            && self.remote.setup == Some(Setup::Direct)
+            && self.remote.selection.is_none()
+    }
+
+    pub fn close_add_server(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.add_server_open() && self.remote_ready() {
+            self.remote.setup = None;
+            self.remote.notice = None;
+            window.focus(&self.remote.add_server_focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn focus_add_server_control(
+        &self,
+        previous: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.remote_ready() {
+            return;
+        }
+        let remote = &self.remote;
+        let mut controls = vec![
+            remote.server_host.read(cx).focus_handle(cx),
+            remote.server_user.read(cx).focus_handle(cx),
+            remote.advanced_focus.clone(),
+        ];
+        if remote.server_advanced {
+            controls.extend([
+                remote.server_port.read(cx).focus_handle(cx),
+                remote.input.read(cx).focus_handle(cx),
+            ]);
+        }
+        controls.extend([
+            remote.keys_focus.clone(),
+            remote.cancel_server_focus.clone(),
+            remote.review_server_focus.clone(),
+        ]);
+        let next = match controls.iter().position(|handle| handle.is_focused(window)) {
+            Some(index) if previous => (index + controls.len() - 1) % controls.len(),
+            Some(index) => (index + 1) % controls.len(),
+            None if previous => controls.len() - 1,
+            None => 0,
+        };
+        window.focus(&controls[next], cx);
+    }
+
     pub fn review_direct_server(&mut self, cx: &mut Context<Self>) {
         if !self.remote_ready()
             || self.remote.selection.is_some()
@@ -276,15 +341,21 @@ impl Workspace {
             port_text.parse::<u16>().ok().filter(|port| *port > 0)
         };
         let Some(port) = port else {
+            self.remote.server_advanced = true;
             self.remote.notice = Some("Enter a port between 1 and 65535.");
             cx.notify();
             return;
         };
         let path = self.remote.input.read(cx).query();
         let folder = if path.is_empty() { "/" } else { path }.to_owned();
-        if !folder_allowed(&folder) || host.is_empty() || user.is_empty() {
-            self.remote.notice =
-                Some("Enter a hostname, an SSH username and a valid absolute folder.");
+        if !folder_allowed(&folder) {
+            self.remote.server_advanced = true;
+            self.remote.notice = Some("Enter a valid absolute starting folder.");
+            cx.notify();
+            return;
+        }
+        if host.is_empty() || user.is_empty() {
+            self.remote.notice = Some("Enter a hostname and an SSH username.");
             cx.notify();
             return;
         }
@@ -453,7 +524,7 @@ impl Workspace {
     }
 
     pub fn load_remote_bookmarks(&mut self, cx: &mut Context<Self>) {
-        if !self.remote_ready() || self.remote.selection.is_some() {
+        if !self.remote_ready() || self.remote.selection.is_some() || self.add_server_open() {
             return;
         }
         self.remote.remove_bookmark = None;
@@ -466,7 +537,7 @@ impl Workspace {
     }
 
     pub fn open_remote_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.remote_ready() || self.remote.selection.is_some() {
+        if !self.remote_ready() || self.remote.selection.is_some() || self.add_server_open() {
             return;
         }
         let Some(item) = self
@@ -539,7 +610,7 @@ impl Workspace {
     }
 
     pub fn remove_remote_bookmark(&mut self, index: usize, cx: &mut Context<Self>) {
-        if !self.remote_ready() || self.remote.selection.is_some() {
+        if !self.remote_ready() || self.remote.selection.is_some() || self.add_server_open() {
             return;
         }
         let Some(bookmark) = self
