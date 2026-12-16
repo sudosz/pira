@@ -214,21 +214,31 @@ fn check_disk(
     id: impl Into<gpui::ElementId>,
     name: &str,
     has_report: bool,
+    hold: Option<&'static str>,
     p: Palette,
     handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Workspace>)
     + 'static,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let description = format!("{}: {name}", disk_check_verb(has_report));
-    card_action(id, description.clone(), p)
+    let tip = hold.map_or_else(
+        || description.clone(),
+        |reason| format!("{description} · {reason}"),
+    );
+    card_action(id, description, p)
+        .when_some(hold, |button, reason| {
+            button.aria_description(reason).tab_stop(false)
+        })
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
-                value: description.clone(),
+                value: tip.clone(),
                 palette: p,
             })
             .into()
         })
-        .on_click(cx.listener(handler))
+        .when(hold.is_none(), |button| {
+            button.on_click(cx.listener(handler))
+        })
         .child(
             canvas(
                 |_, _, _| (),
@@ -259,13 +269,17 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let discovery = &this.smart_discovery;
     let active = this.smart_review.device.as_ref().map(|d| d.path.as_path());
     let mut controls = div().flex().flex_wrap().items_center().gap_2();
-    if discovery.result.is_some() && !this.smart_review.pending() {
+    if discovery.result.is_some() {
         controls = controls.child(action(
             "health-refresh-drives",
             "Rescan disks",
             p,
             false,
-            |this, _, _, cx| this.find_smart_devices(cx),
+            |this, _, _, cx| {
+                if !this.smart_review.pending() {
+                    this.find_smart_devices(cx);
+                }
+            },
             cx,
         ));
     }
@@ -324,25 +338,25 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 let previous = this.smart_review.previous_for(device);
                 let has_report = matches!(previous, Some(Ok(_)));
                 let owned_disk = device.clone();
-                let actions = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(this.smart_review.pending(), |row| row.child(check_slot()))
-                    .when(!this.smart_review.pending(), |row| {
-                        row.child(check_disk(
-                            ("health-check-device", index),
-                            &name,
-                            has_report,
-                            p,
-                            move |this, _, _, cx| {
-                                if this.review_found_smart_device(&owned_disk, cx) {
-                                    this.read_smart(cx);
-                                }
-                            },
-                            cx,
-                        ))
-                    });
+                // Other disks retain the same action and last result while one
+                // provider is active. Only the selected card reports progress.
+                let hold = this
+                    .smart_review
+                    .pending()
+                    .then_some("Another disk is being checked");
+                let actions = div().flex().items_center().gap_2().child(check_disk(
+                    ("health-check-device", index),
+                    &name,
+                    has_report,
+                    hold,
+                    p,
+                    move |this, _, _, cx| {
+                        if this.review_found_smart_device(&owned_disk, cx) {
+                            this.read_smart(cx);
+                        }
+                    },
+                    cx,
+                ));
                 strip = strip.child(
                     drive_card(p)
                         .child(drive_header(name, identity, actions, p))
@@ -400,10 +414,6 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
 
 fn drive_card(p: Palette) -> Div {
     panel(p).flex_1().min_w(px(280.)).p_4()
-}
-
-fn check_slot() -> Div {
-    div().size(px(CARD_ACTION_SIZE)).flex_none()
 }
 
 fn drive_header(title: String, identity: String, actions: Div, p: Palette) -> Div {
@@ -623,19 +633,23 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .items_center()
         .gap_2()
         .child(drive_options(this, device.kind, facts, &readings, p, cx))
-        .when(!state.can_read(), |row| row.child(check_slot()))
-        .when(state.can_read(), |row| {
-            row.child(check_disk(
-                "health-check-smart",
-                title,
-                has_report,
-                p,
-                |this, _, _, cx| {
-                    this.read_smart(cx);
-                },
-                cx,
-            ))
-        });
+        .child(check_disk(
+            "health-check-smart",
+            title,
+            has_report,
+            if state.live.active() {
+                Some("Live updates are active")
+            } else if state.pending() {
+                Some("This disk is being checked")
+            } else {
+                None
+            },
+            p,
+            |this, _, _, cx| {
+                this.read_smart(cx);
+            },
+            cx,
+        ));
     card = card
         .child(drive_header(title.to_owned(), subtitle, actions, p))
         .child(drive_divider(p))
