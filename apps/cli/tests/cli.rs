@@ -808,3 +808,71 @@ fn cli_keeper_review_requires_selected_exact_live_bytes_from_candidate_group() {
     assert!(failed.stdout.is_empty());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("different bytes"));
 }
+
+#[test]
+fn cli_health_status_without_sharing_is_a_single_offline_record() {
+    let area = tempfile::tempdir().unwrap();
+    let runtime = area.path().join("not-created");
+    let output = Command::new(env!("CARGO_BIN_EXE_pira"))
+        .arg("health-status")
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let output = json(output);
+    assert_eq!(output["schema_version"], 1);
+    assert_eq!(output["state"], "unavailable");
+    assert!(output["temperature_celsius"].is_null());
+    assert!(output["sampled_at_unix"].is_null());
+    assert!(!runtime.exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_health_status_renders_the_shared_report_without_probing() {
+    use std::{
+        os::unix::fs::PermissionsExt,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    let runtime = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
+    let status = runtime.path().join("pira-health-v1");
+    let session = status.join("report-test");
+    for dir in [&status, &session] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let file = session.join("status.json");
+    let data = serde_json::json!({
+        "sampled_at": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs(),
+        "temperature_celsius": 43,
+        "condition": "warning",
+    });
+    fs::write(&file, data.to_string()).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let neutral = json(
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .arg("health-status")
+            .env("XDG_RUNTIME_DIR", runtime.path())
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(neutral["state"], "live");
+    assert_eq!(neutral["temperature_celsius"], 43);
+    assert_eq!(neutral["smart_condition"], "warning");
+    assert_eq!(neutral["sampled_at_unix"], data["sampled_at"]);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_pira"))
+        .args(["health-status", "--format", "waybar"])
+        .env("XDG_RUNTIME_DIR", runtime.path())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stdout).lines().count(), 1);
+    let status = json(output);
+    assert_eq!(status["text"], "43 °C");
+    assert_eq!(status["class"], "warning");
+    assert_eq!(fs::read_to_string(file).unwrap(), data.to_string());
+}

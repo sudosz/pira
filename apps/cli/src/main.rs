@@ -3,13 +3,20 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, history, organize, packages, plan, providers, python_cache, remote,
+    compare, duplicate, health_status, history, organize, packages, plan, providers, python_cache,
+    remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
     sync, transfer,
 };
 use std::{fs, io::Write, path::PathBuf, sync::atomic::AtomicBool};
+
+#[derive(Clone, Copy, ValueEnum)]
+enum HealthStatusFormat {
+    Json,
+    Waybar,
+}
 
 #[derive(Parser)]
 #[command(
@@ -212,6 +219,12 @@ enum Command {
         #[arg(long)]
         allow_wake: bool,
     },
+    /// Read explicitly published local live status. Never probes devices.
+    HealthStatus {
+        /// Select neutral JSON or the optional Waybar adapter.
+        #[arg(long, value_enum, default_value_t = HealthStatusFormat::Json)]
+        format: HealthStatusFormat,
+    },
     /// List Linux SATA/NVMe SMART candidates without opening or waking devices.
     SmartDevices,
     /// Detect available optional tools without executing them.
@@ -309,6 +322,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut complete = true;
     let value = match Cli::parse().command {
+        Command::HealthStatus { format } => {
+            let mut out = std::io::stdout().lock();
+            match format {
+                HealthStatusFormat::Json => {
+                    serde_json::to_writer(&mut out, &health_status::status())?
+                }
+                HealthStatusFormat::Waybar => {
+                    serde_json::to_writer(&mut out, &health_status::waybar_status())?
+                }
+            }
+            writeln!(out)?;
+            return Ok(());
+        }
         Command::SmartDevices => serde_json::to_value(smart::list_devices()?)?,
         Command::Smart { device, allow_wake } => {
             serde_json::to_value(smart::read_device(&device, allow_wake)?)?

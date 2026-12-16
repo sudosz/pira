@@ -46,6 +46,9 @@ pub struct Review {
     pub system_pending: bool,
     pub live: LiveState,
     live_epoch: u64,
+    #[cfg(target_os = "linux")]
+    status_publisher: Option<pira_core::health_status::Publisher>,
+    pub status_sharing_failed: bool,
     pub device: Option<Device>,
     pub allow_wake: bool,
     pub selection_error: Option<ProbeError>,
@@ -168,6 +171,44 @@ impl Review {
     fn stop_live(&mut self) {
         self.live_epoch = self.live_epoch.wrapping_add(1);
         self.live = LiveState::Off;
+        self.clear_status_sharing();
+    }
+
+    pub fn status_sharing(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.status_publisher.is_some();
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
+    fn clear_status_sharing(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            self.status_publisher = None;
+        }
+        self.status_sharing_failed = false;
+    }
+
+    fn toggle_status_sharing(&mut self) {
+        #[cfg(target_os = "linux")]
+        {
+            if self.live != LiveState::Running || self.status_sharing() {
+                self.clear_status_sharing();
+                return;
+            }
+            if let Some(Ok(facts)) = &self.result {
+                match pira_core::health_status::Publisher::start().and_then(|publisher| {
+                    publisher.publish(facts)?;
+                    Ok(publisher)
+                }) {
+                    Ok(publisher) => {
+                        self.status_publisher = Some(publisher);
+                        self.status_sharing_failed = false;
+                    }
+                    Err(_) => self.status_sharing_failed = true,
+                }
+            }
+        }
     }
 
     fn begin_live_poll(&mut self, epoch: u64) -> Option<u64> {
@@ -194,6 +235,15 @@ impl Review {
         }
         match result {
             Ok(facts) => {
+                #[cfg(target_os = "linux")]
+                if self
+                    .status_publisher
+                    .as_ref()
+                    .is_some_and(|publisher| publisher.publish(&facts).is_err())
+                {
+                    self.clear_status_sharing();
+                    self.status_sharing_failed = true;
+                }
                 self.result = Some(Ok(facts));
                 self.live = LiveState::Running;
                 true
@@ -204,6 +254,7 @@ impl Review {
                     self.result = Some(Err(error));
                 }
                 self.live = LiveState::Paused;
+                self.clear_status_sharing();
                 false
             }
         }
@@ -283,6 +334,13 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn toggle_smart_status_sharing(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health {
+            self.smart_review.toggle_status_sharing();
+            cx.notify();
+        }
     }
 
     pub fn stop_smart_live(&mut self, cx: &mut Context<Self>) {

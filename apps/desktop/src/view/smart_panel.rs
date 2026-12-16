@@ -607,6 +607,37 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             live_panel
         });
     }
+    if cfg!(target_os = "linux") && state.live == LiveState::Running {
+        let sharing = state.status_sharing();
+        card = card.child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(label(
+                    "Let local tools read the latest sample without checking the drive again.",
+                    p.muted,
+                ))
+                .child(action(
+                    "health-toggle-status-sharing",
+                    if sharing {
+                        "Stop publishing local status"
+                    } else {
+                        "Publish local status"
+                    },
+                    p,
+                    false,
+                    |this, _, _, cx| this.toggle_smart_status_sharing(cx),
+                    cx,
+                )),
+        );
+        if state.status_sharing_failed {
+            card = card.child(label(
+                "Can’t share status. The desktop runtime folder is unavailable.",
+                p.muted,
+            ));
+        }
+    }
     if !state.pending() && !state.live.active() && device.kind == DeviceKind::Nvme {
         card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
         if cfg!(target_os = "linux") {

@@ -7,6 +7,7 @@ pub mod classify;
 pub mod compare;
 pub mod duplicate;
 pub mod health;
+pub mod health_status;
 pub mod history;
 pub mod organize;
 pub mod packages;
