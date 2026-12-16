@@ -1,7 +1,7 @@
 //! Explicit, one-device SMART review. The desktop never probes on entry or edit.
 use crate::workspace::{Page, Workspace};
 use gpui::{AppContext, Context};
-use pira_core::smart::{self, DeviceKind, Facts, ProbeError};
+use pira_core::smart::{self, DeviceKind, Facts, ListedDevice, ProbeError};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -54,6 +54,9 @@ pub struct Review {
     pub device: Option<Device>,
     pub selection_error: Option<ProbeError>,
     pub result: Option<Result<Facts, ProbeError>>,
+    listed: Option<ListedDevice>,
+    // Session-only; never reused across a new inventory or for a manual path.
+    previous: Vec<(ListedDevice, Result<Facts, ProbeError>)>,
 }
 
 impl Review {
@@ -62,15 +65,56 @@ impl Review {
         if draft == self.draft {
             return false;
         }
+        self.remember_current();
         self.draft = draft.to_owned();
         self.invalidate();
         true
     }
 
-    pub fn invalidate(&mut self) {
+    fn remember_current(&mut self) {
+        if let (Some(disk), Some(result)) = (self.listed.take(), self.result.take()) {
+            self.previous.retain(|(known, _)| known.path != disk.path);
+            self.previous.push((disk, result));
+        }
+    }
+
+    pub fn previous_for(&self, disk: &ListedDevice) -> Option<&Result<Facts, ProbeError>> {
+        self.previous
+            .iter()
+            .find_map(|(known, result)| (known == disk).then_some(result))
+    }
+
+    pub fn select_listed(&mut self, disk: &ListedDevice) -> bool {
+        if self.pending() {
+            return false;
+        }
+        let Some(path) = disk.path.to_str() else {
+            return false;
+        };
+        self.remember_current();
+        self.invalidate();
+        self.draft = path.to_owned();
+        self.device = Some(Device {
+            path: disk.path.clone(),
+            kind: disk.kind,
+        });
+        self.listed = Some(disk.clone());
+        if let Some(index) = self.previous.iter().position(|(known, _)| known == disk) {
+            self.result = Some(self.previous.swap_remove(index).1);
+        }
+        true
+    }
+
+    pub fn reset_inventory(&mut self) {
+        self.previous.clear();
+        self.invalidate();
+    }
+
+    fn invalidate(&mut self) {
         self.stop_live();
         self.revision = self.revision.wrapping_add(1);
         self.device = None;
+        self.listed = None;
         self.sharing_options_open = false;
         self.drive_options_open = false;
         self.selection_error = None;
@@ -503,6 +547,58 @@ mod tests {
         assert!(!review.drive_options_open);
         assert!(!review.pending());
         assert!(!review.status_sharing());
+    }
+
+    #[test]
+    fn listed_disk_results_survive_switches_without_crossing_inventory_boundaries() {
+        let fixture = |path: &str, kind| ListedDevice {
+            path: path.into(),
+            kind,
+            model: Some(path.to_owned()),
+            capacity_bytes: None,
+            rotational: None,
+        };
+        let mut review = Review::default();
+        let ssd = fixture("/dev/nvme17", DeviceKind::Nvme);
+        let hdd = fixture("/dev/sda", DeviceKind::Sata);
+        let sample = Facts {
+            verdict: smart::Verdict::Passed,
+            temperature_celsius: Some(41),
+            power_on_hours: Some(72),
+            nvme_percentage_used: Some(5),
+            nvme_available_spare_percent: None,
+            nvme_media_errors: None,
+            nvme_critical_warning_bits: None,
+            reported_command_errors: false,
+            temperature_only: false,
+            cached_at_unix: None,
+            refreshed_by_udisks: false,
+        };
+        assert!(review.select_listed(&ssd));
+        let req = review.begin().unwrap();
+        review.finish(req.revision, Ok(sample));
+        assert!(review.select_listed(&hdd));
+        let req = review.begin().unwrap();
+        assert!(!review.select_listed(&ssd));
+        assert!(
+            matches!(review.previous_for(&ssd), Some(Ok(facts)) if facts.temperature_celsius == Some(41))
+        );
+        review.finish(req.revision, Err(ProbeError::Sleeping));
+        let other = ListedDevice {
+            model: Some("replacement".into()),
+            ..ssd.clone()
+        };
+        assert!(review.previous_for(&other).is_none());
+        assert!(review.select_listed(&ssd));
+        assert!(
+            matches!(review.result, Some(Ok(ref facts)) if facts.nvme_percentage_used == Some(5))
+        );
+        assert_eq!(review.previous_for(&hdd), Some(&Err(ProbeError::Sleeping)));
+        assert!(!review.pending());
+        review.reset_inventory();
+        assert!(review.previous_for(&hdd).is_none());
+        assert!(review.select_listed(&ssd));
+        assert!(review.result.is_none());
     }
 
     #[test]

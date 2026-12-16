@@ -314,14 +314,16 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         Some(Ok(_)) => {
             let mut strip = div().flex().flex_wrap().items_start().gap_3();
             for (index, device) in discovery.visible().iter().enumerate() {
-                let device = device.clone();
                 if active == Some(device.path.as_path()) {
                     strip = strip.child(drive_detail(this, p, cx));
                     continue;
                 }
-                let name = display_name(&device).to_owned();
+                let name = display_name(device).to_owned();
                 let path = typography::path_label(&device.path);
-                let identity = format!("{} · {path}", media_label(&device));
+                let identity = format!("{} · {path}", media_label(device));
+                let previous = this.smart_review.previous_for(device);
+                let has_report = matches!(previous, Some(Ok(_)));
+                let owned_disk = device.clone();
                 let actions = div()
                     .flex()
                     .items_center()
@@ -331,10 +333,10 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                         row.child(check_disk(
                             ("health-check-device", index),
                             &name,
-                            false,
+                            has_report,
                             p,
                             move |this, _, _, cx| {
-                                if this.review_found_smart_device(&device, cx) {
+                                if this.review_found_smart_device(&owned_disk, cx) {
                                     this.read_smart(cx);
                                 }
                             },
@@ -345,16 +347,10 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                     drive_card(p)
                         .child(drive_header(name, identity, actions, p))
                         .child(drive_divider(p))
-                        .child(drive_status(
-                            "Not checked",
-                            "Check for SMART readings.",
-                            p.text,
-                            p,
-                        ))
-                        .when(
-                            device_kind_may_wake(discovery.visible()[index].kind),
-                            |card| card.child(label("Checking may wake the SSD.", p.dim)),
-                        ),
+                        .child(previous_status(previous, device.kind, p))
+                        .when(device_kind_may_wake(device.kind), |card| {
+                            card.child(label("Checking may wake the SSD.", p.dim))
+                        }),
                 );
             }
             list = list.child(strip);
@@ -445,6 +441,57 @@ fn drive_status(status: &str, detail: &str, ink: u32, p: Palette) -> Div {
                 .child(label(status.to_owned(), ink).font_weight(FontWeight::SEMIBOLD)),
         )
         .child(label(detail.to_owned(), p.muted))
+}
+
+fn previous_status(
+    previous: Option<&Result<Facts, ProbeError>>,
+    kind: DeviceKind,
+    p: Palette,
+) -> Div {
+    match previous {
+        Some(Ok(facts)) => div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(drive_status(
+                if facts.verdict == Verdict::Failing {
+                    "Last reading: SMART warning"
+                } else {
+                    "Last reading"
+                },
+                "Not updating. Check this disk again to refresh.",
+                p.text,
+                p,
+            ))
+            .child(disk_metrics(facts, kind, p)),
+        Some(Err(error)) => {
+            let (title, detail) = health_status(*error);
+            drive_status(title, detail, p.text, p)
+        }
+        None => drive_status("Not checked", "Check for SMART readings.", p.text, p),
+    }
+}
+
+fn disk_metrics(facts: &Facts, kind: DeviceKind, p: Palette) -> Div {
+    let mut summary = div().flex().flex_col().gap_2();
+    let rows: Vec<_> = reading_values(facts)
+        .into_iter()
+        .filter(|(name, _)| matches!(*name, "Temperature" | "Power-on hours"))
+        .collect();
+    if !rows.is_empty() {
+        summary = summary.child(
+            div().flex().flex_wrap().gap_4().children(
+                rows.into_iter()
+                    .map(|(name, value)| reading(name, &value, p)),
+            ),
+        );
+    }
+    if kind == DeviceKind::Nvme
+        && let Some(endurance) = nvme_endurance(facts, p)
+    {
+        summary = summary.child(endurance);
+    }
+    summary
 }
 
 fn sharing_copy(
@@ -623,24 +670,8 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             ));
         }
     }
-    let mut metrics = div().flex().flex_wrap().gap_4();
-    let mut count = 0;
-    for (name, value) in &readings {
-        let title = match *name {
-            "Temperature" | "Power-on hours" => *name,
-            _ => continue,
-        };
-        metrics = metrics.child(reading(title, value, p));
-        count += 1;
-    }
-    if count > 0 {
-        card = card.child(metrics);
-    }
-    if device.kind == DeviceKind::Nvme
-        && let Some(facts) = facts
-        && let Some(endurance) = nvme_endurance(facts, p)
-    {
-        card = card.child(endurance);
+    if let Some(facts) = facts {
+        card = card.child(disk_metrics(facts, device.kind, p));
     }
 
     if state.live.active() || state.status_sharing() {

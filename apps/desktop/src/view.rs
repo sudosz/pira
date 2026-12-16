@@ -2990,7 +2990,7 @@ impl Render for Workspace {
                                 }
                                 #[cfg(target_os = "linux")]
                                 if this.page == Page::Health {
-                                    this.smart_review.invalidate();
+                                    this.smart_review.reset_inventory();
                                     this.smart_discovery.leave();
                                     this.smart_manual = false;
                                 }

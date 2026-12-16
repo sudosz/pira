@@ -76,7 +76,7 @@ impl Workspace {
         let Some(epoch) = self.smart_discovery.start() else {
             return;
         };
-        self.smart_review.invalidate();
+        self.smart_review.reset_inventory();
         let lookup = cx.background_spawn(async { smart::list_devices() });
         cx.spawn(async move |weak, cx| {
             let result = lookup.await;
@@ -118,9 +118,11 @@ impl Workspace {
         if smart::device_kind(&device.path) != Ok(device.kind) {
             return false;
         }
+        if !self.smart_review.select_listed(device) {
+            return false;
+        }
         self.smart_input
             .update(cx, |input, cx| input.set_exact_line(path, cx));
-        self.review_smart_target(cx);
         cx.notify();
         true
     }
