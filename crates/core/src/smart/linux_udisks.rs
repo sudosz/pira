@@ -1,5 +1,5 @@
-//! Reads SMART cache only; does not launch UDisks, request authorization or refresh a drive.
-use super::{Facts, Verdict, capture};
+//! Noninteractive cached reads, plus a separate opt-in NVMe refresh through UDisks.
+use super::{Facts, ProbeError, Verdict, capture};
 use serde_json::Value;
 use std::{
     ffi::OsStr,
@@ -146,12 +146,25 @@ fn snapshot(
         reported_command_errors: false,
         temperature_only: false,
         cached_at_unix: Some(timestamp),
+        refreshed_by_udisks: false,
     })
 }
 
-pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts> {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let owner_report = run(
+fn resolve_drive(owner: &str, block: &str, deadline: Instant) -> Option<(Value, String)> {
+    let association = property(owner, block, BLOCK, "Drive", deadline)?;
+    let object_value = typed_data(&association, "o")?;
+    let object = object_value
+        .as_str()
+        .or_else(|| one(object_value)?.as_str())?;
+    if !drive_object(object) {
+        return None;
+    }
+    let object = object.to_owned();
+    Some((association, object))
+}
+
+fn system_owner(deadline: Instant) -> Option<String> {
+    let report = run(
         &[
             "call",
             "org.freedesktop.DBus",
@@ -163,22 +176,18 @@ pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts>
         ],
         deadline,
     )?;
-    let owner = one(typed_data(&owner_report, "s")?)?.as_str()?;
-    if !unique_owner(owner) {
-        return None;
-    }
-    let topology = std::fs::canonicalize(controller).ok()?;
-    let name = name.to_str()?;
-    let (namespace, namespace_name) = read_single_namespace(&topology, name)?;
-    let block = format!("/org/freedesktop/UDisks2/block_devices/{namespace_name}");
-    let association = property(owner, &block, BLOCK, "Drive", deadline)?;
-    let object_value = typed_data(&association, "o")?;
-    let object = object_value
-        .as_str()
-        .or_else(|| one(object_value)?.as_str())?;
-    if !drive_object(object) {
-        return None;
-    }
+    let owner = one(typed_data(&report, "s")?)?.as_str()?;
+    unique_owner(owner).then(|| owner.to_owned())
+}
+
+fn snapshot_selected(
+    owner: &str,
+    block: &str,
+    association: &Value,
+    object: &str,
+    deadline: Instant,
+    refreshed_since: Option<u64>,
+) -> Option<Facts> {
     let stamp = || {
         number(
             &property(owner, object, NVME, "SmartUpdated", deadline)?,
@@ -187,6 +196,9 @@ pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts>
     };
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
     let timestamp = fresh_timestamp(stamp()?, now)?;
+    if refreshed_since.is_some_and(|minimum| timestamp < minimum) {
+        return None;
+    }
     let attributes = run(
         &[
             "call",
@@ -202,14 +214,122 @@ pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts>
     let temperature = property(owner, object, NVME, "SmartTemperature", deadline)?;
     let hours = property(owner, object, NVME, "SmartPowerOnHours", deadline)?;
     let warnings = property(owner, object, NVME, "SmartCriticalWarning", deadline)?;
-    if stamp()? != timestamp
-        || property(owner, &block, BLOCK, "Drive", deadline)? != association
-        || std::fs::canonicalize(controller).ok()? != topology
+    if stamp()? != timestamp || &property(owner, block, BLOCK, "Drive", deadline)? != association {
+        return None;
+    }
+    let mut facts = snapshot(timestamp, &temperature, &hours, &warnings, &attributes)?;
+    facts.refreshed_by_udisks = refreshed_since.is_some();
+    Some(facts)
+}
+
+pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let owner = system_owner(deadline)?;
+    let topology = std::fs::canonicalize(controller).ok()?;
+    let name = name.to_str()?;
+    let (namespace, namespace_name) = read_single_namespace(&topology, name)?;
+    let block = format!("/org/freedesktop/UDisks2/block_devices/{namespace_name}");
+    let (association, object) = resolve_drive(&owner, &block, deadline)?;
+    let report = snapshot_selected(&owner, &block, &association, &object, deadline, None)?;
+    if std::fs::canonicalize(controller).ok()? != topology
         || read_single_namespace(&topology, name)? != (namespace, namespace_name)
     {
         return None;
     }
-    snapshot(timestamp, &temperature, &hours, &warnings, &attributes)
+    Some(report)
+}
+
+/// This path is called only by the explicit in-app "Check with system access" action.
+/// Service activation is on demand, never a permanent enable or a policy change.
+/// Only SmartUpdate may interact with the session's polkit agent.
+pub(super) fn refresh_nvme(controller: &Path, name: &OsStr) -> Result<Facts, ProbeError> {
+    let topology = std::fs::canonicalize(controller).map_err(|_| ProbeError::UnsupportedDevice)?;
+    let name = name.to_str().ok_or(ProbeError::InvalidDevice)?;
+    let (namespace, namespace_name) =
+        read_single_namespace(&topology, name).ok_or(ProbeError::UnsupportedDevice)?;
+    let block = format!("/org/freedesktop/UDisks2/block_devices/{namespace_name}");
+    let owner = if let Some(owner) = system_owner(Instant::now() + Duration::from_secs(2)) {
+        owner
+    } else {
+        let (_, code) = capture(
+            Command::new("/usr/bin/busctl")
+                .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
+                .args([
+                    "--system",
+                    "--auto-start=no",
+                    "--allow-interactive-authorization=no",
+                    "--timeout=5s",
+                    "call",
+                    "org.freedesktop.DBus",
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "StartServiceByName",
+                    "su",
+                    SERVICE,
+                    "0",
+                ]),
+            Duration::from_secs(6),
+        )
+        .map_err(|_| ProbeError::SystemReaderUnavailable)?;
+        if code != 0 {
+            return Err(ProbeError::SystemReaderUnavailable);
+        }
+        system_owner(Instant::now() + Duration::from_secs(2))
+            .ok_or(ProbeError::SystemReaderUnavailable)?
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let (association, object) =
+        resolve_drive(&owner, &block, deadline).ok_or(ProbeError::UnsupportedDevice)?;
+    // Reject unsupported object types before invoking the interactive method.
+    property(&owner, &object, NVME, "SmartUpdated", deadline)
+        .and_then(|value| number(&value, "t"))
+        .ok_or(ProbeError::UnsupportedDevice)?;
+    if std::fs::canonicalize(controller).ok().as_ref() != Some(&topology)
+        || read_single_namespace(&topology, name)
+            != Some((namespace.clone(), namespace_name.clone()))
+    {
+        return Err(ProbeError::UnsupportedDevice);
+    }
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| ProbeError::SystemCheckUnconfirmed)?
+        .as_secs();
+    let (_, code) = capture(
+        Command::new("/usr/bin/busctl")
+            .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
+            .args([
+                "--system",
+                "--auto-start=no",
+                "--allow-interactive-authorization=yes",
+                "--timeout=55s",
+                "call",
+                &owner,
+                &object,
+                NVME,
+                "SmartUpdate",
+                "a{sv}",
+                "0",
+            ]),
+        Duration::from_secs(56),
+    )?;
+    if code != 0 {
+        return Err(ProbeError::SystemCheckUnconfirmed);
+    }
+    let report = snapshot_selected(
+        &owner,
+        &block,
+        &association,
+        &object,
+        Instant::now() + Duration::from_secs(3),
+        Some(started),
+    )
+    .ok_or(ProbeError::SystemCheckUnconfirmed)?;
+    if std::fs::canonicalize(controller).ok().as_ref() != Some(&topology)
+        || read_single_namespace(&topology, name) != Some((namespace, namespace_name))
+    {
+        return Err(ProbeError::SystemCheckUnconfirmed);
+    }
+    Ok(report)
 }
 
 #[cfg(test)]

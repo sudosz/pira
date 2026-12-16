@@ -22,6 +22,7 @@ pub struct Review {
     draft: String,
     revision: u64,
     reading: Option<u64>,
+    pub system_pending: bool,
     pub device: Option<Device>,
     pub allow_wake: bool,
     pub selection_error: Option<ProbeError>,
@@ -77,6 +78,16 @@ impl Review {
                 .is_some_and(|device| device.kind == DeviceKind::Sata || self.allow_wake)
     }
 
+    pub fn can_read_with_system(&self) -> bool {
+        cfg!(target_os = "linux")
+            && !self.pending()
+            && self.allow_wake
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|device| device.kind == DeviceKind::Nvme)
+    }
+
     fn toggle_consent(&mut self) {
         if !self.pending()
             && self
@@ -109,6 +120,7 @@ impl Review {
             return;
         }
         self.reading = None;
+        self.system_pending = false;
         if self.revision == revision {
             self.result = Some(result);
         }
@@ -140,16 +152,32 @@ impl Workspace {
     }
 
     pub fn read_smart(&mut self, cx: &mut Context<Self>) -> bool {
+        self.run_smart(false, cx)
+    }
+
+    pub fn read_smart_with_system(&mut self, cx: &mut Context<Self>) -> bool {
+        self.run_smart(true, cx)
+    }
+
+    fn run_smart(&mut self, system: bool, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Health {
             return false;
         }
         self.edit_smart_target(cx);
+        if system && !self.smart_review.can_read_with_system() {
+            return false;
+        }
         let Some(request) = self.smart_review.begin() else {
             return false;
         };
+        self.smart_review.system_pending = system;
         let revision = request.revision;
         let probe = cx.background_spawn(async move {
-            smart::read_desktop_device(&request.device.path, request.allow_wake)
+            if system {
+                smart::refresh_desktop_nvme(&request.device.path, request.allow_wake)
+            } else {
+                smart::read_desktop_device(&request.device.path, request.allow_wake)
+            }
         });
         cx.spawn(async move |weak, cx| {
             let result = probe.await;
@@ -190,6 +218,26 @@ mod tests {
             review.result.as_ref().unwrap().as_ref().unwrap_err(),
             &ProbeError::PermissionDenied
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_nvme_check_only_enables_with_unspent_wake_consent() {
+        let mut review = Review::default();
+        review.edit("/dev/nvme17");
+        review.review();
+        assert!(!review.can_read_with_system());
+        review.toggle_consent();
+        assert!(review.can_read_with_system());
+        let request = review.begin().unwrap();
+        assert!(!review.can_read_with_system());
+        review.finish(request.revision, Err(ProbeError::SystemCheckUnconfirmed));
+        assert!(!review.can_read_with_system());
+
+        review.edit("/dev/sda");
+        review.review();
+        review.toggle_consent();
+        assert!(!review.can_read_with_system());
     }
 
     #[test]

@@ -151,6 +151,14 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
             "Check timed out",
             "The drive didn’t return telemetry in time. You can try again.",
         ),
+        ProbeError::SystemReaderUnavailable => (
+            "System reader unavailable",
+            "Linux could not start or reach UDisks. No SMART verdict was recorded.",
+        ),
+        ProbeError::SystemCheckUnconfirmed => (
+            "System check not completed",
+            "No new SMART report was confirmed. Permission may have been declined or the system check may have failed.",
+        ),
         ProbeError::NoTelemetry => (
             "No SMART data",
             "The device didn’t report usable telemetry.",
@@ -353,9 +361,21 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .and_then(|devices| devices.iter().find(|row| row.path == device.path));
     let title = found.map_or_else(|| kind_label(device.kind), display_name);
     let status = match (&state.result, state.pending()) {
+        (_, true) if state.system_pending => (
+            "Waiting for Linux…",
+            "Approve the system prompt if it appears. Pira never asks you to enter a password here.",
+        ),
         (_, true) => (
             "Checking SMART…",
             "Waiting for telemetry from the selected drive.",
+        ),
+        (Some(Ok(facts)), _) if facts.refreshed_by_udisks => (
+            match facts.verdict {
+                Verdict::Failing => "SMART warning",
+                Verdict::Passed => "No SMART warning reported",
+                Verdict::Unknown => "SMART verdict unknown",
+            },
+            "Linux refreshed the selected drive’s SMART report for this check.",
         ),
         (Some(Ok(facts)), _) if facts.cached_at_unix.is_some() => (
             match facts.verdict {
@@ -479,7 +499,13 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .result
         .as_ref()
         .and_then(|result| result.as_ref().ok());
-    if let Some(timestamp) = facts.and_then(|facts| facts.cached_at_unix) {
+    if facts.is_some_and(|facts| facts.refreshed_by_udisks) {
+        card = card.child(label("UDisks · refreshed for this check", p.dim));
+    }
+    if let Some(timestamp) = facts
+        .filter(|facts| !facts.refreshed_by_udisks)
+        .and_then(|facts| facts.cached_at_unix)
+    {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
@@ -536,6 +562,29 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     }
     if !state.pending() && device.kind == DeviceKind::Nvme {
         card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
+        if cfg!(target_os = "linux") {
+            let alternative = div().flex().flex_col().gap_1().child(label(
+                "For a fresh report, Linux may start its disk service and ask you to authorize this check.",
+                p.muted,
+            ));
+            card = card.child(if state.can_read_with_system() {
+                alternative.child(action(
+                    "health-check-smart-system",
+                    "Check with system access",
+                    p,
+                    false,
+                    |this, _, _, cx| {
+                        this.read_smart_with_system(cx);
+                    },
+                    cx,
+                ))
+            } else {
+                alternative.child(label(
+                    "Allow this check to wake the SSD to use system access.",
+                    p.dim,
+                ))
+            });
+        }
     }
     card
 }

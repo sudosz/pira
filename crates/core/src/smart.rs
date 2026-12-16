@@ -55,6 +55,8 @@ pub struct Facts {
     pub temperature_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached_at_unix: Option<u64>,
+    #[serde(skip)]
+    pub refreshed_by_udisks: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +68,8 @@ pub enum ProbeError {
     PermissionDenied,
     Sleeping,
     WakeConsentRequired,
+    SystemReaderUnavailable,
+    SystemCheckUnconfirmed,
     NoTelemetry,
     ProviderFailed,
     TimedOut,
@@ -87,6 +91,8 @@ impl fmt::Display for ProbeError {
             Self::WakeConsentRequired => {
                 "NVMe has no smartctl standby guard; explicit wake consent is required"
             }
+            Self::SystemReaderUnavailable => "the UDisks system service is unavailable",
+            Self::SystemCheckUnconfirmed => "UDisks did not confirm a new SMART reading",
             Self::NoTelemetry => "the provider returned no usable SMART facts",
             Self::ProviderFailed => "the read-only SMART query failed",
             Self::TimedOut => "the read-only SMART query timed out",
@@ -193,6 +199,7 @@ pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, Prob
         reported_command_errors: command_errors,
         temperature_only: false,
         cached_at_unix: None,
+        refreshed_by_udisks: false,
     };
     if facts.verdict == Verdict::Unknown
         && facts.temperature_celsius.is_none()
@@ -436,6 +443,26 @@ pub fn read_desktop_device(path: &Path, allow_wake: bool) -> Result<Facts, Probe
     }
 }
 
+/// Run an explicit one-shot NVMe system health check without elevating the app.
+pub fn refresh_desktop_nvme(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
+    #[cfg(target_os = "linux")]
+    {
+        if device_kind(path)? != DeviceKind::Nvme {
+            return Err(ProbeError::UnsupportedDevice);
+        }
+        if !allow_wake {
+            return Err(ProbeError::WakeConsentRequired);
+        }
+        let name = path.file_name().ok_or(ProbeError::InvalidDevice)?;
+        linux_udisks::refresh_nvme(&Path::new("/sys/class/nvme").join(name), name)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, allow_wake);
+        Err(ProbeError::UnsupportedPlatform)
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn temperature_sample(temperature_celsius: i64) -> Facts {
     Facts {
@@ -449,6 +476,7 @@ fn temperature_sample(temperature_celsius: i64) -> Facts {
         reported_command_errors: false,
         temperature_only: true,
         cached_at_unix: None,
+        refreshed_by_udisks: false,
     }
 }
 
