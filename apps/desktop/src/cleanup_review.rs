@@ -1,0 +1,125 @@
+//! Bounded, read-only cleanup review over the completed inventory. Never a move plan.
+use pira_core::plan::{CandidateKind, CleanupPlan};
+use std::{cmp::Reverse, collections::BinaryHeap};
+
+const LIMIT: usize = 50;
+pub const FILTERS: [&str; 6] = [
+    "All suggestions",
+    "Cargo",
+    "Python",
+    "npm",
+    "Firefox",
+    "Other cache",
+];
+
+fn group(kind: CandidateKind) -> usize {
+    match kind {
+        CandidateKind::Cargo => 1,
+        CandidateKind::PythonBytecode => 2,
+        CandidateKind::NpmContent => 3,
+        CandidateKind::FirefoxHttp => 4,
+        CandidateKind::CacheDirectory => 5,
+    }
+}
+
+#[derive(Default)]
+pub struct Group {
+    pub count: usize,
+    pub bytes: u64,
+    pub rows: Vec<usize>,
+}
+
+pub struct CleanupReview {
+    pub plan: CleanupPlan,
+    pub groups: [Group; FILTERS.len()],
+    pub selected: usize,
+}
+
+impl CleanupReview {
+    pub fn new(plan: CleanupPlan) -> Self {
+        let mut groups = std::array::from_fn(|_| Group::default());
+        let mut heaps: [BinaryHeap<_>; FILTERS.len()] = std::array::from_fn(|_| BinaryHeap::new());
+        for (index, item) in plan.candidates.iter().enumerate() {
+            for bucket in [0, group(item.kind)] {
+                let group = &mut groups[bucket];
+                group.count += 1;
+                group.bytes = group.bytes.saturating_add(item.logical_bytes);
+                let rank = (item.logical_bytes, Reverse(index));
+                let ranks = &mut heaps[bucket];
+                if ranks.len() < LIMIT {
+                    ranks.push(Reverse(rank));
+                } else if ranks.peek().is_some_and(|worst| rank > worst.0) {
+                    ranks.pop();
+                    ranks.push(Reverse(rank));
+                }
+            }
+        }
+        for (group, heap) in groups.iter_mut().zip(heaps) {
+            group.rows = heap
+                .into_sorted_vec()
+                .into_iter()
+                .map(|Reverse((_, Reverse(index)))| index)
+                .collect();
+        }
+        Self {
+            plan,
+            groups,
+            selected: 0,
+        }
+    }
+
+    pub fn select(&mut self, index: usize) {
+        if self.groups.get(index).is_some_and(|group| group.count > 0) {
+            self.selected = index;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pira_core::plan::Candidate;
+
+    #[test]
+    fn groups_keep_exact_totals_but_bound_rows_to_the_largest_fifty() {
+        let mut candidates: Vec<_> = (0..55)
+            .map(|index| Candidate {
+                path: format!("/fixture/{index}").into(),
+                logical_bytes: index,
+                kind: CandidateKind::FirefoxHttp,
+                reason: "fixture only",
+                risk: "unverified",
+                selected: false,
+            })
+            .collect();
+        candidates.push(Candidate {
+            path: "/fixture/python".into(),
+            logical_bytes: 99,
+            kind: CandidateKind::PythonBytecode,
+            reason: "fixture only",
+            risk: "unverified",
+            selected: false,
+        });
+        let mut review = CleanupReview::new(CleanupPlan {
+            root: "/fixture".into(),
+            candidate_logical_bytes: (0..55).sum::<u64>() + 99,
+            candidates,
+            executable: false,
+            scan_complete: false,
+            excluded_directories: 2,
+        });
+        assert_eq!(review.groups[0].count, 56);
+        assert_eq!(review.groups[0].rows[0], 55);
+        assert_eq!(review.groups[4].count, 55);
+        assert_eq!(review.groups[4].bytes, (0..55).sum::<u64>());
+        assert_eq!(review.groups[4].rows, (5..55).rev().collect::<Vec<_>>());
+        assert!(!review.plan.scan_complete);
+        assert_eq!(review.plan.excluded_directories, 2);
+        review.select(4);
+        review.select(1);
+        review.select(usize::MAX);
+        assert_eq!(review.selected, 4);
+        review.select(0);
+        assert_eq!(review.selected, 0);
+    }
+}

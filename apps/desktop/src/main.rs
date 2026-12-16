@@ -2,6 +2,7 @@
 mod appearance;
 mod brand;
 mod catalog_store;
+mod cleanup_review;
 #[cfg(target_os = "linux")]
 mod duplicate_review;
 mod file_filter;

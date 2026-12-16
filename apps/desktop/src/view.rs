@@ -1,4 +1,5 @@
 mod appearance_controls;
+mod cleanup_panel;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
 mod health_capacity;
@@ -3543,53 +3544,7 @@ impl Render for Workspace {
                 if let Some(manual) = manual {
                     body = body.child(manual);
                 } else {
-                    if let Some(plan) = &self.cleanup {
-                        let mut list = panel(p)
-                        .child(heading(
-                            if plan.candidates.is_empty() {
-                                "No cleanup suggestions in this scan".to_owned()
-                            } else {
-                                format!(
-                                "{} items to review · {}",
-                                plan.candidates.len(),
-                                human_bytes(plan.candidate_logical_bytes)
-                                )
-                            },
-                            p,
-                        ))
-                        .child(label(
-                            "Read-only suggestions. These candidates are not approved for removal.",
-                            p.muted,
-                        ));
-                        for c in plan.candidates.iter().take(50) {
-                            list = list.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .py_2()
-                                    .border_b_1()
-                                    .border_color(rgb(p.border))
-                                    .child(file_row(
-                                        c.path.strip_prefix(&plan.root).unwrap_or(&c.path),
-                                        "Unverified".into(),
-                                        c.logical_bytes,
-                                        p,
-                                    ))
-                                    .child(label(c.reason, p.dim)),
-                            );
-                        }
-                        if plan.candidates.len() > 50 {
-                            list = list.child(label(
-                                "Showing 50 candidates. Use the CLI for the full list.",
-                                p.dim,
-                            ));
-                        }
-                        body = body.child(list);
-                    } else {
-                        body = body
-                            .child(empty("Choose a folder to look for cleanup suggestions.", p));
-                    }
+                    body = body.child(cleanup_panel::suggestions(self, p, cx));
                     #[cfg(target_os = "linux")]
                     {
                         body = body.child(manual_hold_panel(self, p, cx));

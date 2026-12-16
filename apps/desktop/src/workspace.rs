@@ -207,7 +207,7 @@ pub struct Workspace {
     pub file_inspection: Option<FileInspection>,
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
-    pub cleanup: Option<plan::CleanupPlan>,
+    pub cleanup: Option<crate::cleanup_review::CleanupReview>,
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
     #[cfg(target_os = "linux")]
@@ -793,7 +793,7 @@ impl Workspace {
             let scanned =
                 pira_core::scan::scan(&root, &ScanOptions::default(), &cancel).map(|s| (s, ()));
             scanned.map(|(s, capture)| {
-                let p = plan::propose(&s);
+                let p = crate::cleanup_review::CleanupReview::new(plan::propose(&s));
                 let folders = Arc::new(Folders::from_scan(&s));
                 (Arc::new(s), p, folders, capture)
             })
