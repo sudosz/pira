@@ -104,8 +104,8 @@ jobs:
     needs: consumer
     runs-on: ubuntu-24.04
     container:
-      # Official docker.io/library/ubuntu:24.04 image, amd64 manifest digest.
-      image: ubuntu:24.04@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+      # Docker Official Image via its public ECR mirror, same Ubuntu 24.04 amd64 manifest.
+      image: public.ecr.aws/docker/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
     timeout-minutes: 20
     env:
       DEBIAN_FRONTEND: noninteractive
