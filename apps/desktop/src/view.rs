@@ -1,6 +1,7 @@
 mod appearance_controls;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
+mod health_capacity;
 mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
@@ -3388,7 +3389,7 @@ impl Render for Workspace {
             Page::Health => {
                 #[cfg(target_os = "linux")]
                 {
-                    body = body.child(smart_panel::render(self, p, cx, compact));
+                    body = body.child(smart_panel::render(self, p, cx));
                 }
                 #[cfg(not(target_os = "linux"))]
                 {
@@ -3396,93 +3397,11 @@ impl Render for Workspace {
                         label("SMART drive checks are currently Linux-only.", p.muted),
                     ));
                 }
-                let mut capacity = panel(p)
-                    .child(heading("Filesystem capacity", p))
-                    .child(label("The filesystem containing the selected folder, not the size of the folder itself.", p.muted));
-                if !pira_core::health::SUPPORTED {
-                    capacity = capacity.child(label(
-                        "Filesystem capacity is not available on this platform yet.",
-                        p.muted,
-                    ));
-                } else if self.root.is_some() {
-                    let mut controls = div().flex().flex_wrap().gap_2().items_center();
-                    if self.health_pending {
-                        controls = controls.child(label("Reading capacity…", p.muted));
-                    } else {
-                        controls = controls.child(action(
-                            "read-capacity",
-                            "Read capacity",
-                            p,
-                            true,
-                            |this, _, _, cx| this.read_capacity(cx),
-                            cx,
-                        ));
-                    }
-                    capacity = capacity.child(controls);
-                    if let Some(result) = &self.health_result {
-                        match result {
-                            Ok(sample) => {
-                                capacity = capacity.child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap_3()
-                                        .child(metric(
-                                            "TOTAL",
-                                            human_bytes(sample.total_bytes),
-                                            "Reported capacity; may reflect account quotas".into(),
-                                            p,
-                                        ))
-                                        .child(metric(
-                                            "FREE",
-                                            human_bytes(sample.free_bytes),
-                                            "All free space reported".into(),
-                                            p,
-                                        ))
-                                        .child(metric(
-                                            "AVAILABLE",
-                                            human_bytes(sample.available_bytes),
-                                            "Available to this account".into(),
-                                            p,
-                                        )),
-                                )
-                            }
-                            Err(error) => {
-                                capacity = capacity.child(label(
-                                    format!("Could not read capacity: {error}"),
-                                    p.muted,
-                                ))
-                            }
-                        }
-                    }
-                } else {
-                    capacity = capacity.child(label(
-                        "Choose a local folder to select a filesystem.",
-                        p.muted,
-                    ));
-                }
-                if let Some(root) = &self.root {
-                    capacity = capacity.child(
-                        div()
-                            .truncate()
-                            .child(label(typography::path_label(root), p.dim)),
-                    );
-                }
-                if self.cancel.is_none() && !self.picker_open {
-                    capacity = capacity.child(div().flex().child(action(
-                        "health-choose-folder",
-                        "Choose folder",
-                        p,
-                        false,
-                        |this, _, _, cx| this.choose(cx),
-                        cx,
-                    )));
-                }
-                body = body.child(capacity);
+                body = body.child(health_capacity::render(self, p, cx));
                 if let Some(coverage) = self
                     .scan
                     .as_ref()
-                    .and_then(|scan| scan_coverage(scan, p, true))
+                    .and_then(|scan| scan_coverage(scan, p, false))
                 {
                     body = body.child(coverage);
                 }
@@ -3512,6 +3431,13 @@ impl Render for Workspace {
                         })),
                 );
             }
+        }
+        if self.page == Page::Health {
+            body = div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(body.max_w(px(1140.)));
         }
         // A fixed ID reuses GPUI's outer scroll state across pages, so a
         // scrolled Overview can hide the title and controls on entry to Files.

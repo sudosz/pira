@@ -12,7 +12,7 @@ fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl I
     div()
         .id("smart-wake-consent")
         .role(Role::CheckBox)
-        .aria_label("Allow this check to wake the NVMe controller")
+        .aria_label("Allow this one check to wake the SSD")
         .aria_toggled(if allowed {
             Toggled::True
         } else {
@@ -45,10 +45,7 @@ fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl I
                     mark.child(div().size(px(7.)).rounded(px(2.)).bg(rgb(p.text)))
                 }),
         )
-        .child(label(
-            "Allow this check to wake the NVMe controller",
-            p.text,
-        ))
+        .child(label("Allow this one check to wake the SSD", p.text))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_smart_wake(cx)))
 }
 
@@ -94,23 +91,17 @@ fn verdict(facts: &Facts) -> &'static str {
     }
 }
 
-fn tile(name: &str, value: &str, p: Palette) -> Div {
+fn reading(name: &str, value: &str, p: Palette) -> Div {
     div()
         .flex()
         .flex_col()
-        .flex_1()
-        .min_w(px(140.))
+        .min_w(px(145.))
         .gap_1()
-        .p_3()
-        .bg(rgb(p.bg))
-        .border_1()
-        .border_color(rgb(p.border))
-        .rounded(px(8.))
         .child(label(name.to_owned(), p.muted))
         .child(
             label(value.to_owned(), p.text)
-                .text_size(px(23.))
-                .line_height(px(29.))
+                .text_size(px(25.))
+                .line_height(px(31.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_features(typography::tabular()),
         )
@@ -138,7 +129,7 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
         ),
         ProbeError::PermissionDenied => (
             "Access denied",
-            "This account cannot read SMART on this drive. Pira won’t request administrator access.",
+            "Linux didn’t let Pira read SMART. The drive’s health is unknown.",
         ),
         ProbeError::ProviderUnavailable => (
             "SMART reader unavailable",
@@ -166,41 +157,78 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
 fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let discovery = &this.smart_discovery;
     let active = this.smart_review.device.as_ref().map(|d| d.path.as_path());
-    let mut list = panel(p)
-        .child(heading("Drives", p))
-        .child(label("Direct SATA and NVMe", p.muted));
+    let mut controls = div().flex().flex_wrap().items_center().gap_2();
+    if discovery.result.is_some() && !this.smart_review.pending() {
+        controls = controls.child(action(
+            "health-refresh-drives",
+            "Refresh",
+            p,
+            false,
+            |this, _, _, cx| this.find_smart_devices(cx),
+            cx,
+        ));
+    }
+    controls = controls.child(action(
+        "health-manual-entry",
+        if this.smart_manual {
+            "Hide manual entry"
+        } else {
+            "Manual entry"
+        },
+        p,
+        false,
+        |this, _, _, cx| {
+            this.smart_manual = !this.smart_manual;
+            cx.notify();
+        },
+        cx,
+    ));
+    let top = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_2()
+        .child(caption("PHYSICAL DRIVES", p))
+        .child(controls);
+    let mut list = div().flex().flex_col().gap_2().child(top);
     match discovery.result.as_ref() {
-        None => {
-            list = list.child(label("Detecting drives…", p.muted));
-        }
-        Some(Ok(devices)) if devices.is_empty() => {
-            list = list
-                .child(label("No compatible drives found.", p.text))
-                .child(label(
-                    "USB bridges, RAID and virtual disks aren’t listed here.",
-                    p.muted,
-                ));
-        }
-        Some(Err(error)) => {
-            list = list.child(label(
-                if *error == ProbeError::PermissionDenied {
-                    "Linux denied access to the drive list."
-                } else {
-                    "Couldn’t load the Linux drive list."
-                },
-                p.text,
-            ));
-        }
-        Some(Ok(_)) => {
+        None => list.child(label("Detecting compatible drives…", p.muted)),
+        Some(Ok(devices)) if devices.is_empty() => list
+            .child(label("No compatible drives found.", p.text))
+            .child(label(
+                "This view lists direct SATA and NVMe, not USB bridges, RAID or virtual disks.",
+                p.muted,
+            )),
+        Some(Err(error)) => list.child(label(
+            if *error == ProbeError::PermissionDenied {
+                "Linux denied access to the drive list."
+            } else {
+                "Couldn’t load the Linux drive list."
+            },
+            p.text,
+        )),
+        Some(Ok(devices)) => {
+            let mut strip = div().flex().flex_wrap().gap_2();
             for (index, device) in discovery.visible().iter().enumerate() {
                 let device = device.clone();
                 let selected = active == Some(device.path.as_path());
                 let path = typography::path_label(&device.path);
-                let subtitle = device.capacity_bytes.map_or_else(
-                    || path.to_string(),
-                    |capacity| format!("{path} · {}", human_bytes(capacity)),
-                );
-                list = list.child(
+                let protocol = match device.kind {
+                    DeviceKind::Sata => "SATA",
+                    DeviceKind::Nvme => "NVMe",
+                };
+                let matches = devices
+                    .iter()
+                    .filter(|other| display_name(other) == display_name(&device))
+                    .take(2)
+                    .count();
+                let subtitle = match (&device.model, device.capacity_bytes, matches) {
+                    (_, _, 2) | (None, None, _) => path.to_string(),
+                    (_, Some(size), _) => format!("{protocol} · {}", human_bytes(size)),
+                    (Some(_), None, _) => protocol.to_owned(),
+                };
+                strip = strip.child(
                     div()
                         .id(("health-drive", index))
                         .role(Role::Button)
@@ -212,15 +240,19 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                         })
                         .flex()
                         .items_center()
+                        .min_h(px(52.))
+                        .w(px(215.))
                         .gap_2()
-                        .min_h(px(48.))
-                        .px_2()
+                        .px_3()
                         .py_1()
                         .border_1()
                         .border_color(rgb(if selected { p.focus } else { p.border }))
-                        .rounded(px(7.))
-                        .bg(rgb(if selected { p.active } else { p.bg }))
-                        .child(sidebar_icon::icon(Page::Health, p.muted))
+                        .rounded(px(8.))
+                        .bg(rgb(if selected { p.active } else { p.panel }))
+                        .child(sidebar_icon::icon(
+                            Page::Health,
+                            if selected { p.text } else { p.dim },
+                        ))
                         .child(
                             div()
                                 .flex_1()
@@ -230,7 +262,7 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                                 .child(
                                     label(display_name(&device).to_owned(), p.text)
                                         .truncate()
-                                        .font_weight(FontWeight::MEDIUM),
+                                        .font_weight(FontWeight::SEMIBOLD),
                                 )
                                 .child(label(subtitle, p.dim).truncate()),
                         )
@@ -247,76 +279,63 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                         }),
                 );
             }
+            list = list.child(strip);
+            if discovery.pages() > 1 {
+                list = list.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(label(
+                            format!("Page {} of {}", discovery.page + 1, discovery.pages()),
+                            p.muted,
+                        ))
+                        .when(discovery.page > 0, |row| {
+                            row.child(action(
+                                "health-previous",
+                                "Previous",
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.smart_discovery.change_page(-1);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        })
+                        .when(discovery.page + 1 < discovery.pages(), |row| {
+                            row.child(action(
+                                "health-next",
+                                "Next",
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.smart_discovery.change_page(1);
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        }),
+                );
+            }
+            list
         }
     }
-    let mut controls = div().flex().flex_wrap().items_center().gap_2();
-    if discovery.result.is_some() && !this.smart_review.pending() {
-        controls = controls.child(action(
-            "health-refresh-drives",
-            "Refresh drives",
-            p,
-            false,
-            |this, _, _, cx| this.find_smart_devices(cx),
-            cx,
-        ));
-    }
-    if discovery.pages() > 1 {
-        controls = controls
-            .child(label(
-                format!("{}/{}", discovery.page + 1, discovery.pages()),
-                p.muted,
-            ))
-            .when(discovery.page > 0, |row| {
-                row.child(action(
-                    "health-previous",
-                    "Previous",
-                    p,
-                    false,
-                    |this, _, _, cx| {
-                        this.smart_discovery.change_page(-1);
-                        cx.notify();
-                    },
-                    cx,
-                ))
-            })
-            .when(discovery.page + 1 < discovery.pages(), |row| {
-                row.child(action(
-                    "health-next",
-                    "Next",
-                    p,
-                    false,
-                    |this, _, _, cx| {
-                        this.smart_discovery.change_page(1);
-                        cx.notify();
-                    },
-                    cx,
-                ))
-            });
-    }
-    list.child(controls)
 }
 
 fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.smart_review;
-    let mut card = panel(p)
-        .flex_1()
-        .min_w_0()
-        .child(caption("DRIVE OVERVIEW", p));
+    let mut card = panel(p).min_w_0().p_5();
     let Some(device) = &state.device else {
-        return card
-            .child(heading("No drive selected", p))
-            .child(label(
-                if state.pending() {
-                    "The previous check is finishing."
-                } else {
-                    "Select a drive to view its details and check SMART."
-                },
-                p.muted,
-            ))
-            .child(label(
-                "Detecting drives does not run SMART or open device nodes.",
-                p.dim,
-            ));
+        return card.child(heading("Drive overview", p)).child(label(
+            if state.pending() {
+                "The previous check is finishing."
+            } else {
+                "Select a drive to view its details and check SMART."
+            },
+            p.muted,
+        ));
     };
     let found = this
         .smart_discovery
@@ -358,22 +377,68 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         kind_label(device.kind),
         typography::path_label(&device.path)
     );
-    card = card
-        .child(
-            heading(title.to_owned(), p)
-                .text_size(px(22.))
-                .line_height(px(29.))
-                .truncate(),
-        )
-        .child(label(subtitle, p.muted))
+    let primary = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .justify_between()
+        .gap_3()
         .child(
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
-                .rounded(px(8.))
-                .p_3()
-                .bg(rgb(p.active))
+                .flex_1()
+                .min_w(px(210.))
+                .child(
+                    heading(title.to_owned(), p)
+                        .text_size(px(27.))
+                        .line_height(px(33.))
+                        .truncate(),
+                )
+                .child(label(subtitle, p.muted)),
+        )
+        .when_else(
+            state.can_read(),
+            |row| {
+                row.child(action(
+                    "health-check-smart",
+                    "Check SMART",
+                    p,
+                    true,
+                    |this, _, _, cx| {
+                        this.read_smart(cx);
+                    },
+                    cx,
+                ))
+            },
+            |row| {
+                row.child(
+                    label(
+                        if state.pending() {
+                            "Checking…"
+                        } else {
+                            "Check SMART"
+                        },
+                        p.dim,
+                    )
+                    .bg(rgb(p.active))
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .rounded(px(7.))
+                    .px_4()
+                    .py_2(),
+                )
+            },
+        );
+    card = card
+        .child(primary)
+        .child(div().h(px(1.)).w_full().bg(rgb(p.border)))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
                 .child(
                     div()
                         .flex()
@@ -395,24 +460,20 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .as_ref()
         .and_then(|result| result.as_ref().ok());
     let readings = facts.map(reading_values).unwrap_or_default();
-    let mut metrics = div().flex().flex_wrap().gap_2();
-    for name in if device.kind == DeviceKind::Nvme {
-        ["Temperature", "Power-on hours", "NVMe percentage used"].as_slice()
-    } else {
-        ["Temperature", "Power-on hours"].as_slice()
-    } {
-        let value = readings
-            .iter()
-            .find(|(key, _)| key == name)
-            .map_or("—", |(_, value)| value);
-        let title = if *name == "NVMe percentage used" {
-            "Rated endurance used"
-        } else {
-            name
+    let mut metrics = div().flex().flex_wrap().gap_4();
+    let mut count = 0;
+    for (name, value) in &readings {
+        let title = match *name {
+            "NVMe percentage used" => "Rated endurance used",
+            "Temperature" | "Power-on hours" => *name,
+            _ => continue,
         };
-        metrics = metrics.child(tile(title, value, p));
+        metrics = metrics.child(reading(title, value, p));
+        count += 1;
     }
-    card = card.child(metrics);
+    if count > 0 {
+        card = card.child(metrics);
+    }
     if let Some(facts) = facts {
         let mut attributes = div()
             .flex()
@@ -437,57 +498,18 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             card = card.child(attributes);
         }
     }
-    if !state.pending() {
-        if device.kind == DeviceKind::Nvme {
-            card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
-        }
-        card = card.child(div().flex().flex_wrap().items_center().gap_2().when_else(
-            state.can_read(),
-            |row| {
-                row.child(action(
-                    "health-check-smart",
-                    "Check SMART",
-                    p,
-                    true,
-                    |this, _, _, cx| {
-                        this.read_smart(cx);
-                    },
-                    cx,
-                ))
-            },
-            |row| row.child(label("Allow wake to check SMART.", p.muted)),
-        ));
+    if !state.pending() && device.kind == DeviceKind::Nvme {
+        card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
     }
     card
 }
 
-pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>, compact: bool) -> Div {
-    let drives = drive_list(this, p, cx);
-    let mut dashboard = div().flex().flex_col().gap_2().child(
-        div()
-            .flex()
-            .items_start()
-            .gap_3()
-            .when(compact, |layout| layout.flex_col().items_stretch())
-            .child(drives.when(!compact, |drives| drives.w(px(245.)).flex_none()))
-            .child(drive_detail(this, p, cx)),
-    );
-    let advanced = if this.smart_manual {
-        "Hide manual entry"
-    } else {
-        "Enter device path manually"
-    };
-    dashboard = dashboard.child(div().flex().child(action(
-        "health-manual-entry",
-        advanced,
-        p,
-        false,
-        |this, _, _, cx| {
-            this.smart_manual = !this.smart_manual;
-            cx.notify();
-        },
-        cx,
-    )));
+pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let mut dashboard = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .child(drive_list(this, p, cx));
     if this.smart_manual {
         let mut manual = panel(p)
             .child(label(
@@ -526,7 +548,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>, comp
         }
         dashboard = dashboard.child(manual);
     }
-    dashboard
+    dashboard.child(drive_detail(this, p, cx))
 }
 
 #[cfg(test)]
