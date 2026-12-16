@@ -76,7 +76,8 @@ To review the next seven dates for a daily backup, run
 `pira backup-schedule-preview --at 02:00 --utc-offset +03:30`. This is a
 calendar preview only. It does not need a repository or password, configure
 a scheduler, or start a backup. The offset is fixed and does not follow
-daylight-saving changes.
+daylight-saving changes. For selected local weekdays, add
+`--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
 
 ### Add an SSH server
 

@@ -105,6 +105,24 @@ fn cli_backup_schedule_preview_is_password_free_and_does_not_write() {
         pair[1]["unix_seconds"].as_i64().unwrap() - pair[0]["unix_seconds"].as_i64().unwrap()
             == 86_400
     }));
+    let weekly = json(invoke(&[
+        "backup-schedule-preview",
+        "--at",
+        "02:00",
+        "--utc-offset",
+        "-05:00",
+        "--weekdays",
+        "sun",
+    ]));
+    assert_eq!(weekly["cadence"], "selected-weekdays");
+    assert_eq!(weekly["configured"], false);
+    assert_eq!(weekly["weekdays"], serde_json::json!(["sun"]));
+    let weekly = weekly["next_runs"].as_array().unwrap();
+    assert_eq!(weekly.len(), 7);
+    assert!(weekly.windows(2).all(|pair| {
+        pair[1]["unix_seconds"].as_i64().unwrap() - pair[0]["unix_seconds"].as_i64().unwrap()
+            == 7 * 86_400
+    }));
     let invalid = invoke(&[
         "backup-schedule-preview",
         "--at",

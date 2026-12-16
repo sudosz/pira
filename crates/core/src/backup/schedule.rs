@@ -1,4 +1,4 @@
-//! Preview a fixed-offset daily rule. No repository access or system scheduling.
+//! Preview a fixed-offset daily or selected-weekday rule. No repository access or system scheduling.
 use serde_json::{Value, json};
 use std::{
     io,
@@ -64,7 +64,28 @@ fn calendar_date(day: i64) -> Option<String> {
     None
 }
 
-fn plan(at: &str, offset: &str, now: i64) -> io::Result<Value> {
+const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+fn enabled_days(rule: Option<&str>) -> io::Result<[bool; 7]> {
+    let Some(rule) = rule else {
+        return Ok([true; 7]);
+    };
+    let mut enabled = [false; 7];
+    for day in rule.split(',') {
+        let Some(index) = WEEKDAYS.iter().position(|name| *name == day) else {
+            return Err(invalid(
+                "use comma-separated weekdays: mon,tue,wed,thu,fri,sat,sun",
+            ));
+        };
+        if std::mem::replace(&mut enabled[index], true) {
+            return Err(invalid("each weekday can appear only once"));
+        }
+    }
+    Ok(enabled)
+}
+
+fn plan(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<Value> {
+    let enabled = enabled_days(weekdays)?;
     let (hour, minute) = hhmm(at.as_bytes(), 23)
         .ok_or_else(|| invalid("use a 24-hour clock time in HH:MM format"))?;
     let Some((&sign @ (b'+' | b'-'), digits)) = offset.as_bytes().split_first() else {
@@ -87,7 +108,11 @@ fn plan(at: &str, offset: &str, now: i64) -> io::Result<Value> {
     if now_local.rem_euclid(DAY) >= seconds {
         day += 1;
     }
-    let runs = (day..day + 7)
+    // The Unix epoch was Thursday. Match against the local date, not UTC.
+    // Even a once-weekly rule yields seven results in 49 consecutive days.
+    let runs = (day..day + 49)
+        .filter(|day| enabled[(*day + 3).rem_euclid(7) as usize])
+        .take(7)
         .map(|day| {
             let date = calendar_date(day)
                 .ok_or_else(|| invalid("next occurrence is outside the supported date range"))?;
@@ -97,7 +122,7 @@ fn plan(at: &str, offset: &str, now: i64) -> io::Result<Value> {
             }))
         })
         .collect::<io::Result<Vec<_>>>()?;
-    Ok(json!({
+    let mut report = json!({
         "mode": "schedule-preview",
         "configured": false,
         "cadence": "daily",
@@ -105,17 +130,33 @@ fn plan(at: &str, offset: &str, now: i64) -> io::Result<Value> {
         "fixed_utc_offset": offset,
         "observes_daylight_saving_time": false,
         "next_runs": runs,
-    }))
+    });
+    if weekdays.is_some() {
+        report["cadence"] = json!("selected-weekdays");
+        report["weekdays"] = json!(
+            WEEKDAYS
+                .into_iter()
+                .zip(enabled)
+                .filter_map(|(day, include)| include.then_some(day))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(report)
 }
 
 /// Preview the next seven future occurrences without opening a repository.
-pub fn preview_daily_schedule(at: &str, offset: &str) -> io::Result<Value> {
+pub fn preview_schedule(at: &str, offset: &str, weekdays: Option<&str>) -> io::Result<Value> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid("system clock is before the Unix epoch"))?;
     let now = i64::try_from(now.as_secs())
         .map_err(|_| invalid("system clock is outside the supported date range"))?;
-    plan(at, offset, now)
+    plan(at, offset, weekdays, now)
+}
+
+/// Preview the next seven daily occurrences, using a fixed UTC offset.
+pub fn preview_daily_schedule(at: &str, offset: &str) -> io::Result<Value> {
+    preview_schedule(at, offset, None)
 }
 
 #[cfg(test)]
@@ -125,7 +166,7 @@ mod tests {
     #[test]
     fn daily_plan_crosses_utc_midnight_and_leap_day() {
         // 2024-02-28T20:00Z; 2024-02-28 23:30 is exactly now and not future.
-        let result = plan("23:30", "+03:30", 1_709_150_400).unwrap();
+        let result = plan("23:30", "+03:30", None, 1_709_150_400).unwrap();
         let runs = result["next_runs"].as_array().unwrap();
         assert_eq!(runs.len(), 7);
         assert_eq!(runs[0]["local_time"], "2024-02-29T23:30:00+03:30");
@@ -135,8 +176,25 @@ mod tests {
     }
 
     #[test]
+    fn weekdays_are_local_sorted_and_strictly_future() {
+        // Wednesday 20:00 UTC is already Thursday 01:00 locally. Exactly now
+        // must be skipped, even when the requested weekday matches.
+        let result = plan("01:00", "+05:00", Some("sun,thu"), 1_709_150_400).unwrap();
+        assert_eq!(result["weekdays"], json!(["thu", "sun"]));
+        let runs = result["next_runs"].as_array().unwrap();
+        assert_eq!(runs.len(), 7);
+        assert_eq!(runs[0]["local_time"], "2024-03-03T01:00:00+05:00");
+        assert_eq!(runs[1]["local_time"], "2024-03-07T01:00:00+05:00");
+        let weekly = plan("00:00", "+00:00", Some("thu"), 0).unwrap();
+        assert_eq!(weekly["next_runs"][6]["unix_seconds"], 49 * DAY);
+        for invalid in ["", "fri,", "mon,mon", "monday", "mon;tue", "Mon"] {
+            assert!(plan("09:00", "+00:00", Some(invalid), 0).is_err());
+        }
+    }
+
+    #[test]
     fn offset_crosses_the_epoch_and_bad_inputs_fail() {
-        let result = plan("20:00", "-05:00", 0).unwrap();
+        let result = plan("20:00", "-05:00", None, 0).unwrap();
         assert_eq!(
             result["next_runs"][0]["local_time"],
             "1969-12-31T20:00:00-05:00"
@@ -150,7 +208,7 @@ mod tests {
             ("09:00", "+14:01"),
             ("09:00", "America/Chicago"),
         ] {
-            assert!(plan(time, offset, 0).is_err());
+            assert!(plan(time, offset, None, 0).is_err());
         }
     }
 }

@@ -12,7 +12,7 @@ use std::{
 };
 
 mod schedule;
-pub use schedule::preview_daily_schedule;
+pub use schedule::{preview_daily_schedule, preview_schedule};
 
 pub enum Operation<'a> {
     Init,

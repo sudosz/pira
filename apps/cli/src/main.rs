@@ -217,7 +217,7 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
-    /// Preview seven future daily backup times. Does not configure or start a backup.
+    /// Preview seven future backup times. Does not configure or start a backup.
     BackupSchedulePreview {
         /// Local time of day in 24-hour HH:MM format.
         #[arg(long)]
@@ -225,6 +225,9 @@ enum Command {
         /// Fixed UTC offset, for example +03:30 or -05:00. Does not follow DST.
         #[arg(long, allow_hyphen_values = true)]
         utc_offset: String,
+        /// Optional comma-separated local weekdays (mon,tue,wed,thu,fri,sat,sun).
+        #[arg(long)]
+        weekdays: Option<String>,
     },
     /// Manage an explicitly selected encrypted local restic repository.
     Backup {
@@ -610,9 +613,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             complete = success;
             report
         }
-        Command::BackupSchedulePreview { at, utc_offset } => {
-            backup::preview_daily_schedule(&at, &utc_offset)?
-        }
+        Command::BackupSchedulePreview {
+            at,
+            utc_offset,
+            weekdays,
+        } => backup::preview_schedule(&at, &utc_offset, weekdays.as_deref())?,
         Command::Backup {
             repository,
             password_file,
