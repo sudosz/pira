@@ -171,7 +171,7 @@ fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: 
     if let Some(items) = &state.bookmarks {
         if items.is_empty() {
             section = section.child(label(
-                "No saved hosts. Review a profile to save one.",
+                "No saved hosts. Add or import a server to save it here.",
                 p.muted,
             ));
         }
@@ -456,8 +456,8 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
         .child(full_label(&format!("Host: {endpoint}"), p.text))
         .child(full_label(&format!("Username: {}", review.connection.user()), p.text))
         .child(full_label(&format!("Folder: {}", review.folder), p.text))
-        .when(!listed && !review.imported(), |section| section.child(label(
-            "Reviewed offline. Connect to list files without changing them; this server is not saved.",
+        .when(!listed && !review.imported() && review.bookmark_label.is_none(), |section| section.child(label(
+            "Reviewed offline. Connect to list files, or save this host for later.",
             p.muted,
         )))
         .child(label("Each request lists one folder using the reviewed configuration and host keys. Go back and review again to load changed settings.", p.muted))
@@ -530,7 +530,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         };
     };
     body = body.child(endpoint(review, p, cx, ready));
-    if ready && review.imported() && review.bookmark_label.is_none() && review.items.is_none() {
+    if ready && review.bookmark_label.is_none() && review.items.is_none() {
         body = body.child(
             panel(p)
                 .child(heading("Save this host", p))

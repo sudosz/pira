@@ -1,7 +1,7 @@
 //! One explicit read-only SFTP request at a time. The reviewed snapshot, not a
 //! mutable file path, is the authority for a connection and its host keys.
 use crate::{
-    remote_bookmarks::{self, Bookmark},
+    remote_bookmarks::{self, Bookmark, DirectServer},
     search_input::SearchInput,
     workspace::{Page, Workspace},
 };
@@ -180,6 +180,37 @@ fn prepare_selection(
         folder: root.clone(),
         root,
         bookmark_label: saved.map(|bookmark| bookmark.label),
+        connection: Arc::new(connection),
+        items: None,
+    })
+}
+
+fn prepare_direct_selection(
+    server: DirectServer,
+    pins: PathBuf,
+    root: String,
+    saved: Option<Bookmark>,
+) -> Outcome<Selection> {
+    check_local(&pins, LocalFile::DirectPins)?;
+    let pins =
+        std::path::absolute(pins).map_err(|_| "Could not resolve the chosen host keys path.")?;
+    let connection = remote::prepare_sftp_agent(&server.host, &server.user, server.port, &pins)
+        .map_err(|_| "Check the hostname, username and verified known_hosts file.")?;
+    if saved
+        .as_ref()
+        .is_some_and(|item| item.trust != connection.review_fingerprint())
+    {
+        return Err(
+            "This bookmark’s server, login or verified keys changed. Verify them independently before saving a new bookmark.",
+        );
+    }
+    Ok(Selection {
+        profile: "SSH / SFTP".into(),
+        bookmark_label: saved.map(|item| item.label),
+        folder: root.clone(),
+        root,
+        config: None,
+        pins,
         connection: Arc::new(connection),
         items: None,
     })
@@ -367,21 +398,7 @@ impl Workspace {
         };
         self.run_remote(
             "Reviewing server details and host keys offline…",
-            move || {
-                check_local(&pins, LocalFile::DirectPins)?;
-                let connection = remote::prepare_sftp_agent(&host, &user, port, &pins)
-                    .map_err(|_| "Check the hostname, username and verified known_hosts file.")?;
-                Ok(Selection {
-                    profile: "SSH / SFTP".into(),
-                    bookmark_label: None,
-                    root: folder.clone(),
-                    config: None,
-                    pins,
-                    connection: Arc::new(connection),
-                    folder,
-                    items: None,
-                })
-            },
+            move || prepare_direct_selection(DirectServer { host, user, port }, pins, folder, None),
             |state, review| state.selection = Some(review),
             cx,
         );
@@ -552,14 +569,25 @@ impl Workspace {
         self.remote.remove_bookmark = None;
         self.run_remote(
             "Reviewing saved connection locally…",
-            move || {
-                prepare_selection(
-                    item.config.clone(),
+            move || match (
+                item.config.clone(),
+                item.profile.clone(),
+                item.server.clone(),
+            ) {
+                (Some(config), Some(profile), None) => prepare_selection(
+                    config,
                     item.pins.clone(),
-                    item.profile.clone(),
+                    profile,
                     item.root.clone(),
                     Some(item),
-                )
+                ),
+                (None, None, Some(server)) => prepare_direct_selection(
+                    server,
+                    item.pins.clone(),
+                    item.root.clone(),
+                    Some(item),
+                ),
+                _ => Err("This local bookmark is not a supported server or profile."),
             },
             |state, review| {
                 state.page = 0;
@@ -576,15 +604,20 @@ impl Workspace {
         let Some(review) = self.remote.selection.as_ref() else {
             return;
         };
-        let Some(config) = review.config.clone() else {
+        if review.bookmark_label.is_some() || review.items.is_some() {
             return;
-        };
+        }
         let label = self.remote.bookmark_name.read(cx).query().trim().to_owned();
         let item = Bookmark {
             label,
-            config,
+            config: review.config.clone(),
             pins: review.pins.clone(),
-            profile: review.profile.clone(),
+            profile: review.imported().then(|| review.profile.clone()),
+            server: (!review.imported()).then(|| DirectServer {
+                host: review.connection.host().to_owned(),
+                user: review.connection.user().to_owned(),
+                port: review.connection.port(),
+            }),
             root: review.root.clone(),
             trust: review.connection.review_fingerprint(),
         };
@@ -777,9 +810,10 @@ mod tests {
         let original = remote::prepare_sftp(&config, "example", &pins).unwrap();
         let item = Bookmark {
             label: "Synthetic".into(),
-            config: config.clone(),
+            config: Some(config.clone()),
             pins: pins.clone(),
-            profile: "example".into(),
+            profile: Some("example".into()),
+            server: None,
             root: "/local".into(),
             trust: original.review_fingerprint(),
         };
@@ -799,6 +833,57 @@ mod tests {
         fs::write(&pins, b"synthetic first pin contents").unwrap();
         fs::write(&config, settings.replace("local_test", "changed_login")).unwrap();
         assert!(open(item).err().unwrap().contains("changed"));
+    }
+
+    #[test]
+    fn direct_bookmark_reopens_offline_and_rejects_changed_pin_or_port() {
+        let temp = tempfile::tempdir().unwrap();
+        let pins = temp.path().join("known_hosts");
+        fs::write(&pins, b"synthetic pinned identity").unwrap();
+        let server = DirectServer {
+            host: "2001:db8::7".into(),
+            user: "reader".into(),
+            port: 2222,
+        };
+        let first = prepare_direct_selection(server.clone(), pins.clone(), "/files".into(), None)
+            .ok()
+            .unwrap();
+        let item = Bookmark {
+            label: "Second server".into(),
+            config: None,
+            pins: pins.clone(),
+            profile: None,
+            server: Some(server.clone()),
+            root: first.root.clone(),
+            trust: first.connection.review_fingerprint(),
+        };
+        let open = |endpoint| {
+            prepare_direct_selection(
+                endpoint,
+                pins.clone(),
+                item.root.clone(),
+                Some(item.clone()),
+            )
+        };
+        let reopened = open(server.clone()).ok().unwrap();
+        assert_eq!(reopened.bookmark_label.as_deref(), Some("Second server"));
+        assert_eq!(reopened.connection.port(), 2222);
+        assert_eq!(reopened.connection.host(), "2001:db8::7");
+        assert!(
+            reopened.items.is_none(),
+            "opening a bookmark does not connect"
+        );
+        assert!(
+            open(DirectServer {
+                port: 22,
+                ..server.clone()
+            })
+            .err()
+            .unwrap()
+            .contains("changed")
+        );
+        fs::write(&pins, b"replacement pin").unwrap();
+        assert!(open(server).err().unwrap().contains("changed"));
     }
 
     #[test]

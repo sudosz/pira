@@ -11,13 +11,25 @@ use std::{
 const RECORD_LIMIT: usize = 24 * 1024;
 const MAX_BOOKMARKS: usize = 32;
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DirectServer {
+    pub host: String,
+    pub user: String,
+    pub port: u16,
+}
+
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Bookmark {
     pub label: String,
-    pub config: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<PathBuf>,
     pub pins: PathBuf,
-    pub profile: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub server: Option<DirectServer>,
     pub root: String,
     pub trust: String,
 }
@@ -50,15 +62,35 @@ impl Bookmark {
                     .to_str()
                     .is_some_and(|path| path.len() <= 4096 && !path.chars().any(char::is_control))
         };
-        if !valid_local(&self.config)
+        let valid_endpoint = match (&self.config, &self.profile, &self.server) {
+            (Some(config), Some(profile), None) => {
+                valid_local(config)
+                    && !profile.is_empty()
+                    && profile.len() <= 128
+                    && profile
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+            }
+            (None, None, Some(server)) => {
+                server.port != 0
+                    && !server.host.is_empty()
+                    && server.host.len() <= 253
+                    && server
+                        .host
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+                    && !server.user.is_empty()
+                    && server.user.len() <= 128
+                    && server
+                        .user
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"._-@".contains(&c))
+            }
+            _ => false,
+        };
+        if !valid_endpoint
             || !valid_local(&self.pins)
             || !folder_allowed(&self.root)
-            || self.profile.is_empty()
-            || self.profile.len() > 128
-            || !self
-                .profile
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
             || self.trust.len() != 64
             || !self.trust.bytes().all(|c| c.is_ascii_hexdigit())
         {
@@ -191,13 +223,7 @@ fn remove_from(path: &Path, bookmark: &Bookmark) -> io::Result<()> {
     private(path, true)?;
     let record = path.join(bookmark.validate()?);
     let current = read_record(&record)?;
-    if current.trust != bookmark.trust
-        || current.config != bookmark.config
-        || current.pins != bookmark.pins
-        || current.profile != bookmark.profile
-        || current.root != bookmark.root
-        || current.label != bookmark.label
-    {
+    if &current != bookmark {
         return Err(io::Error::other(
             "Bookmark changed. Reload before removing.",
         ));
@@ -224,9 +250,10 @@ mod tests {
     fn sample(root: &Path) -> Bookmark {
         Bookmark {
             label: "Work مسیر".into(),
-            config: root.join("rclone.conf"),
+            config: Some(root.join("rclone.conf")),
             pins: root.join("known_hosts"),
-            profile: "example".into(),
+            profile: Some("example".into()),
+            server: None,
             root: "/reports/امروز".into(),
             trust: "a".repeat(64),
         }
@@ -239,7 +266,7 @@ mod tests {
         let mut item = sample(temp.path());
         assert!(read_dir(&store).unwrap().is_empty());
         assert!(!store.exists());
-        fs::write(&item.config, b"secret-synthetic-password").unwrap();
+        fs::write(item.config.as_ref().unwrap(), b"secret-synthetic-password").unwrap();
         fs::write(&item.pins, b"fixture-known-hosts-bytes").unwrap();
         save_to(&store, &item).unwrap();
         let data = fs::read_to_string(store.join(filename(&item.label).unwrap())).unwrap();
@@ -260,10 +287,38 @@ mod tests {
         remove_from(&store, &saved).unwrap();
         assert!(read_dir(&store).unwrap().is_empty());
         assert_eq!(
-            fs::read(&item.config).unwrap(),
+            fs::read(item.config.as_ref().unwrap()).unwrap(),
             b"secret-synthetic-password"
         );
         assert_eq!(fs::read(&item.pins).unwrap(), b"fixture-known-hosts-bytes");
+    }
+
+    #[test]
+    fn direct_server_bookmark_is_local_only_and_unambiguous() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = temp.path().join("pira/remote-bookmarks");
+        let mut item = sample(temp.path());
+        item.config = None;
+        item.profile = None;
+        item.server = Some(DirectServer {
+            host: "2001:db8::7".into(),
+            user: "reader".into(),
+            port: 2222,
+        });
+        fs::write(&item.pins, b"fixture-public-key").unwrap();
+        save_to(&store, &item).unwrap();
+        let data = fs::read_to_string(store.join(filename(&item.label).unwrap())).unwrap();
+        assert!(!data.contains("fixture-public-key"));
+        assert!(!data.contains("config"));
+        assert!(!data.contains("profile"));
+        assert!(read_dir(&store).unwrap() == [item.clone()]);
+        let mut changed = item.clone();
+        changed.server.as_mut().unwrap().port = 22;
+        assert!(remove_from(&store, &changed).is_err());
+        changed.config = Some(temp.path().join("unexpected.conf"));
+        assert!(changed.validate().is_err());
+        remove_from(&store, &item).unwrap();
+        assert!(read_dir(&store).unwrap().is_empty());
     }
 
     #[cfg(unix)]
