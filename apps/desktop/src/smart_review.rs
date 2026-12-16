@@ -35,7 +35,7 @@ pub struct Device {
 struct ReadRequest {
     revision: u64,
     device: Device,
-    allow_wake: bool,
+    system_nvme: bool,
 }
 
 #[derive(Default)]
@@ -49,10 +49,8 @@ pub struct Review {
     #[cfg(target_os = "linux")]
     status_publisher: Option<pira_core::health_status::Publisher>,
     pub status_sharing_failed: bool,
-    pub check_options_open: bool,
     pub sharing_options_open: bool,
     pub device: Option<Device>,
-    pub allow_wake: bool,
     pub selection_error: Option<ProbeError>,
     pub result: Option<Result<Facts, ProbeError>>,
 }
@@ -72,8 +70,6 @@ impl Review {
         self.stop_live();
         self.revision = self.revision.wrapping_add(1);
         self.device = None;
-        self.allow_wake = false;
-        self.check_options_open = false;
         self.sharing_options_open = false;
         self.selection_error = None;
         self.result = None;
@@ -102,51 +98,22 @@ impl Review {
     }
 
     pub fn can_read(&self) -> bool {
-        !self.pending()
-            && !self.live.active()
-            && self
-                .device
-                .as_ref()
-                .is_some_and(|device| device.kind == DeviceKind::Sata || self.allow_wake)
+        !self.pending() && !self.live.active() && self.device.is_some()
     }
 
-    pub fn can_read_with_system(&self) -> bool {
-        cfg!(target_os = "linux")
-            && !self.pending()
-            && !self.live.active()
-            && self.allow_wake
-            && self
-                .device
-                .as_ref()
-                .is_some_and(|device| device.kind == DeviceKind::Nvme)
-    }
-
-    fn toggle_consent(&mut self) {
-        if !self.pending()
-            && !self.live.active()
-            && self
-                .device
-                .as_ref()
-                .is_some_and(|device| device.kind == DeviceKind::Nvme)
-        {
-            self.allow_wake = !self.allow_wake;
-        }
-    }
-
+    // Called only by the explicitly labelled Check drive action. Selection and
+    // navigation never call it, and no approval is saved for subsequent checks.
     fn begin(&mut self) -> Option<ReadRequest> {
         if !self.can_read() {
             return None;
         }
         let device = self.device.clone()?;
-        let allow_wake = device.kind == DeviceKind::Nvme && self.allow_wake;
-        self.allow_wake = false;
-        self.check_options_open = false;
         self.result = None;
         self.reading = Some(self.revision);
         Some(ReadRequest {
             revision: self.revision,
+            system_nvme: device.kind == DeviceKind::Nvme,
             device,
-            allow_wake,
         })
     }
 
@@ -167,7 +134,6 @@ impl Review {
         let path = self.device.as_ref()?.path.clone();
         self.live_epoch = self.live_epoch.wrapping_add(1);
         self.live = LiveState::Starting;
-        self.allow_wake = false;
         self.reading = Some(self.revision);
         self.system_pending = true;
         Some((self.live_epoch, self.revision, path))
@@ -294,22 +260,6 @@ impl Workspace {
         }
     }
 
-    pub fn toggle_smart_wake(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Health {
-            self.edit_smart_target(cx);
-            self.smart_review.toggle_consent();
-            cx.notify();
-        }
-    }
-
-    pub fn read_smart(&mut self, cx: &mut Context<Self>) -> bool {
-        self.run_smart(false, cx)
-    }
-
-    pub fn read_smart_with_system(&mut self, cx: &mut Context<Self>) -> bool {
-        self.run_smart(true, cx)
-    }
-
     pub fn start_smart_live(&mut self, cx: &mut Context<Self>) {
         if self.page != Page::Health {
             return;
@@ -340,13 +290,6 @@ impl Workspace {
         })
         .detach();
         cx.notify();
-    }
-
-    pub fn toggle_smart_check_options(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Health && !self.smart_review.pending() {
-            self.smart_review.check_options_open = !self.smart_review.check_options_open;
-            cx.notify();
-        }
     }
 
     pub fn toggle_smart_sharing_options(&mut self, cx: &mut Context<Self>) {
@@ -405,24 +348,29 @@ impl Workspace {
         .detach();
     }
 
-    fn run_smart(&mut self, system: bool, cx: &mut Context<Self>) -> bool {
+    pub fn read_smart(&mut self, cx: &mut Context<Self>) -> bool {
         if self.page != Page::Health {
             return false;
         }
         self.edit_smart_target(cx);
-        if system && !self.smart_review.can_read_with_system() {
-            return false;
-        }
         let Some(request) = self.smart_review.begin() else {
             return false;
         };
-        self.smart_review.system_pending = system;
+        self.smart_review.system_pending = request.system_nvme;
         let revision = request.revision;
         let probe = cx.background_spawn(async move {
-            if system {
-                smart::refresh_desktop_nvme(&request.device.path, request.allow_wake)
+            if request.system_nvme {
+                match smart::refresh_desktop_nvme(&request.device.path, true) {
+                    // These outcomes occur before an interactive device check. Do not
+                    // retry a cancelled, denied, timed-out, or unconfirmed query.
+                    Err(ProbeError::SystemReaderUnavailable | ProbeError::UnsupportedDevice) => {
+                        smart::read_desktop_device(&request.device.path, true)
+                    }
+                    result => result,
+                }
             } else {
-                smart::read_desktop_device(&request.device.path, request.allow_wake)
+                // Direct ATA follows its standby guard; a one-shot is not wake consent.
+                smart::read_desktop_device(&request.device.path, false)
             }
         });
         cx.spawn(async move |weak, cx| {
@@ -443,47 +391,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cannot_read_from_new_input_before_explicit_review_and_one_shot_nvme_consent() {
-        let mut review = Review::default();
-        assert!(review.edit("/dev/nvme17"));
-        assert!(review.begin().is_none());
-        review.review();
-        assert_eq!(review.device.as_ref().unwrap().kind, DeviceKind::Nvme);
-        assert!(review.begin().is_none());
-        review.toggle_consent();
-        let request = review.begin().unwrap();
-        assert!(request.allow_wake);
-        assert!(!review.allow_wake);
-        assert!(review.begin().is_none());
-        review.finish(request.revision, Err(ProbeError::PermissionDenied));
-        assert!(
-            review.begin().is_none(),
-            "a second check needs separate consent"
-        );
-        assert_eq!(
-            review.result.as_ref().unwrap().as_ref().unwrap_err(),
-            &ProbeError::PermissionDenied
-        );
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn system_nvme_check_only_enables_with_unspent_wake_consent() {
+    fn one_button_checks_only_the_selected_drive_and_does_not_start_live_mode() {
         let mut review = Review::default();
         review.edit("/dev/nvme17");
+        assert!(review.begin().is_none());
         review.review();
-        assert!(!review.can_read_with_system());
-        review.toggle_consent();
-        assert!(review.can_read_with_system());
+        assert!(review.can_read());
+        assert!(!review.pending(), "selection alone is not a read");
         let request = review.begin().unwrap();
-        assert!(!review.can_read_with_system());
+        assert!(request.system_nvme);
+        assert_eq!(request.device.path, Path::new("/dev/nvme17"));
+        assert_eq!(review.live, LiveState::Off);
+        assert!(review.begin().is_none(), "cannot overlap a check");
         review.finish(request.revision, Err(ProbeError::SystemCheckUnconfirmed));
-        assert!(!review.can_read_with_system());
+        assert!(review.can_read());
+        assert!(!review.pending(), "a refusal never queues a retry");
+        assert_eq!(review.result, Some(Err(ProbeError::SystemCheckUnconfirmed)));
 
         review.edit("/dev/sda");
         review.review();
-        review.toggle_consent();
-        assert!(!review.can_read_with_system());
+        let request = review.begin().unwrap();
+        assert!(!request.system_nvme, "SATA uses the one-shot standby guard");
+        assert_eq!(request.device.path, Path::new("/dev/sda"));
     }
 
     #[cfg(target_os = "linux")]
@@ -535,7 +464,7 @@ mod tests {
         review.edit("/dev/sda");
         review.review();
         let first = review.begin().unwrap();
-        assert!(!first.allow_wake);
+        assert!(!first.system_nvme);
         review.edit("/dev/sdb");
         assert!(review.device.is_none());
         review.review();
@@ -554,18 +483,14 @@ mod tests {
     }
 
     #[test]
-    fn changing_the_drive_closes_advanced_options_and_clears_consent() {
+    fn changing_the_drive_closes_sharing_options_without_starting_a_check() {
         let mut review = Review::default();
         review.edit("/dev/nvme17");
         review.review();
-        review.check_options_open = true;
         review.sharing_options_open = true;
-        review.toggle_consent();
-        assert!(review.allow_wake);
         review.edit("/dev/nvme18");
-        assert!(!review.check_options_open);
         assert!(!review.sharing_options_open);
-        assert!(!review.allow_wake);
+        assert!(!review.pending());
         assert!(!review.status_sharing());
     }
 

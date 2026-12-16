@@ -8,48 +8,6 @@ use crate::{
 use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, relative, rgb};
 use pira_core::smart::{DeviceKind, Facts, ListedDevice, ProbeError, Verdict};
 
-fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
-    let allowed = this.smart_review.allow_wake;
-    div()
-        .id("smart-wake-consent")
-        .role(Role::CheckBox)
-        .aria_label("Allow this one check to wake the SSD")
-        .aria_toggled(if allowed {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
-        .tab_index(0)
-        .min_h(px(36.))
-        .px_2()
-        .py_1()
-        .flex()
-        .items_center()
-        .gap_2()
-        .rounded(px(6.))
-        .border_1()
-        .border_color(rgb(p.border))
-        .cursor_pointer()
-        .hover(move |style| style.bg(rgb(p.active)))
-        .focus_visible(move |style| style.border_color(rgb(p.focus)))
-        .child(
-            div()
-                .flex_none()
-                .size(px(15.))
-                .rounded(px(3.))
-                .border_1()
-                .border_color(rgb(if allowed { p.text } else { p.dim }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(allowed, |mark| {
-                    mark.child(div().size(px(7.)).rounded(px(2.)).bg(rgb(p.text)))
-                }),
-        )
-        .child(label("Allow this one check to wake the SSD", p.text))
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_smart_wake(cx)))
-}
-
 fn reading_values(facts: &Facts) -> Vec<(&'static str, String)> {
     [
         (
@@ -525,20 +483,6 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             if state.pending() {
                 return row.child(label("Checking…", p.muted));
             }
-            if device.kind == DeviceKind::Nvme {
-                return row.child(action(
-                    "health-check-options",
-                    if state.check_options_open {
-                        "Hide check options"
-                    } else {
-                        "Check drive…"
-                    },
-                    p,
-                    true,
-                    |this, _, _, cx| this.toggle_smart_check_options(cx),
-                    cx,
-                ));
-            }
             if state.can_read() {
                 return row.child(action(
                     "health-check-smart",
@@ -577,52 +521,11 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 )
                 .child(label(status.1, p.muted)),
         );
-    if !state.pending()
-        && !state.live.active()
-        && device.kind == DeviceKind::Nvme
-        && state.check_options_open
-    {
-        let check_options = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(label("One-time check", p.text).font_weight(FontWeight::SEMIBOLD))
-            .child(label(
-                "This can wake the SSD. Linux may ask for permission to read this drive.",
-                p.muted,
-            ))
-            .child(wake_consent(this, p, cx))
-            .when(state.can_read(), |box_| {
-                box_.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(action(
-                            "health-check-smart",
-                            "Check now",
-                            p,
-                            true,
-                            |this, _, _, cx| {
-                                this.read_smart(cx);
-                            },
-                            cx,
-                        ))
-                        .when(state.can_read_with_system(), |row| {
-                            row.child(action(
-                                "health-check-smart-system",
-                                "Ask Linux for access",
-                                p,
-                                false,
-                                |this, _, _, cx| {
-                                    this.read_smart_with_system(cx);
-                                },
-                                cx,
-                            ))
-                        }),
-                )
-            });
-        card = card.child(check_options);
+    if device.kind == DeviceKind::Nvme && !state.live.active() && !state.pending() {
+        card = card.child(label(
+            "Check drive reads this SSD once. It can wake the drive; Linux may ask for permission.",
+            p.dim,
+        ));
     }
     let facts = state
         .result
