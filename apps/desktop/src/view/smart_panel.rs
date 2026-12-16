@@ -1,13 +1,10 @@
 //! Health dashboard. Automatic discovery never runs a hardware check.
-use super::{Palette, action, caption, heading, label, panel, sidebar_icon};
+use super::{FullPathTip, Palette, action, caption, heading, label, panel};
 use crate::smart_review::LiveState;
-use crate::{
-    typography,
-    workspace::{Page, Workspace},
-};
+use crate::{typography, workspace::Workspace};
 use gpui::{
-    Anchor, Context, Div, Edges, FontWeight, Role, Toggled, anchored, canvas, div, point,
-    prelude::*, px, relative, rgb,
+    Anchor, Context, Div, Edges, FontWeight, LineCap, LineJoin, PathBuilder, PathStyle, Role,
+    StrokeOptions, Toggled, anchored, canvas, div, point, prelude::*, px, relative, rgb,
 };
 use pira_core::smart::{DeviceKind, Facts, ListedDevice, ProbeError, Verdict};
 
@@ -47,8 +44,8 @@ fn reading_values(facts: &Facts) -> Vec<(&'static str, String)> {
 
 fn verdict(facts: &Facts) -> &'static str {
     match facts.verdict {
-        Verdict::Passed => "Device reports passed",
-        Verdict::Failing => "Device reports a warning",
+        Verdict::Passed => "Disk reports passed",
+        Verdict::Failing => "Disk reports a warning",
         Verdict::Unknown => "Not determined",
     }
 }
@@ -138,11 +135,11 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
     match error {
         ProbeError::Sleeping => (
             "Drive asleep",
-            "Pira skipped SMART to avoid waking the drive. Check again when it’s active.",
+            "Pira skipped SMART to avoid waking the disk. Check again when it’s active.",
         ),
         ProbeError::PermissionDenied => (
             "Access denied",
-            "Linux didn’t let Pira read SMART. The drive’s health is unknown.",
+            "Linux didn’t let Pira read SMART. The disk’s health is unknown.",
         ),
         ProbeError::ProviderUnavailable => (
             "SMART reader unavailable",
@@ -154,7 +151,7 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
         ),
         ProbeError::TimedOut => (
             "Check timed out",
-            "The drive didn’t return telemetry in time. You can try again.",
+            "The disk didn’t return telemetry in time. You can try again.",
         ),
         ProbeError::SystemReaderUnavailable => (
             "System reader unavailable",
@@ -170,7 +167,7 @@ fn health_status(error: ProbeError) -> (&'static str, &'static str) {
         ),
         _ => (
             "Check unavailable",
-            "No health reading was recorded. Try again if the drive is connected and active.",
+            "No health reading was recorded. Try again if the disk is connected and active.",
         ),
     }
 }
@@ -179,8 +176,83 @@ fn device_kind_may_wake(kind: DeviceKind) -> bool {
     kind == DeviceKind::Nvme
 }
 
-fn primary_check_visible(has_report: bool, pending: bool, live_active: bool) -> bool {
-    !has_report && !pending && !live_active
+const CARD_ACTION_SIZE: f32 = 34.;
+
+fn card_action(
+    id: impl Into<gpui::ElementId>,
+    description: impl Into<gpui::SharedString>,
+    p: Palette,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(description)
+        .tab_index(0)
+        .size(px(CARD_ACTION_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(7.))
+        .border_1()
+        .border_color(rgb(p.border))
+        .hover(move |style| style.bg(rgb(p.active)))
+        .active(|style| style.opacity(0.72))
+        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+        .cursor_pointer()
+}
+
+fn disk_check_verb(has_report: bool) -> &'static str {
+    if has_report {
+        "Refresh disk health reading"
+    } else {
+        "Check disk health"
+    }
+}
+
+fn check_disk(
+    id: impl Into<gpui::ElementId>,
+    name: &str,
+    has_report: bool,
+    p: Palette,
+    handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut gpui::Window, &mut Context<Workspace>)
+    + 'static,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let description = format!("{}: {name}", disk_check_verb(has_report));
+    card_action(id, description.clone(), p)
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: description.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .on_click(cx.listener(handler))
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let at = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+                    let mut ink =
+                        PathBuilder::stroke(px(1.4)).with_style(PathStyle::Stroke(StrokeOptions {
+                            line_width: 1.4,
+                            line_cap: LineCap::Round,
+                            line_join: LineJoin::Round,
+                            ..Default::default()
+                        }));
+                    ink.move_to(at(1., 8.5));
+                    for (x, y) in [(4.5, 8.5), (6.5, 3.), (9.5, 13.), (11.5, 7.5), (15., 7.5)] {
+                        ink.line_to(at(x, y));
+                    }
+                    if let Ok(path) = ink.build() {
+                        window.paint_path(path, rgb(p.text));
+                    }
+                },
+            )
+            .size(px(16.))
+            .flex_none(),
+        )
 }
 
 fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -190,7 +262,7 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     if discovery.result.is_some() && !this.smart_review.pending() {
         controls = controls.child(action(
             "health-refresh-drives",
-            "Rescan drives",
+            "Rescan disks",
             p,
             false,
             |this, _, _, cx| this.find_smart_devices(cx),
@@ -220,22 +292,22 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .items_center()
         .justify_between()
         .gap_2()
-        .child(caption("PHYSICAL DRIVES", p))
+        .child(caption("PHYSICAL DISKS", p))
         .child(controls);
     let mut list = div().flex().flex_col().gap_2().child(top);
     match discovery.result.as_ref() {
-        None => list.child(label("Detecting compatible drives…", p.muted)),
+        None => list.child(label("Detecting compatible disks…", p.muted)),
         Some(Ok(devices)) if devices.is_empty() => list
-            .child(label("No compatible drives found.", p.text))
+            .child(label("No compatible disks found.", p.text))
             .child(label(
                 "This view lists direct SATA and NVMe, not USB bridges, RAID or virtual disks.",
                 p.muted,
             )),
         Some(Err(error)) => list.child(label(
             if *error == ProbeError::PermissionDenied {
-                "Linux denied access to the drive list."
+                "Linux denied access to the disk list."
             } else {
-                "Couldn’t load the Linux drive list."
+                "Couldn’t load the Linux disk list."
             },
             p.text,
         )),
@@ -250,33 +322,32 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 let name = display_name(&device).to_owned();
                 let path = typography::path_label(&device.path);
                 let identity = format!("{} · {path}", media_label(&device));
-                let actions =
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(!this.smart_review.pending(), |row| {
-                            row.child(action(
-                                ("health-check-device", index),
-                                "Check drive",
-                                p,
-                                true,
-                                move |this, _, _, cx| {
-                                    if this.review_found_smart_device(&device, cx) {
-                                        this.read_smart(cx);
-                                    }
-                                },
-                                cx,
-                            ))
-                            .child(div().size(px(34.)).flex_none())
-                        });
+                let actions = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(this.smart_review.pending(), |row| row.child(check_slot()))
+                    .when(!this.smart_review.pending(), |row| {
+                        row.child(check_disk(
+                            ("health-check-device", index),
+                            &name,
+                            false,
+                            p,
+                            move |this, _, _, cx| {
+                                if this.review_found_smart_device(&device, cx) {
+                                    this.read_smart(cx);
+                                }
+                            },
+                            cx,
+                        ))
+                    });
                 strip = strip.child(
                     drive_card(p)
                         .child(drive_header(name, identity, actions, p))
                         .child(drive_divider(p))
                         .child(drive_status(
                             "Not checked",
-                            "Run a check to see what this drive reports.",
+                            "Check for SMART readings.",
                             p.text,
                             p,
                         ))
@@ -335,17 +406,19 @@ fn drive_card(p: Palette) -> Div {
     panel(p).flex_1().min_w(px(280.)).p_4()
 }
 
+fn check_slot() -> Div {
+    div().size(px(CARD_ACTION_SIZE)).flex_none()
+}
+
 fn drive_header(title: String, identity: String, actions: Div, p: Palette) -> Div {
     div()
         .flex()
-        .flex_wrap()
         .items_center()
         .gap_2()
-        .child(sidebar_icon::icon(Page::Health, p.dim))
         .child(
             div()
                 .flex_1()
-                .min_w(px(100.))
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .child(heading(title, p).truncate())
@@ -412,11 +485,11 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.smart_review;
     let mut card = drive_card(p);
     let Some(device) = &state.device else {
-        return card.child(heading("Drive overview", p)).child(label(
+        return card.child(heading("Disk overview", p)).child(label(
             if state.pending() {
                 "The previous check is finishing."
             } else {
-                "Choose a drive to see its details and check its condition."
+                "Choose a disk to see its details and check its condition."
             },
             p.muted,
         ));
@@ -438,8 +511,8 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             "The previous reading stays visible while Linux refreshes it.",
         ),
         (_, true) => (
-            "Checking drive…",
-            "Waiting for the selected drive to respond.",
+            "Checking disk…",
+            "Waiting for the selected disk to respond.",
         ),
         (Some(Ok(_)), _) if state.live == LiveState::Paused => (
             "Last confirmed readings",
@@ -451,7 +524,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 Verdict::Passed => "No SMART warning reported",
                 Verdict::Unknown => "SMART verdict unknown",
             },
-            "Linux refreshed the selected drive’s SMART report for this check.",
+            "Linux refreshed the selected disk’s SMART report for this check.",
         ),
         (Some(Ok(facts)), _) if facts.cached_at_unix.is_some() => (
             match facts.verdict {
@@ -459,7 +532,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 Verdict::Passed => "No warning in the cached report",
                 Verdict::Unknown => "Saved SMART readings",
             },
-            "These readings come from the system’s last SMART report, not a new drive check.",
+            "These readings come from the system’s last SMART report, not a new disk check.",
         ),
         (Some(Ok(facts)), _) if facts.temperature_only => (
             "Temperature available",
@@ -469,14 +542,14 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             verdict(facts),
             match facts.verdict {
                 Verdict::Passed => {
-                    "The drive’s SMART self-assessment passed. This is not a prediction of drive life."
+                    "The disk’s SMART self-assessment passed. This is not a prediction of disk life."
                 }
-                Verdict::Failing => "Back up important data. The drive reported a SMART warning.",
-                Verdict::Unknown => "The drive did not provide a conclusive SMART verdict.",
+                Verdict::Failing => "Back up important data. The disk reported a SMART warning.",
+                Verdict::Unknown => "The disk did not provide a conclusive SMART verdict.",
             },
         ),
         (Some(Err(error)), _) => health_status(*error),
-        (None, false) => ("Not checked", "Run a check to see what this drive reports."),
+        (None, false) => ("Not checked", "Check for SMART readings."),
     };
     let status_ink = match (&state.result, this.dark) {
         (Some(Ok(facts)), true) if facts.verdict == Verdict::Failing => 0xffc583,
@@ -495,41 +568,30 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .as_ref()
         .and_then(|result| result.as_ref().ok());
     let readings = facts.map(reading_values).unwrap_or_default();
+    // Keep the direct action in the same trailing slot before, during and
+    // after reading. The anchored options are secondary and sit to its left.
+    let has_report = matches!(&state.result, Some(Ok(_)));
     let actions = div()
         .flex()
         .items_center()
         .gap_2()
-        .when(
-            primary_check_visible(
-                matches!(&state.result, Some(Ok(_))),
-                state.pending(),
-                state.live.active(),
-            ),
-            |row| {
-                row.child(action(
-                    "health-check-smart",
-                    "Check drive",
-                    p,
-                    true,
-                    |this, _, _, cx| {
-                        this.read_smart(cx);
-                    },
-                    cx,
-                ))
-            },
-        )
-        .child(drive_options(this, device.kind, facts, &readings, p, cx));
+        .child(drive_options(this, device.kind, facts, &readings, p, cx))
+        .when(!state.can_read(), |row| row.child(check_slot()))
+        .when(state.can_read(), |row| {
+            row.child(check_disk(
+                "health-check-smart",
+                title,
+                has_report,
+                p,
+                |this, _, _, cx| this.read_smart(cx),
+                cx,
+            ))
+        });
     card = card
         .child(drive_header(title.to_owned(), subtitle, actions, p))
         .child(drive_divider(p))
         .child(drive_status(status.0, status.1, status_ink, p));
-    if device.kind == DeviceKind::Nvme
-        && primary_check_visible(
-            matches!(&state.result, Some(Ok(_))),
-            state.pending(),
-            state.live.active(),
-        )
-    {
+    if device.kind == DeviceKind::Nvme && state.can_read() {
         card = card.child(label(
             "Checking may wake the SSD. Linux may ask for permission.",
             p.dim,
@@ -623,7 +685,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                         |row| {
                             row.child(action(
                                 "health-select-path",
-                                "Select drive",
+                                "Select disk",
                                 p,
                                 false,
                                 |this, _, _, cx| this.review_smart_target(cx),
@@ -658,30 +720,15 @@ fn drive_options(
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let state = &this.smart_review;
-    let mut trigger = div()
-        .id("health-drive-options")
-        .role(Role::Button)
-        .aria_label("Drive options")
+    let mut trigger = card_action("health-drive-options", "Disk options", p)
         .aria_toggled(if state.drive_options_open {
             Toggled::True
         } else {
             Toggled::False
         })
-        .tab_index(0)
         .relative()
-        .size(px(34.))
-        .flex_none()
-        .flex()
         .flex_col()
-        .items_center()
-        .justify_center()
         .gap(px(2.))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(rgb(p.border))
-        .hover(move |style| style.bg(rgb(p.active)))
-        .focus_visible(move |style| style.border_color(rgb(p.focus)))
-        .cursor_pointer()
         .on_click(cx.listener(|this, _, _, cx| this.toggle_smart_drive_options(cx)))
         .on_key_down(cx.listener(close_drive_options_on_escape));
     for _ in 0..3 {
@@ -756,7 +803,7 @@ fn drive_options(
             cx,
         ));
         menu = menu.child(buttons).child(label(
-            "Checks may wake the SSD. Live updates apply to this drive while Health is open.",
+            "Checks may wake the SSD. Live updates apply to this disk while Health is open.",
             p.dim,
         ));
         if state.sharing_options_open || state.status_sharing_failed {
@@ -881,11 +928,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn refresh_is_secondary_after_a_report_and_never_overlaps_live_work() {
-        assert!(primary_check_visible(false, false, false));
-        assert!(!primary_check_visible(true, false, false));
-        assert!(!primary_check_visible(false, true, false));
-        assert!(!primary_check_visible(false, false, true));
+    fn direct_check_distinguishes_initial_and_existing_readings() {
+        assert_eq!(disk_check_verb(false), "Check disk health");
+        assert_eq!(disk_check_verb(true), "Refresh disk health reading");
     }
 
     #[test]
@@ -961,7 +1006,7 @@ mod tests {
             DeviceKind::Nvme,
         )
         .unwrap();
-        assert_eq!(verdict(&facts), "Device reports a warning");
+        assert_eq!(verdict(&facts), "Disk reports a warning");
         assert_eq!(
             reading_values(&facts),
             [

@@ -103,7 +103,7 @@ impl Review {
         !self.pending() && !self.live.active() && self.device.is_some()
     }
 
-    // Called only by the explicitly labelled Check drive action. Selection and
+    // Called only by the explicitly labelled Check disk action. Selection and
     // navigation never call it, and no approval is saved for subsequent checks.
     fn begin(&mut self) -> Option<ReadRequest> {
         if !self.can_read() {

@@ -46,20 +46,20 @@ impl Workspace {
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.macos_health;
     let mut card = panel(p)
-        .child(heading("Physical drives", p))
+        .child(heading("Physical disks", p))
         .child(label(
             "macOS device identifiers and physical capacity. This is not a health or SMART check.",
             p.muted,
         ))
         .child(if state.pending {
-            div().child(label("macOS is listing physical drives…", p.muted))
+            div().child(label("macOS is listing physical disks…", p.muted))
         } else {
             div().child(action(
                 "macos-physical-drive-inventory",
                 if state.result.is_some() {
-                    "Refresh drive list"
+                    "Refresh disk list"
                 } else {
-                    "List physical drives"
+                    "List physical disks"
                 },
                 p,
                 true,
@@ -71,7 +71,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         match result {
             Err(error) => card = card.child(label(error.to_string(), p.text)),
             Ok(rows) if rows.is_empty() => {
-                card = card.child(label("macOS returned no physical drives.", p.muted));
+                card = card.child(label("macOS returned no physical disks.", p.muted));
             }
             Ok(rows) => {
                 let mut grid = div().flex().flex_wrap().items_start().gap_2();
