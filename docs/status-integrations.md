@@ -1,7 +1,8 @@
 # Live disk status outside Pira
 
 Pira can publish the latest confirmed live NVMe sample locally on Linux.
-Publishing is optional and independent of your desktop environment. You
+Publishing is optional and independent of your desktop environment. To open Health directly, use
+`pira-desktop --health`; opening it does not run a drive check. You
 don't need a panel or shell extension to use Health.
 
 ## Local status

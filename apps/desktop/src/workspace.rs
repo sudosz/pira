@@ -1273,6 +1273,7 @@ pub fn run() {
         #[cfg(target_os = "linux")]
         HoldReceipt(PathBuf),
         History(PathBuf, PathBuf),
+        Health,
         Overview(Option<PathBuf>),
         Compare(PathBuf, PathBuf),
         Remote(PathBuf, PathBuf),
@@ -1281,6 +1282,14 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        Some(flag) if flag == "--health" => {
+            if args.next().is_some() {
+                eprintln!("Usage: pira-desktop --health");
+                std::process::exit(2);
+            }
+            Launch::Health
+        }
+
         #[cfg(target_os = "linux")]
         Some(flag) if flag == "--hold-file" || flag == "--hold-receipt" => {
             match (args.next(), args.next()) {
@@ -1348,7 +1357,7 @@ pub fn run() {
                 (Some(a), Some(b), None) => Launch::Compare(a.into(), b.into()),
                 _ => {
                     eprintln!(
-                        "Usage: pira-desktop [FOLDER] | --compare LEFT RIGHT | --remote CONFIG KNOWN_HOSTS | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE | --history STORE FOLDER"
+                        "Usage: pira-desktop [FOLDER] | --health | --compare LEFT RIGHT | --remote CONFIG KNOWN_HOSTS | --catalog STORE FOLDER | --backup REPOSITORY PASSWORD_FILE | --history STORE FOLDER"
                     );
                     std::process::exit(2);
                 }
@@ -1390,6 +1399,11 @@ pub fn run() {
                         })
                         .detach();
                         match launch {
+                            Launch::Health => {
+                                app.page = Page::Health;
+                                #[cfg(target_os = "linux")]
+                                app.find_smart_devices(cx);
+                            }
                             Launch::History(store, scope) => {
                                 app.page = Page::History;
                                 app.space_history.store = Some(store);
