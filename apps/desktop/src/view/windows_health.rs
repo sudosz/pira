@@ -94,6 +94,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                         (Condition::Healthy, _) => p.text,
                         (Condition::Unknown, _) => p.muted,
                     };
+                    let operation = (!row.operational_states.is_empty()).then(|| {
+                        row.operational_states
+                            .iter()
+                            .map(|state| state.label())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    });
                     grid = grid.child(
                         panel(p)
                             .flex_1()
@@ -101,7 +108,10 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                             .p_3()
                             .child(heading(row.name.clone(), p).truncate())
                             .child(label(metadata, p.dim))
-                            .child(label(condition_text(row.condition), ink)),
+                            .child(label(condition_text(row.condition), ink))
+                            .when_some(operation, |card, report| {
+                                card.child(label(format!("Operation: {report}"), p.muted))
+                            }),
                     );
                 }
                 card = card.child(grid);

@@ -8,6 +8,7 @@ use serde::Deserialize;
 use std::{collections::HashSet, fmt};
 
 const MAX_DISKS: usize = 64;
+const MAX_OPERATIONAL_STATES: usize = 16;
 const MAX_ID_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,10 +38,47 @@ impl MediaKind {
     }
 }
 
+/// Operational states are a separate Windows provider report, not a SMART
+/// verdict. Keep unknown and vendor-specific values as undisclosed details.
+/// https://learn.microsoft.com/windows-hardware/drivers/storage/msft-storagefaultdomain#properties
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OperationalState(u16);
+
+impl OperationalState {
+    pub fn label(self) -> &'static str {
+        match self.0 {
+            2 => "Responding normally",
+            3 => "Degraded operation",
+            4 => "Needs attention",
+            5 => "Predictive failure",
+            6 => "Operation error",
+            7 => "Non-recoverable error",
+            8 => "Starting",
+            9 => "Stopping",
+            10 => "Stopped",
+            11 => "Being serviced",
+            12 => "No contact",
+            13 => "Lost communication",
+            14 => "Operation aborted",
+            15 => "Inactive",
+            16 => "Dependent device or connection error",
+            17 => "Operation completed",
+            19 => "Relocating",
+            0xD004 => "Media failure",
+            0xD005 => "Split",
+            0xD006 => "Stale metadata",
+            0xD007 => "I/O error",
+            0xD008 => "Unrecognized metadata",
+            _ => "Unspecified status",
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct DiskStatus {
     pub name: String,
     pub condition: Condition,
+    pub operational_states: Vec<OperationalState>,
     pub media: Option<MediaKind>,
     /// Total physical capacity, not a filesystem's free space.
     pub capacity_bytes: Option<u64>,
@@ -74,6 +112,7 @@ struct DiskRow {
     id: String,
     name: Option<String>,
     condition: Option<u16>,
+    operational_states: Option<Vec<u16>>,
     media: Option<u16>,
     capacity_bytes: Option<u64>,
 }
@@ -101,6 +140,22 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
                 Some(2) => Condition::Unhealthy,
                 _ => Condition::Unknown,
             };
+            let reported = row.operational_states.unwrap_or_default();
+            if reported.len() > MAX_OPERATIONAL_STATES {
+                return Err(StatusError::InvalidResult);
+            }
+            let mut operational_states = Vec::with_capacity(reported.len());
+            for code in reported {
+                let state = OperationalState(code);
+                // Do not repeat identical labels for duplicated, unknown or
+                // vendor-specific status codes. Keep the provider's ordering.
+                if !operational_states
+                    .iter()
+                    .any(|previous: &OperationalState| previous.label() == state.label())
+                {
+                    operational_states.push(state);
+                }
+            }
             Ok(DiskStatus {
                 name: if name.is_empty() {
                     "Unnamed disk".into()
@@ -108,6 +163,7 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
                     name
                 },
                 condition,
+                operational_states,
                 // MSFT_PhysicalDisk.MediaType; unknown/future values stay unknown.
                 media: match row.media {
                     Some(3) => Some(MediaKind::Hdd),
@@ -145,12 +201,18 @@ $PSModuleAutoloadingPreference = 'ModuleQualified'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
-    $rows = @(CimCmdlets\Get-CimInstance -Namespace 'Root\Microsoft\Windows\Storage' -ClassName 'MSFT_PhysicalDisk' -Property ObjectId,FriendlyName,HealthStatus,MediaType,Size -OperationTimeoutSec 4 | Microsoft.PowerShell.Utility\Select-Object -First 65 | ForEach-Object {
+    $rows = @(CimCmdlets\Get-CimInstance -Namespace 'Root\Microsoft\Windows\Storage' -ClassName 'MSFT_PhysicalDisk' -Property ObjectId,FriendlyName,HealthStatus,OperationalStatus,MediaType,Size -OperationTimeoutSec 4 | Microsoft.PowerShell.Utility\Select-Object -First 65 | ForEach-Object {
         if ($_.CimSystemProperties.ClassName -ine 'MSFT_PhysicalDisk') { exit 14 }
+        $operation = $null
+        if ($null -ne $_.OperationalStatus) {
+            if ($_.OperationalStatus.Count -gt 16) { exit 14 }
+            $operation = [uint16[]] $_.OperationalStatus
+        }
         @{
             id = [string] $_.ObjectId
             name = if ($null -ne $_.FriendlyName) { ([string] $_.FriendlyName).Substring(0, [Math]::Min(128, ([string] $_.FriendlyName).Length)) } else { $null }
             condition = if ($null -ne $_.HealthStatus) { [uint16] $_.HealthStatus } else { $null }
+            operational_states = $operation
             media = if ($null -ne $_.MediaType) { [uint16] $_.MediaType } else { $null }
             capacity_bytes = if ($null -ne $_.Size) { [uint64] $_.Size } else { $null }
         }
@@ -289,6 +351,54 @@ mod tests {
         assert_eq!(result[4].capacity_bytes, None);
         assert_eq!(result[5].media, None);
         assert_eq!(result[5].capacity_bytes, Some(9_007_199_254_740_993));
+    }
+
+    #[test]
+    fn operational_statuses_stay_separate_from_health_and_disk_identity() {
+        let disks = parse_snapshot(
+            br#"[
+            {"id":"a","name":"Twin","condition":0,"operational_states":[2,17,53255,2]},
+            {"id":"b","name":"Twin","condition":5,"operational_states":[15,13,65535,0]},
+            {"id":"c","operational_states":null},
+            {"id":"d","operational_states":[]}
+        ]"#,
+        )
+        .unwrap();
+        let labels = |idx: usize| {
+            disks[idx]
+                .operational_states
+                .iter()
+                .map(|s| s.label())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels(0),
+            ["Responding normally", "Operation completed", "I/O error"]
+        );
+        assert_eq!(
+            labels(1),
+            ["Inactive", "Lost communication", "Unspecified status"]
+        );
+        assert!(labels(2).is_empty());
+        assert!(labels(3).is_empty());
+        assert_eq!(disks[0].condition, Condition::Healthy);
+        assert_eq!(disks[1].condition, Condition::Unknown);
+    }
+
+    #[test]
+    fn malformed_or_unbounded_operational_status_is_rejected() {
+        for value in [
+            serde_json::json!(2),
+            serde_json::json!(["2"]),
+            serde_json::json!([-1]),
+            serde_json::json!([65536]),
+            serde_json::json!(vec![2; MAX_OPERATIONAL_STATES + 1]),
+        ] {
+            let payload =
+                serde_json::to_vec(&serde_json::json!([{"id":"a","operational_states":value}]))
+                    .unwrap();
+            assert_eq!(parse_snapshot(&payload), Err(StatusError::InvalidResult));
+        }
     }
 
     #[test]
