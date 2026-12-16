@@ -357,6 +357,14 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             "Checking SMART…",
             "Waiting for telemetry from the selected drive.",
         ),
+        (Some(Ok(facts)), _) if facts.cached_at_unix.is_some() => (
+            match facts.verdict {
+                Verdict::Failing => "Cached SMART warning",
+                Verdict::Passed => "No warning in the cached report",
+                Verdict::Unknown => "Saved SMART readings",
+            },
+            "These readings come from the system’s last SMART report, not a new drive check.",
+        ),
         (Some(Ok(facts)), _) if facts.temperature_only => (
             "Temperature available",
             "Linux reported the SSD temperature. SMART health and wear are unavailable.",
@@ -471,6 +479,22 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .result
         .as_ref()
         .and_then(|result| result.as_ref().ok());
+    if let Some(timestamp) = facts.and_then(|facts| facts.cached_at_unix) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|elapsed| elapsed.as_secs());
+        if let Some(age) = now.and_then(|now| now.checked_sub(timestamp)) {
+            card = card.child(label(
+                if age < 60 {
+                    "UDisks cache · less than a minute old".into()
+                } else {
+                    format!("UDisks cache · {} min old", age / 60)
+                },
+                p.dim,
+            ));
+        }
+    }
     let readings = facts.map(reading_values).unwrap_or_default();
     let mut metrics = div().flex().flex_wrap().gap_4();
     let mut count = 0;

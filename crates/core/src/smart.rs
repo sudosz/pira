@@ -1,5 +1,9 @@
 //! Read-only, on-demand SMART facts for one explicitly selected device.
 //! See https://github.com/smartmontools/smartmontools/blob/main/src/smartctl.8.in
+#[cfg(target_os = "linux")]
+#[path = "smart/linux_udisks.rs"]
+mod linux_udisks;
+
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -49,6 +53,8 @@ pub struct Facts {
     pub reported_command_errors: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub temperature_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_at_unix: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +192,7 @@ pub fn parse_json(json: &[u8], exit: u8, kind: DeviceKind) -> Result<Facts, Prob
         nvme_critical_warning_bits: critical,
         reported_command_errors: command_errors,
         temperature_only: false,
+        cached_at_unix: None,
     };
     if facts.verdict == Verdict::Unknown
         && facts.temperature_celsius.is_none()
@@ -420,8 +427,9 @@ pub fn read_desktop_device(path: &Path, allow_wake: bool) -> Result<Facts, Probe
             if allow_wake && device_kind(path) == Ok(DeviceKind::Nvme) =>
         {
             let name = path.file_name().ok_or(ProbeError::InvalidDevice)?;
-            nvme_composite_temperature(&Path::new("/sys/class/nvme").join(name))
-                .map(temperature_sample)
+            let topology = Path::new("/sys/class/nvme").join(name);
+            linux_udisks::read_cached_nvme(&topology, name)
+                .or_else(|| nvme_composite_temperature(&topology).map(temperature_sample))
                 .ok_or(error)
         }
         other => other,
@@ -440,6 +448,7 @@ fn temperature_sample(temperature_celsius: i64) -> Facts {
         nvme_critical_warning_bits: None,
         reported_command_errors: false,
         temperature_only: true,
+        cached_at_unix: None,
     }
 }
 
