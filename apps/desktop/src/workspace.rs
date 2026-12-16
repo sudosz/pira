@@ -223,6 +223,8 @@ pub struct Workspace {
     pub recovery_result: Option<(PathBuf, RecoveryOutcome)>,
     pub recovery_error: Option<(PathBuf, String)>,
     pub duplicates: Option<duplicate::Duplicates>,
+    pub duplicate_message: Option<String>,
+    duplicate_job_active: bool,
     pub duplicate_offsets: Vec<usize>,
     #[cfg(target_os = "linux")]
     pub duplicate_review: crate::duplicate_review::State,
@@ -352,6 +354,8 @@ impl Workspace {
             recovery_result: None,
             recovery_error: None,
             duplicates: None,
+            duplicate_message: None,
+            duplicate_job_active: false,
             duplicate_offsets: Vec::new(),
             #[cfg(target_os = "linux")]
             duplicate_review: crate::duplicate_review::State::new(cx),
@@ -707,6 +711,7 @@ impl Workspace {
             self.file_inspection = None;
             self.cleanup = None;
             self.duplicates = None;
+            self.duplicate_message = None;
             self.duplicate_offsets.clear();
             self.duplicate_review.reset();
             self.invalidate_file_filter();
@@ -766,6 +771,7 @@ impl Workspace {
         self.file_inspection = None;
         self.cleanup = None;
         self.duplicates = None;
+        self.duplicate_message = None;
         self.duplicate_offsets.clear();
         #[cfg(target_os = "linux")]
         self.duplicate_review.reset();
@@ -868,7 +874,8 @@ impl Workspace {
         };
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
-        self.message = "Comparing file content…".into();
+        self.duplicate_job_active = true;
+        self.duplicate_message = Some("Searching for duplicate files…".into());
         self.duplicates = None;
         self.duplicate_offsets.clear();
         #[cfg(target_os = "linux")]
@@ -886,7 +893,8 @@ impl Workspace {
             let (result, offsets) = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.cancel = None;
-                this.message = if result.cancelled {
+                this.duplicate_job_active = false;
+                this.duplicate_message = Some(if result.cancelled {
                     "Duplicate search cancelled. No partial results shown.".into()
                 } else if !result.scan_complete || !result.errors.is_empty() {
                     format!(
@@ -899,7 +907,7 @@ impl Workspace {
                         "Duplicate search complete · {} matching groups",
                         result.groups.len()
                     )
-                };
+                });
                 this.duplicates = Some(result);
                 this.duplicate_offsets = offsets;
                 cx.notify();
@@ -1258,7 +1266,11 @@ impl Workspace {
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if let Some(c) = &self.cancel {
             c.store(true, Ordering::Relaxed);
-            self.message = "Cancelling…".into();
+            if self.duplicate_job_active {
+                self.duplicate_message = Some("Cancelling duplicate search…".into());
+            } else {
+                self.message = "Cancelling…".into();
+            }
             cx.notify();
         }
     }

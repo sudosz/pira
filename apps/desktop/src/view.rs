@@ -3633,6 +3633,11 @@ impl Render for Workspace {
                                             "Only explicit directory requests contact the host.",
                                         )
                                         .to_owned()
+                                } else if self.page == Page::Duplicates {
+                                    self.duplicate_message
+                                        .as_ref()
+                                        .unwrap_or(&self.message)
+                                        .clone()
                                 } else {
                                     self.message.clone()
                                 },
