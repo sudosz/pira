@@ -25,6 +25,65 @@ fn path(p: &Path) -> &str {
 }
 
 #[test]
+fn cli_clean_filters_cache_hints_and_preserves_every_file() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let files = [
+        ("pkg/__pycache__/module.cpython-312.pyc", "bytecode"),
+        ("pkg/__pycache__/notes.txt", "not bytecode"),
+        ("pkg/external.pyc", "not a cache directory"),
+        (".npm/_cacache/content-v2/sha512/ab/data", "npm data"),
+        (".npm/_cacache/index-v5/ab/index", "npm index"),
+        ("ignored/__pycache__/ignored.pyc", "excluded"),
+        (".cache", "ordinary file"),
+    ];
+    for (name, content) in files {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    let report = json(run(&[
+        "clean",
+        path(root),
+        "--dry-run",
+        "--kind",
+        "python-bytecode",
+        "--exclude-dir",
+        "ignored",
+    ]));
+    let candidates = report["candidates"].as_array().unwrap();
+    assert_eq!(report["scan_complete"], true);
+    assert_eq!(report["excluded_directories"], 1);
+    assert_eq!(report["executable"], false);
+    assert_eq!(report["candidate_logical_bytes"], 8);
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["kind"], "python_bytecode");
+    assert_eq!(candidates[0]["selected"], false);
+    assert!(
+        candidates[0]["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("module.cpython-312.pyc")
+    );
+
+    let report = json(run(&["clean", path(root), "--kind", "npm-content"]));
+    let candidates = report["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0]["kind"], "npm_content");
+    assert_eq!(report["candidate_logical_bytes"], 8);
+    assert_eq!(report["executable"], false);
+
+    let report = json(run(&["clean", path(root), "--kind", "cache-directory"]));
+    assert_eq!(report["candidates"].as_array().unwrap().len(), 0);
+    for (name, content) in files {
+        assert_eq!(fs::read(root.join(name)).unwrap(), content.as_bytes());
+    }
+    let partial = json(run(&["clean", path(root), "--max-entries", "1"]));
+    assert_eq!(partial["scan_complete"], false);
+    assert_eq!(partial["executable"], false);
+}
+
+#[test]
 fn cli_compare_reports_metadata_without_touching_either_folder() {
     let area = tempfile::tempdir().unwrap();
     let left = area.path().join("first");

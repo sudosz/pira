@@ -18,6 +18,25 @@ enum HealthStatusFormat {
     Waybar,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CleanupKind {
+    Cargo,
+    PythonBytecode,
+    NpmContent,
+    CacheDirectory,
+}
+
+impl From<CleanupKind> for plan::CandidateKind {
+    fn from(value: CleanupKind) -> Self {
+        match value {
+            CleanupKind::Cargo => Self::Cargo,
+            CleanupKind::PythonBytecode => Self::PythonBytecode,
+            CleanupKind::NpmContent => Self::NpmContent,
+            CleanupKind::CacheDirectory => Self::CacheDirectory,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "pira",
@@ -78,6 +97,14 @@ enum Command {
         root: PathBuf,
         #[arg(long)]
         dry_run: bool,
+        /// Show only this source of cleanup suggestions.
+        #[arg(long, value_enum)]
+        kind: Option<CleanupKind>,
+        /// Skip an exact directory relative to ROOT; repeat to skip more.
+        #[arg(long = "exclude-dir")]
+        exclude_directories: Vec<PathBuf>,
+        #[arg(long, default_value_t = 1_000_000)]
+        max_entries: usize,
     },
     /// Preview or quarantine one Cargo debug .d file without deleting it (Linux).
     QuarantineCargo {
@@ -385,11 +412,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &scan::scan(&root, &ScanOptions::default(), &cancel)?,
             &cancel,
         ))?,
-        Command::Clean { root, dry_run: _ } => serde_json::to_value(plan::propose(&scan::scan(
-            &root,
-            &ScanOptions::default(),
-            &cancel,
-        )?))?,
+        Command::Clean {
+            root,
+            dry_run: _,
+            kind,
+            exclude_directories,
+            max_entries,
+        } => {
+            let options = ScanOptions {
+                max_entries,
+                exclude_directories,
+                ..ScanOptions::default()
+            };
+            let inventory = scan::scan(&root, &options, &cancel)?;
+            serde_json::to_value(plan::propose_for_kind(&inventory, kind.map(Into::into)))?
+        }
         Command::QuarantineCargo {
             project,
             name,

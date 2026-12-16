@@ -255,6 +255,19 @@ separate from read-only suggestions. Copy the receipt ID during review. Later,
 use **Inspect a hold receipt** with that ID and the original private folder and
 review a restore explicitly. A hold does not rescan or rewrite a saved catalog.
 
+### Preview a specific cache category
+
+```sh
+pira clean /path/to/workspace --dry-run --kind python-bytecode --exclude-dir archived
+```
+
+Use `--kind` to narrow suggestions to Python bytecode, npm content, Cargo
+output, or generic cache directories. Without it, Pira lists all recognized
+hints. Suggestions are unselected and never execute; logical bytes are not a
+reclaim estimate. Excluded directories are not scanned, and incomplete walks
+are reported in the JSON. The preview does not determine whether a cache is
+safe to clear or currently in use.
+
 ### Review one Python cache on Linux
 
 ```sh
