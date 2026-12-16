@@ -5,7 +5,7 @@ use crate::{
     typography,
     workspace::{Page, Workspace},
 };
-use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, relative, rgb};
 use pira_core::smart::{DeviceKind, Facts, ListedDevice, ProbeError, Verdict};
 
 fn wake_consent(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
