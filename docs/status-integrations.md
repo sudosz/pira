@@ -8,9 +8,11 @@ don't need a panel or shell extension to use Health.
 
 In **Health**, start live checks for a drive and choose **Publish local
 status**. Run `pira health-status` to read versioned JSON with the sample
-time, temperature, and SMART warning category. A GNOME extension, KDE
-Plasma widget, or any other local tool can consume this command. No
-extension or widget is installed or bundled automatically.
+time, temperature, and SMART warning category. Pira shows **Local status
+published** when a private snapshot is available. A GNOME extension, KDE
+Plasma widget, or any other local tool can consume the command. Publishing
+does not install or add a widget to your desktop. Use the CLI from the same
+build as the desktop app.
 
 If no valid recent sample exists, the output reports `state: "unavailable"`
 with no temperature or warning category. Reading the output never queries

@@ -654,19 +654,47 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     }
     if cfg!(target_os = "linux") && state.live == LiveState::Running {
         let sharing = state.status_sharing();
+        let (title, detail) = if state.status_sharing_failed {
+            (
+                "Local status not published",
+                "Pira couldn’t write a private status snapshot. Live checks are still on.",
+            )
+        } else if sharing {
+            (
+                "Local status published",
+                "Matching CLI: pira health-status. This doesn’t add a panel item; publishing stops when you leave Health.",
+            )
+        } else {
+            (
+                "Local status",
+                "Let local tools read the latest sample without checking the drive again.",
+            )
+        };
         card = card.child(
             div()
                 .flex()
-                .flex_col()
-                .gap_1()
-                .child(label(
-                    "Let local tools read the latest sample without checking the drive again.",
-                    p.muted,
-                ))
+                .flex_wrap()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(9.))
+                .p_3()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(220.))
+                        .gap_1()
+                        .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+                        .child(label(detail, p.muted)),
+                )
                 .child(action(
                     "health-toggle-status-sharing",
                     if sharing {
-                        "Stop publishing local status"
+                        "Stop publishing"
                     } else {
                         "Publish local status"
                     },
@@ -676,12 +704,6 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                     cx,
                 )),
         );
-        if state.status_sharing_failed {
-            card = card.child(label(
-                "Can’t share status. The desktop runtime folder is unavailable.",
-                p.muted,
-            ));
-        }
     }
     if !state.pending() && !state.live.active() && device.kind == DeviceKind::Nvme {
         card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
