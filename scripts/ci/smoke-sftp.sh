@@ -116,6 +116,12 @@ assert summary["child_directories_not_scanned"] == 1
 assert summary["totals"] == {"files": 2, "known_logical_bytes": 9, "files_with_unknown_size": 0}
 assert summary["categories"]["document"]["known_logical_bytes"] == 4
 assert summary["categories"]["image"]["known_logical_bytes"] == 5
+bands = summary["file_size_bands"]
+assert [band["files"] for band in bands] == [2, 0, 0, 0]
+assert [band["known_logical_bytes"] for band in bands] == [9, 0, 0, 0]
+assert bands[0]["maximum_bytes_exclusive"] == 1024 ** 2
+assert bands[-1]["minimum_bytes_inclusive"] == 1024 ** 3
+assert bands[-1]["maximum_bytes_exclusive"] is None
 assert "تمرین" not in str(summary) and "Photo.jpg" not in str(summary)
 assert limited["status"] == "partial"
 assert limited["rows_counted"] == 1 and limited["rows_reported"] == 3

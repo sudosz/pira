@@ -144,6 +144,28 @@ impl Totals {
     }
 }
 
+const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+
+#[derive(Serialize)]
+struct SizeBand {
+    minimum_bytes_inclusive: u64,
+    maximum_bytes_exclusive: Option<u64>,
+    files: usize,
+    known_logical_bytes: u64,
+}
+
+impl SizeBand {
+    fn new(min: u64, max: Option<u64>) -> Self {
+        Self {
+            minimum_bytes_inclusive: min,
+            maximum_bytes_exclusive: max,
+            files: 0,
+            known_logical_bytes: 0,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct FolderSummary {
     status: &'static str,
@@ -156,6 +178,7 @@ pub struct FolderSummary {
     invalid_rows_not_counted: usize,
     totals: Totals,
     categories: BTreeMap<Category, Totals>,
+    file_size_bands: [SizeBand; 4],
 }
 
 fn bad_listing(msg: &'static str) -> io::Error {
@@ -177,6 +200,12 @@ impl FolderSummary {
             invalid_rows_not_counted: 0,
             totals: Totals::default(),
             categories: BTreeMap::new(),
+            file_size_bands: [
+                SizeBand::new(0, Some(MIB)),
+                SizeBand::new(MIB, Some(100 * MIB)),
+                SizeBand::new(100 * MIB, Some(GIB)),
+                SizeBand::new(GIB, None),
+            ],
         };
         // Refuse ambiguous duplicate names rather than count the same row twice.
         let mut seen = BTreeSet::new();
@@ -201,6 +230,16 @@ impl FolderSummary {
                 continue;
             }
             report.totals.add(row.size)?;
+            if let Ok(size) = u64::try_from(row.size) {
+                let band = report
+                    .file_size_bands
+                    .iter_mut()
+                    .find(|band| band.maximum_bytes_exclusive.is_none_or(|max| size < max))
+                    .expect("the last size band is unbounded");
+                band.files += 1;
+                // Each band is a subset of the checked, nonnegative total.
+                band.known_logical_bytes += size;
+            }
             // A Windows CLI must categorize the provider's POSIX leaf names
             // the same way as a Unix CLI, including literal backslashes.
             let category = row
@@ -291,6 +330,49 @@ mod tests {
         let serialized = serde_json::to_string(&report).unwrap();
         assert!(!serialized.contains("نمایش"));
         assert!(!serialized.contains("Unknown.tmp"));
+    }
+
+    #[test]
+    fn size_bands_have_exact_boundaries_and_exclude_unknown_or_uncounted_rows() {
+        let mib = i64::try_from(MIB).unwrap();
+        let gib = i64::try_from(GIB).unwrap();
+        let report = FolderSummary::from_listing(
+            "/".into(),
+            10,
+            json!([
+                file("zero", 0),
+                file("under-mib", mib - 1),
+                file("at-mib", mib),
+                file("under-100mib", 100 * mib - 1),
+                file("at-100mib", 100 * mib),
+                file("under-gib", gib - 1),
+                file("at-gib", gib),
+                file("unknown", -1),
+                file("not/a/leaf", gib),
+                {"Name":"subdir","Path":"subdir","IsDir":true,"Size":gib},
+                file("over-report-limit", gib),
+            ]),
+        )
+        .unwrap();
+        assert!(!report.is_complete());
+        assert_eq!(
+            report.file_size_bands.each_ref().map(|band| band.files),
+            [2, 2, 2, 1],
+        );
+        let bytes = report
+            .file_size_bands
+            .each_ref()
+            .map(|band| band.known_logical_bytes);
+        assert_eq!(bytes, [MIB - 1, 101 * MIB - 1, 100 * MIB + GIB - 1, GIB]);
+        assert_eq!(
+            bytes.into_iter().sum::<u64>(),
+            report.totals.known_logical_bytes
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["file_size_bands"][0]["maximum_bytes_exclusive"], MIB);
+        assert_eq!(json["file_size_bands"][3]["minimum_bytes_inclusive"], GIB);
+        assert!(json["file_size_bands"][3]["maximum_bytes_exclusive"].is_null());
+        assert!(!json.to_string().contains("under-100mib"));
     }
 
     #[test]
