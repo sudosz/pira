@@ -12,6 +12,9 @@ jobs:
     name: Build optimized Linux amd64 artifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 42
+    env:
+      SCCACHE_CACHE_SIZE: 512M
+      SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -38,27 +41,34 @@ jobs:
         run: bash scripts/ci/linux-deps.sh package
       - name: Install verified compiler-cache helper
         id: sccache
+        timeout-minutes: 2
         continue-on-error: true
+        env:
+          SCCACHE_SERVER_UDS: ${{ runner.temp }}/pira-sccache.sock
+          SCCACHE_DIR: ${{ runner.temp }}/pira-release-sccache
         run: |
           set -euo pipefail
           name=sccache-v0.16.0-x86_64-unknown-linux-musl
           archive="$RUNNER_TEMP/$name.tar.gz"
-          curl -fsSL --retry 2 --connect-timeout 8 --max-time 45 -o "$archive" \
+          curl -fsSL --retry 1 --retry-max-time 35 --connect-timeout 8 --max-time 30 -o "$archive" \
             "https://github.com/mozilla/sccache/releases/download/v0.16.0/$name.tar.gz"
           printf '%s  %s\n' aec995a83ad3dff3d14b6314e08858b7b73d35ca85a5bcf3d3a9ec07dee35588 "$archive" | sha256sum --strict --check
-          tar -xOf "$archive" "$name/sccache" > "$RUNNER_TEMP/pira-sccache"
-          chmod 0700 "$RUNNER_TEMP/pira-sccache"
-          "$RUNNER_TEMP/pira-sccache" --version
+          # sccache treats a different basename as compiler-wrapper invocation.
+          private_bin="$RUNNER_TEMP/pira-sccache-bin"
+          install -d -m 0700 "$private_bin"
+          tar -xOf "$archive" "$name/sccache" > "$private_bin/sccache"
+          chmod 0700 "$private_bin/sccache"
+          timeout 5s "$private_bin/sccache" --version
+          timeout 8s "$private_bin/sccache" --start-server
       - name: Build locked optimized binaries
         env:
+          SCCACHE_SERVER_UDS: ${{ runner.temp }}/pira-sccache.sock
           SCCACHE_DIR: ${{ runner.temp }}/pira-release-sccache
-          SCCACHE_CACHE_SIZE: 512M
-          SCCACHE_IGNORE_SERVER_IO_ERROR: "1"
           USE_SCCACHE: ${{ steps.sccache.outcome == 'success' }}
         run: |
           set -euo pipefail
           if [[ "$USE_SCCACHE" == true ]]; then
-            export RUSTC_WRAPPER="$RUNNER_TEMP/pira-sccache"
+            export RUSTC_WRAPPER="$RUNNER_TEMP/pira-sccache-bin/sccache"
           else
             echo '::notice::Compiler cache helper unavailable; building without it.'
           fi
@@ -66,7 +76,7 @@ jobs:
           cargo build --release --locked -p pira-cli -p pira-desktop
           printf 'Linux optimized build: %s s\n\n' "$((SECONDS-start))" >> "$GITHUB_STEP_SUMMARY"
           if [[ "$USE_SCCACHE" == true ]]; then
-            if stats="$("$RUSTC_WRAPPER" --show-stats)"; then
+            if stats="$(timeout 5s "$RUSTC_WRAPPER" --show-stats)"; then
               printf '\x60\x60\x60\n%s\n\x60\x60\x60\n' "$stats" >> "$GITHUB_STEP_SUMMARY"
             fi
           fi
