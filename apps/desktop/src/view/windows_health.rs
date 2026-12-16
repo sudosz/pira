@@ -82,6 +82,12 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             Ok(rows) => {
                 let mut grid = div().flex().flex_wrap().items_start().gap_2();
                 for row in rows {
+                    let media = row.media.map_or("Media not reported", |kind| kind.label());
+                    let capacity = row.capacity_bytes.map_or_else(
+                        || "Capacity not reported".to_owned(),
+                        pira_core::human_bytes,
+                    );
+                    let metadata = format!("{media} · {capacity}");
                     let ink = match (row.condition, this.dark) {
                         (Condition::Warning | Condition::Unhealthy, true) => 0xffc583,
                         (Condition::Warning | Condition::Unhealthy, false) => 0x7d420c,
@@ -94,6 +100,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                             .min_w(px(190.))
                             .p_3()
                             .child(heading(row.name.clone(), p).truncate())
+                            .child(label(metadata, p.dim))
                             .child(label(condition_text(row.condition), ink)),
                     );
                 }

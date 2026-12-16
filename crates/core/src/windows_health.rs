@@ -18,10 +18,32 @@ pub enum Condition {
     Unknown,
 }
 
+/// Media kind reported by Windows. A bus or a device name is not evidence
+/// of a particular media kind.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MediaKind {
+    Hdd,
+    Ssd,
+    StorageClassMemory,
+}
+
+impl MediaKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hdd => "HDD",
+            Self::Ssd => "SSD",
+            Self::StorageClassMemory => "Storage-class memory",
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct DiskStatus {
     pub name: String,
     pub condition: Condition,
+    pub media: Option<MediaKind>,
+    /// Total physical capacity, not a filesystem's free space.
+    pub capacity_bytes: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,6 +74,8 @@ struct DiskRow {
     id: String,
     name: Option<String>,
     condition: Option<u16>,
+    media: Option<u16>,
+    capacity_bytes: Option<u64>,
 }
 
 fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
@@ -84,6 +108,14 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
                     name
                 },
                 condition,
+                // MSFT_PhysicalDisk.MediaType; unknown/future values stay unknown.
+                media: match row.media {
+                    Some(3) => Some(MediaKind::Hdd),
+                    Some(4) => Some(MediaKind::Ssd),
+                    Some(5) => Some(MediaKind::StorageClassMemory),
+                    _ => None,
+                },
+                capacity_bytes: row.capacity_bytes.filter(|bytes| *bytes > 0),
             })
         })
         .collect()
@@ -113,12 +145,14 @@ $PSModuleAutoloadingPreference = 'ModuleQualified'
 $env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 try {
-    $rows = @(CimCmdlets\Get-CimInstance -Namespace 'Root\Microsoft\Windows\Storage' -ClassName 'MSFT_PhysicalDisk' -Property ObjectId,FriendlyName,HealthStatus -OperationTimeoutSec 4 | Microsoft.PowerShell.Utility\Select-Object -First 65 | ForEach-Object {
+    $rows = @(CimCmdlets\Get-CimInstance -Namespace 'Root\Microsoft\Windows\Storage' -ClassName 'MSFT_PhysicalDisk' -Property ObjectId,FriendlyName,HealthStatus,MediaType,Size -OperationTimeoutSec 4 | Microsoft.PowerShell.Utility\Select-Object -First 65 | ForEach-Object {
         if ($_.CimSystemProperties.ClassName -ine 'MSFT_PhysicalDisk') { exit 14 }
         @{
             id = [string] $_.ObjectId
             name = if ($null -ne $_.FriendlyName) { ([string] $_.FriendlyName).Substring(0, [Math]::Min(128, ([string] $_.FriendlyName).Length)) } else { $null }
             condition = if ($null -ne $_.HealthStatus) { [uint16] $_.HealthStatus } else { $null }
+            media = if ($null -ne $_.MediaType) { [uint16] $_.MediaType } else { $null }
+            capacity_bytes = if ($null -ne $_.Size) { [uint64] $_.Size } else { $null }
         }
     })
     if ($rows.Count -gt 64) { exit 14 }
@@ -229,11 +263,43 @@ mod tests {
     }
 
     #[test]
+    fn reads_media_and_physical_capacity_without_guessing_or_crossing_rows() {
+        let result = parse_snapshot(
+            br#"[
+            {"id":"a","name":"Disk","condition":0,"media":3,"capacity_bytes":8000000000000},
+            {"id":"b","name":"Disk","condition":2,"media":4,"capacity_bytes":1000000000000},
+            {"id":"c","name":"Disk","condition":null,"media":5,"capacity_bytes":null},
+            {"id":"d","name":"Looks like an SSD","media":0,"capacity_bytes":0},
+            {"id":"e","name":"Unknown media","media":65535},
+            {"id":"f","name":"Exact byte count","media":null,"capacity_bytes":9007199254740993}
+        ]"#,
+        )
+        .unwrap();
+        assert_eq!(result[0].media.map(MediaKind::label), Some("HDD"));
+        assert_eq!(result[0].media, Some(MediaKind::Hdd));
+        assert_eq!(result[0].capacity_bytes, Some(8_000_000_000_000));
+        assert_eq!(result[1].media, Some(MediaKind::Ssd));
+        assert_eq!(result[1].capacity_bytes, Some(1_000_000_000_000));
+        assert_eq!(result[1].condition, Condition::Unhealthy);
+        assert_eq!(result[2].media, Some(MediaKind::StorageClassMemory));
+        assert_eq!(result[2].capacity_bytes, None);
+        assert_eq!(result[3].media, None);
+        assert_eq!(result[3].capacity_bytes, None);
+        assert_eq!(result[4].media, None);
+        assert_eq!(result[4].capacity_bytes, None);
+        assert_eq!(result[5].media, None);
+        assert_eq!(result[5].capacity_bytes, Some(9_007_199_254_740_993));
+    }
+
+    #[test]
     fn malformed_or_ambiguous_identity_is_never_reported_as_healthy() {
         for raw in [
             br#"[{"id":"","condition":0}]"#.as_slice(),
             br#"[{"id":"x","condition":0},{"id":"x","condition":1}]"#,
             br#"[{"id":"x","condition":"0"}]"#,
+            br#"[{"id":"x","media":"SSD"}]"#,
+            br#"[{"id":"x","capacity_bytes":-1}]"#,
+            br#"[{"id":"x","capacity_bytes":18446744073709551616}]"#,
             br#"[{"id":"x","condition":0,"serial":"private"}]"#,
             br#"{"id":"x","condition":0}"#,
         ] {
