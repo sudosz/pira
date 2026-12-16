@@ -1,5 +1,6 @@
 //! Health dashboard. Automatic discovery never runs a hardware check.
 use super::{Palette, action, caption, heading, human_bytes, label, panel, sidebar_icon};
+use crate::smart_review::LiveState;
 use crate::{
     typography,
     workspace::{Page, Workspace},
@@ -365,9 +366,17 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             "Waiting for Linux…",
             "Approve the system prompt if it appears. Pira never asks you to enter a password here.",
         ),
+        (_, true) if state.live == LiveState::Running => (
+            "Updating live report…",
+            "The previous reading stays visible while Linux refreshes it.",
+        ),
         (_, true) => (
             "Checking SMART…",
             "Waiting for telemetry from the selected drive.",
+        ),
+        (Some(Ok(_)), _) if state.live == LiveState::Paused => (
+            "Last confirmed readings",
+            "Live access stopped. These values have not been refreshed.",
         ),
         (Some(Ok(facts)), _) if facts.refreshed_by_udisks => (
             match facts.verdict {
@@ -500,7 +509,9 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .as_ref()
         .and_then(|result| result.as_ref().ok());
     if facts.is_some_and(|facts| facts.refreshed_by_udisks) {
-        card = card.child(label("UDisks · refreshed for this check", p.dim));
+        let stamp = super::indexed_modified(facts.and_then(|facts| facts.cached_at_unix));
+        let source = format!("UDisks · last confirmed {stamp}");
+        card = card.child(label(source, p.dim));
     }
     if let Some(timestamp) = facts
         .filter(|facts| !facts.refreshed_by_udisks)
@@ -560,7 +571,43 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             card = card.child(attributes);
         }
     }
-    if !state.pending() && device.kind == DeviceKind::Nvme {
+    if cfg!(target_os = "linux") && device.kind == DeviceKind::Nvme {
+        let live_panel = div().flex().flex_col().gap_1().child(label(
+            match state.live {
+                LiveState::Off => "Live checks this SSD about once a minute while Health is open. Checks can wake it.",
+                LiveState::Starting => "Starting live checks. Linux may ask once to authorize this session.",
+                LiveState::Running => "Live checks are on. If Linux stops allowing access, Pira pauses without asking again.",
+                LiveState::Paused => "Live checks paused. The last confirmed reading is not live. Restart to ask Linux for access again.",
+            },
+            p.muted,
+        ));
+        card = card.child(if state.live.active() {
+            live_panel.child(action(
+                "health-stop-live",
+                "Stop live checks",
+                p,
+                false,
+                |this, _, _, cx| this.stop_smart_live(cx),
+                cx,
+            ))
+        } else if state.can_start_live() {
+            live_panel.child(action(
+                "health-start-live",
+                if state.live == LiveState::Paused {
+                    "Resume live checks"
+                } else {
+                    "Start live checks"
+                },
+                p,
+                false,
+                |this, _, _, cx| this.start_smart_live(cx),
+                cx,
+            ))
+        } else {
+            live_panel
+        });
+    }
+    if !state.pending() && !state.live.active() && device.kind == DeviceKind::Nvme {
         card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
         if cfg!(target_os = "linux") {
             let alternative = div().flex().flex_col().gap_1().child(label(

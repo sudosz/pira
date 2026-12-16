@@ -3,6 +3,8 @@ use super::{Facts, ProbeError, Verdict, capture};
 use serde_json::Value;
 use std::{
     ffi::OsStr,
+    fs::File,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -239,14 +241,116 @@ pub(super) fn read_cached_nvme(controller: &Path, name: &OsStr) -> Option<Facts>
     Some(report)
 }
 
-/// This path is called only by the explicit in-app "Check with system access" action.
-/// Service activation is on demand, never a permanent enable or a policy change.
-/// Only SmartUpdate may interact with the session's polkit agent.
-pub(super) fn refresh_nvme(controller: &Path, name: &OsStr) -> Result<Facts, ProbeError> {
+/// Live checks never adopt a new service owner or a replacement device.
+pub(super) struct Target {
+    controller: PathBuf,
+    topology: PathBuf,
+    identity: File,
+    namespace: PathBuf,
+    namespace_identity: File,
+    namespace_name: String,
+    name: String,
+    owner: String,
+    block: String,
+    association: Value,
+    object: String,
+}
+
+fn same_directory(path: &Path, pinned: &File) -> bool {
+    pinned
+        .metadata()
+        .ok()
+        .zip(path.metadata().ok())
+        .is_some_and(|(a, b)| a.is_dir() && b.is_dir() && a.dev() == b.dev() && a.ino() == b.ino())
+}
+
+impl Target {
+    fn still_selected(&self) -> bool {
+        std::fs::canonicalize(&self.controller).ok().as_ref() == Some(&self.topology)
+            && same_directory(&self.topology, &self.identity)
+            && same_directory(&self.namespace, &self.namespace_identity)
+            && read_single_namespace(&self.topology, &self.name)
+                .is_some_and(|(path, name)| path == self.namespace && name == self.namespace_name)
+    }
+
+    pub(super) fn poll(&self) -> Result<Facts, ProbeError> {
+        self.refresh(false)
+    }
+
+    fn refresh(&self, interactive: bool) -> Result<Facts, ProbeError> {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        if !self.still_selected()
+            || system_owner(deadline).as_deref() != Some(self.owner.as_str())
+            || property(&self.owner, &self.block, BLOCK, "Drive", deadline).as_ref()
+                != Some(&self.association)
+        {
+            return Err(ProbeError::SystemCheckUnconfirmed);
+        }
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ProbeError::SystemCheckUnconfirmed)?
+            .as_secs();
+        let (_, code) = capture(
+            &mut smart_update_command(&self.owner, &self.object, interactive),
+            Duration::from_secs(if interactive { 56 } else { 6 }),
+        )?;
+        if code != 0 {
+            return Err(ProbeError::SystemCheckUnconfirmed);
+        }
+        let report = snapshot_selected(
+            &self.owner,
+            &self.block,
+            &self.association,
+            &self.object,
+            Instant::now() + Duration::from_secs(3),
+            Some(started),
+        )
+        .ok_or(ProbeError::SystemCheckUnconfirmed)?;
+        if !self.still_selected() {
+            return Err(ProbeError::SystemCheckUnconfirmed);
+        }
+        Ok(report)
+    }
+}
+
+fn smart_update_command(owner: &str, object: &str, interactive: bool) -> Command {
+    let mut command = Command::new("/usr/bin/busctl");
+    command.env_remove("DBUS_SYSTEM_BUS_ADDRESS").args([
+        "--system",
+        "--auto-start=no",
+        if interactive {
+            "--allow-interactive-authorization=yes"
+        } else {
+            "--allow-interactive-authorization=no"
+        },
+        if interactive {
+            "--timeout=55s"
+        } else {
+            "--timeout=5s"
+        },
+        "call",
+        owner,
+        object,
+        NVME,
+        "SmartUpdate",
+        "a{sv}",
+    ]);
+    if interactive {
+        command.arg("0");
+    } else {
+        command.args(["1", "auth.no_user_interaction", "b", "true"]);
+    }
+    command
+}
+
+/// Only the explicit in-app action can start the system service or ask polkit.
+pub(super) fn start_nvme(controller: &Path, name: &OsStr) -> Result<(Facts, Target), ProbeError> {
     let topology = std::fs::canonicalize(controller).map_err(|_| ProbeError::UnsupportedDevice)?;
-    let name = name.to_str().ok_or(ProbeError::InvalidDevice)?;
+    let name = name.to_str().ok_or(ProbeError::InvalidDevice)?.to_owned();
     let (namespace, namespace_name) =
-        read_single_namespace(&topology, name).ok_or(ProbeError::UnsupportedDevice)?;
+        read_single_namespace(&topology, &name).ok_or(ProbeError::UnsupportedDevice)?;
+    let identity = File::open(&topology).map_err(|_| ProbeError::UnsupportedDevice)?;
+    let namespace_identity = File::open(&namespace).map_err(|_| ProbeError::UnsupportedDevice)?;
     let block = format!("/org/freedesktop/UDisks2/block_devices/{namespace_name}");
     let owner = if let Some(owner) = system_owner(Instant::now() + Duration::from_secs(2)) {
         owner
@@ -284,58 +388,61 @@ pub(super) fn refresh_nvme(controller: &Path, name: &OsStr) -> Result<Facts, Pro
     property(&owner, &object, NVME, "SmartUpdated", deadline)
         .and_then(|value| number(&value, "t"))
         .ok_or(ProbeError::UnsupportedDevice)?;
-    if std::fs::canonicalize(controller).ok().as_ref() != Some(&topology)
-        || read_single_namespace(&topology, name)
-            != Some((namespace.clone(), namespace_name.clone()))
-    {
-        return Err(ProbeError::UnsupportedDevice);
-    }
-    let started = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| ProbeError::SystemCheckUnconfirmed)?
-        .as_secs();
-    let (_, code) = capture(
-        Command::new("/usr/bin/busctl")
-            .env_remove("DBUS_SYSTEM_BUS_ADDRESS")
-            .args([
-                "--system",
-                "--auto-start=no",
-                "--allow-interactive-authorization=yes",
-                "--timeout=55s",
-                "call",
-                &owner,
-                &object,
-                NVME,
-                "SmartUpdate",
-                "a{sv}",
-                "0",
-            ]),
-        Duration::from_secs(56),
-    )?;
-    if code != 0 {
-        return Err(ProbeError::SystemCheckUnconfirmed);
-    }
-    let report = snapshot_selected(
-        &owner,
-        &block,
-        &association,
-        &object,
-        Instant::now() + Duration::from_secs(3),
-        Some(started),
-    )
-    .ok_or(ProbeError::SystemCheckUnconfirmed)?;
-    if std::fs::canonicalize(controller).ok().as_ref() != Some(&topology)
-        || read_single_namespace(&topology, name) != Some((namespace, namespace_name))
-    {
-        return Err(ProbeError::SystemCheckUnconfirmed);
-    }
-    Ok(report)
+    let target = Target {
+        controller: controller.to_owned(),
+        topology,
+        identity,
+        namespace,
+        namespace_identity,
+        namespace_name,
+        name,
+        owner,
+        block,
+        association,
+        object,
+    };
+    let report = target.refresh(true)?;
+    Ok((report, target))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn background_query_has_both_no_prompt_guards_and_no_service_activation() {
+        let command = smart_update_command(":1.23", "/org/freedesktop/UDisks2/drives/test", false);
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.contains(&OsStr::new("--auto-start=no")));
+        assert!(args.contains(&OsStr::new("--allow-interactive-authorization=no")));
+        assert!(
+            args.ends_with(
+                &[
+                    "SmartUpdate",
+                    "a{sv}",
+                    "1",
+                    "auth.no_user_interaction",
+                    "b",
+                    "true"
+                ]
+                .map(OsStr::new)
+            )
+        );
+        assert!(!args.contains(&OsStr::new("StartServiceByName")));
+    }
+
+    #[test]
+    fn recreated_directory_cannot_reuse_pinned_device_identity() {
+        let fixture = tempfile::tempdir().unwrap();
+        let path = fixture.path().join("drive");
+        std::fs::create_dir(&path).unwrap();
+        let dir = File::open(&path).unwrap();
+        assert!(same_directory(&path, &dir));
+        std::fs::rename(&path, fixture.path().join("old-drive")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(!same_directory(&path, &dir));
+    }
 
     #[test]
     fn only_a_recent_valid_cache_can_report_health() {

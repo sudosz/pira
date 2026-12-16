@@ -11,7 +11,7 @@ ordinary features usable.
 | Browse, categorize, scan, or compare | Use current-user access and a folder the user chooses. If a folder is denied, keep accessible results and label the scan partial. Do not retry recursively as administrator. |
 | Disk health | Read what the OS already provides. If a specific device needs an authorized read or may wake, offer a separate one-shot action. No report is not a pass, a failure, or sleep. |
 | Cleanup, package changes, restore | Review the exact targets and effects first. Use the normal trash, package manager or destination picker when possible. A read authorization never authorizes delete, write, or package changes. |
-| Background monitoring | Not enabled by an interactive check. Any future monitoring service needs separate install and removal controls and its own explicit opt-in. |
+| Live monitoring | A separate opt-in for one Linux NVMe drive while Health is open. Checks can wake the drive. A persistent background service is not installed. |
 
 ## Platform design
 
@@ -22,7 +22,11 @@ ordinary features usable.
   configured UDisks service on demand and call its read-only
   [SmartUpdate method](https://storaged.org/doc/udisks2-api/latest/gdbus-org.freedesktop.UDisks2.NVMe.Controller.html).
   The operating system decides whether to prompt. No sudo, permanent enable,
-  group membership, policy rule, or device permission modification.
+  group membership, policy rule, or device permission modification. Live
+  checks use both D-Bus and UDisks no-interaction flags. If access expires,
+  UDisks restarts, or the drive changes, Pira pauses and shows the timestamp
+  of the last confirmed sample. It cannot extend OS permission, and it
+  never opens a new authorization dialog on a timer.
 - **Windows:** Prefer built-in providers under the existing user token. If
   real-device testing identifies an operation that needs elevation, use the
   [administrator broker model](https://learn.microsoft.com/en-us/windows/win32/secauthz/administrator-broker-model):

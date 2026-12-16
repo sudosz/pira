@@ -2,7 +2,28 @@
 use crate::workspace::{Page, Workspace};
 use gpui::{AppContext, Context};
 use pira_core::smart::{self, DeviceKind, Facts, ProbeError};
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+
+const LIVE_INTERVAL: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LiveState {
+    #[default]
+    Off,
+    Starting,
+    Running,
+    Paused,
+}
+
+impl LiveState {
+    pub fn active(self) -> bool {
+        matches!(self, Self::Starting | Self::Running)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
@@ -23,6 +44,8 @@ pub struct Review {
     revision: u64,
     reading: Option<u64>,
     pub system_pending: bool,
+    pub live: LiveState,
+    live_epoch: u64,
     pub device: Option<Device>,
     pub allow_wake: bool,
     pub selection_error: Option<ProbeError>,
@@ -41,6 +64,7 @@ impl Review {
     }
 
     pub fn invalidate(&mut self) {
+        self.stop_live();
         self.revision = self.revision.wrapping_add(1);
         self.device = None;
         self.allow_wake = false;
@@ -72,6 +96,7 @@ impl Review {
 
     pub fn can_read(&self) -> bool {
         !self.pending()
+            && !self.live.active()
             && self
                 .device
                 .as_ref()
@@ -81,6 +106,7 @@ impl Review {
     pub fn can_read_with_system(&self) -> bool {
         cfg!(target_os = "linux")
             && !self.pending()
+            && !self.live.active()
             && self.allow_wake
             && self
                 .device
@@ -90,6 +116,7 @@ impl Review {
 
     fn toggle_consent(&mut self) {
         if !self.pending()
+            && !self.live.active()
             && self
                 .device
                 .as_ref()
@@ -113,6 +140,73 @@ impl Review {
             device,
             allow_wake,
         })
+    }
+
+    pub fn can_start_live(&self) -> bool {
+        cfg!(target_os = "linux")
+            && !self.pending()
+            && !self.live.active()
+            && self
+                .device
+                .as_ref()
+                .is_some_and(|device| device.kind == DeviceKind::Nvme)
+    }
+
+    fn start_live(&mut self) -> Option<(u64, u64, PathBuf)> {
+        if !self.can_start_live() {
+            return None;
+        }
+        let path = self.device.as_ref()?.path.clone();
+        self.live_epoch = self.live_epoch.wrapping_add(1);
+        self.live = LiveState::Starting;
+        self.allow_wake = false;
+        self.reading = Some(self.revision);
+        self.system_pending = true;
+        Some((self.live_epoch, self.revision, path))
+    }
+
+    fn stop_live(&mut self) {
+        self.live_epoch = self.live_epoch.wrapping_add(1);
+        self.live = LiveState::Off;
+    }
+
+    fn begin_live_poll(&mut self, epoch: u64) -> Option<u64> {
+        if self.live != LiveState::Running || self.live_epoch != epoch || self.pending() {
+            return None;
+        }
+        self.reading = Some(self.revision);
+        Some(self.revision)
+    }
+
+    fn finish_live(
+        &mut self,
+        epoch: u64,
+        revision: u64,
+        result: Result<Facts, ProbeError>,
+    ) -> bool {
+        if self.reading != Some(revision) {
+            return false;
+        }
+        self.reading = None;
+        self.system_pending = false;
+        if self.revision != revision || self.live_epoch != epoch || !self.live.active() {
+            return false;
+        }
+        match result {
+            Ok(facts) => {
+                self.result = Some(Ok(facts));
+                self.live = LiveState::Running;
+                true
+            }
+            Err(error) => {
+                // Keep the last reading and mark the session paused, not a bad disk.
+                if !matches!(self.result, Some(Ok(_))) {
+                    self.result = Some(Err(error));
+                }
+                self.live = LiveState::Paused;
+                false
+            }
+        }
     }
 
     fn finish(&mut self, revision: u64, result: Result<Facts, ProbeError>) {
@@ -157,6 +251,78 @@ impl Workspace {
 
     pub fn read_smart_with_system(&mut self, cx: &mut Context<Self>) -> bool {
         self.run_smart(true, cx)
+    }
+
+    pub fn start_smart_live(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Health {
+            return;
+        }
+        self.edit_smart_target(cx);
+        let Some((epoch, revision, path)) = self.smart_review.start_live() else {
+            return;
+        };
+        // This is the only click on the live path that can request authorization.
+        // The button explicitly covers possible wake-ups during this live session.
+        let job =
+            cx.background_spawn(async move { smart::start_desktop_nvme_monitor(&path, true) });
+        cx.spawn(async move |weak, cx| {
+            let (facts, monitor) = match job.await {
+                Ok((facts, monitor)) => (Ok(facts), Some(Arc::new(monitor))),
+                Err(error) => (Err(error), None),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                let running = this.smart_review.finish_live(epoch, revision, facts);
+                if this.page == Page::Health
+                    && running
+                    && let Some(monitor) = monitor
+                {
+                    this.schedule_smart_live(epoch, monitor, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn stop_smart_live(&mut self, cx: &mut Context<Self>) {
+        self.smart_review.stop_live();
+        cx.notify();
+    }
+
+    fn schedule_smart_live(
+        &mut self,
+        epoch: u64,
+        monitor: Arc<smart::DesktopNvmeMonitor>,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx.background_executor().timer(LIVE_INTERVAL);
+        cx.spawn(async move |weak, cx| {
+            timer.await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.page != Page::Health {
+                    return;
+                }
+                let Some(revision) = this.smart_review.begin_live_poll(epoch) else {
+                    return;
+                };
+                let worker_monitor = Arc::clone(&monitor);
+                let job = cx.background_spawn(async move { worker_monitor.poll() });
+                cx.spawn(async move |weak, cx| {
+                    let facts = job.await;
+                    let _ = weak.update(cx, |this, cx| {
+                        let running = this.smart_review.finish_live(epoch, revision, facts);
+                        if this.page == Page::Health && running {
+                            this.schedule_smart_live(epoch, monitor, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn run_smart(&mut self, system: bool, cx: &mut Context<Self>) -> bool {
@@ -238,6 +404,35 @@ mod tests {
         review.review();
         review.toggle_consent();
         assert!(!review.can_read_with_system());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn live_needs_its_own_opt_in_and_does_not_retry_after_failure_or_stop() {
+        let mut review = Review::default();
+        review.edit("/dev/nvme17");
+        review.review();
+        assert!(review.begin_live_poll(0).is_none());
+        let (epoch, rev, _) = review.start_live().unwrap();
+        assert!(review.begin_live_poll(epoch).is_none());
+        assert!(!review.finish_live(epoch, rev, Err(ProbeError::SystemCheckUnconfirmed)));
+        assert_eq!(review.live, LiveState::Paused);
+        assert!(review.begin_live_poll(epoch).is_none());
+
+        let (epoch, rev, _) = review.start_live().unwrap();
+        let sample =
+            || smart::parse_json(br#"{"smart_status":{"passed":true}}"#, 0, DeviceKind::Nvme);
+        assert!(review.finish_live(epoch, rev, sample()));
+        assert!(review.begin_live_poll(epoch).is_some());
+        assert!(!review.finish_live(epoch, rev, Err(ProbeError::SystemCheckUnconfirmed)));
+        assert!(matches!(review.result, Some(Ok(_))));
+        assert_eq!(review.live, LiveState::Paused);
+
+        let (epoch, rev, _) = review.start_live().unwrap();
+        review.stop_live();
+        assert!(!review.finish_live(epoch, rev, sample()));
+        assert!(review.begin_live_poll(epoch).is_none());
+        assert!(!review.pending());
     }
 
     #[test]

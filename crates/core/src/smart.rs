@@ -443,8 +443,33 @@ pub fn read_desktop_device(path: &Path, allow_wake: bool) -> Result<Facts, Probe
     }
 }
 
+/// Opaque, in-memory binding to the same drive and the same running UDisks instance.
+/// It is not a credential and cannot be serialized or used to start a new service.
+pub struct DesktopNvmeMonitor {
+    #[cfg(target_os = "linux")]
+    target: linux_udisks::Target,
+}
+
+impl DesktopNvmeMonitor {
+    /// Never shows an authorization prompt. A refusal stops the caller's live session.
+    pub fn poll(&self) -> Result<Facts, ProbeError> {
+        #[cfg(target_os = "linux")]
+        return self.target.poll();
+        #[cfg(not(target_os = "linux"))]
+        Err(ProbeError::UnsupportedPlatform)
+    }
+}
+
 /// Run an explicit one-shot NVMe system health check without elevating the app.
 pub fn refresh_desktop_nvme(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
+    start_desktop_nvme_monitor(path, allow_wake).map(|(facts, _)| facts)
+}
+
+/// Request interactive system access for this drive only, and bind future silent reads.
+pub fn start_desktop_nvme_monitor(
+    path: &Path,
+    allow_wake: bool,
+) -> Result<(Facts, DesktopNvmeMonitor), ProbeError> {
     #[cfg(target_os = "linux")]
     {
         if device_kind(path)? != DeviceKind::Nvme {
@@ -454,7 +479,9 @@ pub fn refresh_desktop_nvme(path: &Path, allow_wake: bool) -> Result<Facts, Prob
             return Err(ProbeError::WakeConsentRequired);
         }
         let name = path.file_name().ok_or(ProbeError::InvalidDevice)?;
-        linux_udisks::refresh_nvme(&Path::new("/sys/class/nvme").join(name), name)
+        let (facts, target) =
+            linux_udisks::start_nvme(&Path::new("/sys/class/nvme").join(name), name)?;
+        Ok((facts, DesktopNvmeMonitor { target }))
     }
     #[cfg(not(target_os = "linux"))]
     {
