@@ -75,7 +75,8 @@ repository is idle so its view is current.
 ### Add an SSH server
 
 In **Remote**, choose **+ Add server** and enter the host and SSH username.
-The port defaults to 22. Select a `known_hosts` file containing a host key
+Use a DNS name, an IPv4 address, or a plain or bracketed IPv6 address in the host field.
+Enter the port separately; it defaults to 22. Select a `known_hosts` file containing a host key
 you have independently verified. **Review server** stays offline; only
 **Connect and list** contacts the server. Direct connections use your running
 SSH agent, are session-only, and list files without writing to the server.

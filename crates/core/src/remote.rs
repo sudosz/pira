@@ -312,6 +312,49 @@ pub fn prepare_sftp(config: &Path, name: &str, known_hosts: &Path) -> io::Result
     )
 }
 
+// The Direct Server form accepts a host, not an SSH URL or host:port.
+fn direct_host(input: &str) -> io::Result<&str> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
+    let ipv6 = input
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(input);
+    if ipv6.parse::<Ipv6Addr>().is_ok() {
+        // Preserve the spelling used in host pins; strip only UI brackets.
+        return Ok(ipv6);
+    }
+    if input.parse::<Ipv4Addr>().is_ok() {
+        return Ok(input);
+    }
+    let hostname = input.strip_suffix('.').unwrap_or(input);
+    let labels = || hostname.split('.');
+    let numeric_label = |label: &str| {
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .or_else(|| label.strip_prefix("0X"))
+                .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    if input.len() > 253
+        || labels().all(numeric_label)
+        || !labels().all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+    {
+        return Err(invalid(
+            "enter a DNS hostname, IPv4 address, or IPv6 address",
+        ));
+    }
+    Ok(input)
+}
+
 /// Review a directly entered SFTP server offline, with explicit agent authentication.
 /// No configuration file is created and no host is contacted during review.
 pub fn prepare_sftp_agent(
@@ -329,6 +372,7 @@ pub fn prepare_sftp_agent(
     {
         return Err(invalid("enter a valid SSH username and port"));
     }
+    let host = direct_host(host)?;
     let options = Profile::from([
         ("type".into(), "sftp".into()),
         ("host".into(), host.into()),
@@ -670,6 +714,46 @@ mod direct_agent_review_tests {
     use super::*;
 
     #[test]
+    fn direct_agent_requires_an_unambiguous_endpoint() {
+        for host in [
+            "example.invalid",
+            "NAS",
+            "xn--mgbh0fb.example.",
+            "192.0.2.7",
+            "2001:0DB8::1",
+        ] {
+            assert_eq!(direct_host(host).unwrap(), host);
+        }
+        assert_eq!(direct_host("[2001:0DB8::1]").unwrap(), "2001:0DB8::1");
+        for host in [
+            "",
+            ".",
+            "-nas.test",
+            "nas-.test",
+            "nas..test",
+            "nas.test..",
+            "nas.test:2222",
+            "ssh://nas.test",
+            "alice@nas.test",
+            "nas_test",
+            "  nas.test",
+            "[nas.test]",
+            "[2001:db8::1]:22",
+            "::1%eth0",
+            "192.0.2.256",
+            "192.000.2.7",
+            "127.1",
+            "2130706433",
+            "0x7f.0.0.1",
+            "0x7f000001",
+        ] {
+            assert!(direct_host(host).is_err(), "accepted {host}");
+        }
+        assert!(direct_host(&format!("{}.test", "a".repeat(64))).is_err());
+        assert!(direct_host(&"a".repeat(63)).is_ok());
+    }
+
+    #[test]
     fn direct_agent_review_checks_fields_and_uses_an_immutable_pin_snapshot() {
         let d = tempfile::tempdir().unwrap();
         let pins = d.path().join("known_hosts");
@@ -679,6 +763,9 @@ mod direct_agent_review_tests {
         assert_eq!(reviewed.user(), "alice");
         assert_eq!(reviewed.port(), 2222);
         assert_eq!(reviewed.profile["key_use_agent"], "true");
+        let raw = prepare_sftp_agent("2001:db8::1", "alice", 2222, &pins).unwrap();
+        let bracketed = prepare_sftp_agent("[2001:db8::1]", "alice", 2222, &pins).unwrap();
+        assert_eq!(raw.review_fingerprint(), bracketed.review_fingerprint());
         assert!(!reviewed.profile.contains_key("pass"));
         let fingerprint = reviewed.review_fingerprint();
         fs::write(&pins, b"replacement pin bytes").unwrap();
