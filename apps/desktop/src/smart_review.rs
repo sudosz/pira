@@ -49,6 +49,8 @@ pub struct Review {
     #[cfg(target_os = "linux")]
     status_publisher: Option<pira_core::health_status::Publisher>,
     pub status_sharing_failed: bool,
+    pub check_options_open: bool,
+    pub sharing_options_open: bool,
     pub device: Option<Device>,
     pub allow_wake: bool,
     pub selection_error: Option<ProbeError>,
@@ -71,6 +73,8 @@ impl Review {
         self.revision = self.revision.wrapping_add(1);
         self.device = None;
         self.allow_wake = false;
+        self.check_options_open = false;
+        self.sharing_options_open = false;
         self.selection_error = None;
         self.result = None;
         // Do not start another provider while a discarded check is draining.
@@ -136,6 +140,7 @@ impl Review {
         let device = self.device.clone()?;
         let allow_wake = device.kind == DeviceKind::Nvme && self.allow_wake;
         self.allow_wake = false;
+        self.check_options_open = false;
         self.result = None;
         self.reading = Some(self.revision);
         Some(ReadRequest {
@@ -171,6 +176,7 @@ impl Review {
     fn stop_live(&mut self) {
         self.live_epoch = self.live_epoch.wrapping_add(1);
         self.live = LiveState::Off;
+        self.sharing_options_open = false;
         self.clear_status_sharing();
     }
 
@@ -334,6 +340,22 @@ impl Workspace {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn toggle_smart_check_options(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health && !self.smart_review.pending() {
+            self.smart_review.check_options_open = !self.smart_review.check_options_open;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_smart_sharing_options(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Health {
+            self.smart_review.sharing_options_open = !(self.smart_review.sharing_options_open
+                || self.smart_review.status_sharing_failed);
+            self.smart_review.status_sharing_failed = false;
+            cx.notify();
+        }
     }
 
     pub fn toggle_smart_status_sharing(&mut self, cx: &mut Context<Self>) {
@@ -529,6 +551,22 @@ mod tests {
             review.begin().is_none(),
             "a returning user must review the target again"
         );
+    }
+
+    #[test]
+    fn changing_the_drive_closes_advanced_options_and_clears_consent() {
+        let mut review = Review::default();
+        review.edit("/dev/nvme17");
+        review.review();
+        review.check_options_open = true;
+        review.sharing_options_open = true;
+        review.toggle_consent();
+        assert!(review.allow_wake);
+        review.edit("/dev/nvme18");
+        assert!(!review.check_options_open);
+        assert!(!review.sharing_options_open);
+        assert!(!review.allow_wake);
+        assert!(!review.status_sharing());
     }
 
     #[test]

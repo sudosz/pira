@@ -384,6 +384,40 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     }
 }
 
+fn sharing_copy(
+    live_running: bool,
+    sharing: bool,
+    recent: bool,
+    failed: bool,
+) -> (&'static str, &'static str) {
+    if failed {
+        (
+            "Sharing couldn’t start",
+            "Pira couldn’t save a local reading. You can still see it here.",
+        )
+    } else if sharing && recent {
+        (
+            "Sharing is on",
+            "Other apps can now read the latest sample. Sharing stops when you leave Health.",
+        )
+    } else if sharing {
+        (
+            "Sharing is on · waiting for a reading",
+            "Other apps won’t see an old sample as live.",
+        )
+    } else if !live_running {
+        (
+            "Start live updates first",
+            "Then turn on sharing. You can use live updates without sharing.",
+        )
+    } else {
+        (
+            "Sharing is off",
+            "Turn it on to let other apps read the latest sample from Pira.",
+        )
+    }
+}
+
 fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.smart_review;
     let mut card = panel(p).min_w_0().p_5();
@@ -392,7 +426,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             if state.pending() {
                 "The previous check is finishing."
             } else {
-                "Select a drive to view its details and check SMART."
+                "Choose a drive to see its details and check its condition."
             },
             p.muted,
         ));
@@ -414,8 +448,8 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             "The previous reading stays visible while Linux refreshes it.",
         ),
         (_, true) => (
-            "Checking SMART…",
-            "Waiting for telemetry from the selected drive.",
+            "Checking drive…",
+            "Waiting for the selected drive to respond.",
         ),
         (Some(Ok(_)), _) if state.live == LiveState::Paused => (
             "Last confirmed readings",
@@ -452,10 +486,7 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
             },
         ),
         (Some(Err(error)), _) => health_status(*error),
-        (None, false) => (
-            "Not checked",
-            "No SMART measurements have been taken for this selection.",
-        ),
+        (None, false) => ("Not checked", "Run a check to see what this drive reports."),
     };
     let status_ink = match (&state.result, this.dark) {
         (Some(Ok(facts)), true) if facts.verdict == Verdict::Failing => 0xffc583,
@@ -490,39 +521,38 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 )
                 .child(label(subtitle, p.muted)),
         )
-        .when_else(
-            state.can_read(),
-            |row| {
-                row.child(action(
+        .when(!state.live.active(), |row| {
+            if state.pending() {
+                return row.child(label("Checking…", p.muted));
+            }
+            if device.kind == DeviceKind::Nvme {
+                return row.child(action(
+                    "health-check-options",
+                    if state.check_options_open {
+                        "Hide check options"
+                    } else {
+                        "Check drive…"
+                    },
+                    p,
+                    true,
+                    |this, _, _, cx| this.toggle_smart_check_options(cx),
+                    cx,
+                ));
+            }
+            if state.can_read() {
+                return row.child(action(
                     "health-check-smart",
-                    "Check SMART",
+                    "Check drive",
                     p,
                     true,
                     |this, _, _, cx| {
                         this.read_smart(cx);
                     },
                     cx,
-                ))
-            },
-            |row| {
-                row.child(
-                    label(
-                        if state.pending() {
-                            "Checking…"
-                        } else {
-                            "Check SMART"
-                        },
-                        p.dim,
-                    )
-                    .bg(rgb(p.active))
-                    .border_1()
-                    .border_color(rgb(p.border))
-                    .rounded(px(7.))
-                    .px_4()
-                    .py_2(),
-                )
-            },
-        );
+                ));
+            }
+            row
+        });
     card = card
         .child(primary)
         .child(div().h(px(1.)).w_full().bg(rgb(p.border)))
@@ -547,6 +577,53 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 )
                 .child(label(status.1, p.muted)),
         );
+    if !state.pending()
+        && !state.live.active()
+        && device.kind == DeviceKind::Nvme
+        && state.check_options_open
+    {
+        let check_options = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(label("One-time check", p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(
+                "This can wake the SSD. Linux may ask for permission to read this drive.",
+                p.muted,
+            ))
+            .child(wake_consent(this, p, cx))
+            .when(state.can_read(), |box_| {
+                box_.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action(
+                            "health-check-smart",
+                            "Check now",
+                            p,
+                            true,
+                            |this, _, _, cx| {
+                                this.read_smart(cx);
+                            },
+                            cx,
+                        ))
+                        .when(state.can_read_with_system(), |row| {
+                            row.child(action(
+                                "health-check-smart-system",
+                                "Ask Linux for access",
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.read_smart_with_system(cx);
+                                },
+                                cx,
+                            ))
+                        }),
+                )
+            });
+        card = card.child(check_options);
+    }
     let facts = state
         .result
         .as_ref()
@@ -619,31 +696,55 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         }
     }
     if cfg!(target_os = "linux") && device.kind == DeviceKind::Nvme {
-        let live_panel = div().flex().flex_col().gap_1().child(label(
-            match state.live {
-                LiveState::Off => "Live checks this SSD about once a minute while Health is open. Checks can wake it.",
-                LiveState::Starting => "Starting live checks. Linux may ask once to authorize this session.",
-                LiveState::Running => "Live checks are on. If Linux stops allowing access, Pira pauses without asking again.",
-                LiveState::Paused => "Live checks paused. The last confirmed reading is not live. Restart to ask Linux for access again.",
-            },
-            p.muted,
-        ));
+        let (title, detail) = match state.live {
+            LiveState::Off => (
+                "Live updates are off",
+                "Check about once a minute while this page is open. This can wake the drive.",
+            ),
+            LiveState::Starting => (
+                "Starting live updates…",
+                "Linux may ask for permission once.",
+            ),
+            LiveState::Running => (
+                "Live updates are on",
+                "Pira checks about once a minute. Updates pause if Linux takes back access.",
+            ),
+            LiveState::Paused => (
+                "Live updates paused",
+                "These are the last readings. Resume to ask Linux for access again.",
+            ),
+        };
+        let live_panel = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(185.))
+            .gap_1()
+            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(detail, p.muted));
+        let row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(live_panel);
         card = card.child(if state.live.active() {
-            live_panel.child(action(
+            row.child(action(
                 "health-stop-live",
-                "Stop live checks",
+                "Stop live updates",
                 p,
                 false,
                 |this, _, _, cx| this.stop_smart_live(cx),
                 cx,
             ))
         } else if state.can_start_live() {
-            live_panel.child(action(
+            row.child(action(
                 "health-start-live",
                 if state.live == LiveState::Paused {
-                    "Resume live checks"
+                    "Resume live updates"
                 } else {
-                    "Start live checks"
+                    "Start live updates"
                 },
                 p,
                 false,
@@ -651,98 +752,93 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
                 cx,
             ))
         } else {
-            live_panel
+            row
         });
-    }
-    if cfg!(target_os = "linux") && state.live == LiveState::Running {
+
         let sharing = state.status_sharing();
-        let stamp = facts
-            .filter(|facts| facts.refreshed_by_udisks)
-            .and_then(|facts| facts.cached_at_unix);
-        let recent = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .is_ok_and(|now| pira_core::health_status::is_recent(stamp, now.as_secs()));
-        let (title, detail) = if state.status_sharing_failed {
-            (
-                "Local status not published",
-                "Pira couldn’t write a private status snapshot. Live checks are still on.",
-            )
-        } else if sharing && recent {
-            (
-                "Local status published",
-                "Matching CLI: pira health-status. This doesn’t add a panel item; publishing stops when you leave Health.",
-            )
-        } else if sharing {
-            (
-                "Publishing enabled",
-                "Waiting for a fresh sample. Local tools show no recent reading until then.",
-            )
-        } else {
-            (
-                "Local status",
-                "Let local tools read the latest sample without checking the drive again.",
-            )
-        };
-        card = card.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap_3()
-                .border_1()
-                .border_color(rgb(p.border))
-                .rounded(px(9.))
-                .p_3()
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w(px(220.))
-                        .gap_1()
-                        .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
-                        .child(label(detail, p.muted)),
-                )
-                .child(action(
-                    "health-toggle-status-sharing",
-                    if sharing {
-                        "Stop publishing"
-                    } else {
-                        "Publish local status"
-                    },
-                    p,
-                    false,
-                    |this, _, _, cx| this.toggle_smart_status_sharing(cx),
-                    cx,
-                )),
-        );
-    }
-    if !state.pending() && !state.live.active() && device.kind == DeviceKind::Nvme {
-        card = card.child(div().flex().flex_wrap().child(wake_consent(this, p, cx)));
-        if cfg!(target_os = "linux") {
-            let alternative = div().flex().flex_col().gap_1().child(label(
-                "For a fresh report, Linux may start its disk service and ask you to authorize this check.",
-                p.muted,
-            ));
-            card = card.child(if state.can_read_with_system() {
-                alternative.child(action(
-                    "health-check-smart-system",
-                    "Check with system access",
-                    p,
-                    false,
-                    |this, _, _, cx| {
-                        this.read_smart_with_system(cx);
-                    },
-                    cx,
-                ))
-            } else {
-                alternative.child(label(
-                    "Allow this check to wake the SSD to use system access.",
-                    p.dim,
-                ))
-            });
-        }
+        let expanded = state.sharing_options_open || sharing || state.status_sharing_failed;
+        let integration = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(px(9.))
+            .p_3()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(190.))
+                            .gap_1()
+                            .child(
+                                label("Use readings in another app", p.text)
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            )
+                            .child(label(
+                                "Optional. Nothing is added to your desktop automatically.",
+                                p.muted,
+                            )),
+                    )
+                    .when(!sharing, |row| {
+                        row.child(action(
+                            "health-sharing-options",
+                            if expanded {
+                                "Hide options"
+                            } else {
+                                "Set up sharing"
+                            },
+                            p,
+                            false,
+                            |this, _, _, cx| this.toggle_smart_sharing_options(cx),
+                            cx,
+                        ))
+                    }),
+            );
+        card = card.child(integration.when(expanded, |section| {
+            let stamp = facts
+                .filter(|facts| facts.refreshed_by_udisks)
+                .and_then(|facts| facts.cached_at_unix);
+            let recent = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|now| pira_core::health_status::is_recent(stamp, now.as_secs()));
+            let (status, detail) = sharing_copy(
+                state.live == LiveState::Running,
+                sharing,
+                recent,
+                state.status_sharing_failed,
+            );
+            section
+                .child(label(status, p.text).font_weight(FontWeight::SEMIBOLD))
+                .child(label(detail, p.muted))
+                .when(sharing, |section| {
+                    section.child(label("For tools: pira health-status (matching CLI)", p.dim))
+                })
+                .when(state.live == LiveState::Running, |section| {
+                    section.child(action(
+                        "health-toggle-status-sharing",
+                        if sharing {
+                            "Stop sharing"
+                        } else if state.status_sharing_failed {
+                            "Try sharing again"
+                        } else {
+                            "Turn on sharing"
+                        },
+                        p,
+                        false,
+                        |this, _, _, cx| this.toggle_smart_status_sharing(cx),
+                        cx,
+                    ))
+                })
+        }));
     }
     card
 }
@@ -797,6 +893,24 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sharing_explains_the_next_step_and_never_calls_a_stale_sample_live() {
+        assert_eq!(
+            sharing_copy(false, false, false, false).0,
+            "Start live updates first"
+        );
+        assert_eq!(sharing_copy(true, false, true, false).0, "Sharing is off");
+        assert_eq!(sharing_copy(true, true, true, false).0, "Sharing is on");
+        assert_eq!(
+            sharing_copy(true, true, false, false).0,
+            "Sharing is on · waiting for a reading"
+        );
+        assert_eq!(
+            sharing_copy(true, false, true, true).0,
+            "Sharing couldn’t start"
+        );
+    }
 
     #[test]
     fn endurance_saturation_is_not_an_exact_measurement() {

@@ -6,10 +6,9 @@ don't need a panel or shell extension to use Health.
 
 ## Local status
 
-In **Health**, start live checks for a drive and choose **Publish local
-status**. Run `pira health-status` to read versioned JSON with the sample
-time, temperature, and SMART warning category. Pira shows **Local status
-published** when a private snapshot is available. A GNOME extension, KDE
+In **Health**, select a drive and choose **Start live updates**. Open **Use
+readings in another app**, then choose **Turn on sharing**. Run `pira health-status` to read versioned JSON with the sample
+time, temperature, and SMART warning category. Pira shows **Sharing is on** when a private snapshot is available. A GNOME extension, KDE
 Plasma widget, or any other local tool can consume the command. Publishing
 does not install or add a widget to your desktop. Use the CLI from the same
 build as the desktop app.
@@ -21,7 +20,7 @@ disks, starts UDisks, or opens a password prompt.
 ## Waybar
 
 1. Use the CLI and desktop from the same Pira build. In **Health**, select
-   the NVMe drive, start live checks, and turn on **Publish local status**.
+   the NVMe drive, start live updates, and turn on sharing under **Use readings in another app**.
 2. Add `"custom/pira-health"` to your chosen `modules-left`, `modules-center`,
    or `modules-right` list, and add this module to your existing config:
 
