@@ -23,6 +23,7 @@ enum CleanupKind {
     Cargo,
     PythonBytecode,
     NpmContent,
+    FirefoxHttp,
     CacheDirectory,
 }
 
@@ -32,6 +33,7 @@ impl From<CleanupKind> for plan::CandidateKind {
             CleanupKind::Cargo => Self::Cargo,
             CleanupKind::PythonBytecode => Self::PythonBytecode,
             CleanupKind::NpmContent => Self::NpmContent,
+            CleanupKind::FirefoxHttp => Self::FirefoxHttp,
             CleanupKind::CacheDirectory => Self::CacheDirectory,
         }
     }

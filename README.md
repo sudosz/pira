@@ -274,12 +274,18 @@ review a restore explicitly. A hold does not rescan or rewrite a saved catalog.
 pira clean /path/to/workspace --dry-run --kind python-bytecode --exclude-dir archived
 ```
 
-Use `--kind` to narrow suggestions to Python bytecode, npm content, Cargo
-output, or generic cache directories. Without it, Pira lists all recognized
+Use `--kind` to narrow suggestions to Python bytecode, npm content, Firefox HTTP entries,
+Cargo output, or generic cache directories. Without it, Pira lists all recognized
 hints. Suggestions are unselected and never execute; logical bytes are not a
 reclaim estimate. Excluded directories are not scanned, and incomplete walks
 are reported in the JSON. The preview does not determine whether a cache is
 safe to clear or currently in use.
+
+For a selected Firefox cache folder, add `--kind firefox-http`. This checks
+the conventional [Mozilla HTTP cache layout](https://searchfox.org/firefox-main/source/netwerk/cache2/CacheFileIOManager.cpp)
+by path and reports only hash-named entries under
+`mozilla/firefox/<profile>/cache2/entries`. It does not read browser contents
+or identify cache files in other layouts. It never clears browser data.
 
 ### Review one Python cache on Linux
 

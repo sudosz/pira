@@ -25,6 +25,55 @@ fn path(p: &Path) -> &str {
 }
 
 #[test]
+fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let profile = root.join(".cache/mozilla/firefox/fixture.default");
+    let hash = "0123456789ABCDEF0123456789ABCDEF01234567";
+    let exact = profile.join("cache2/entries").join(hash);
+    let files = [
+        (exact.clone(), "fixture bytes"),
+        (profile.join("cookies.sqlite"), "unrelated"),
+        (profile.join("places.sqlite"), "unrelated"),
+        (profile.join("cache2/index"), "not an entry"),
+        (profile.join("cache2/entries/readme.txt"), "not an entry"),
+        (profile.join("cache2/entries/nested").join(hash), "too deep"),
+        (
+            root.join("other/firefox/profile/cache2/entries").join(hash),
+            "lookalike",
+        ),
+    ];
+    for (file, content) in &files {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        profile.join("cookies.sqlite"),
+        profile.join("cache2/entries/1111111111111111111111111111111111111111"),
+    )
+    .unwrap();
+
+    // Both a broad scan and a scan rooted at the selected browser profile
+    // recognize the same entry without opening it or other profile files.
+    for scope in [root, profile.as_path()] {
+        let report = json(run(&["clean", path(scope), "--kind", "firefox-http"]));
+        assert_eq!(report["executable"], false);
+        assert_eq!(report["candidate_logical_bytes"], 13);
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        let candidate = &candidates[0];
+        assert_eq!(candidate["kind"], "firefox_http");
+        assert_eq!(candidate["selected"], false);
+        assert_eq!(candidate["risk"], "unverified");
+        assert_eq!(candidate["path"], path(&exact.canonicalize().unwrap()));
+    }
+    for (file, content) in files {
+        assert_eq!(fs::read(file).unwrap(), content.as_bytes());
+    }
+}
+
+#[test]
 fn cli_clean_filters_cache_hints_and_preserves_every_file() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

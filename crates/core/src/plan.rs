@@ -12,6 +12,7 @@ pub enum CandidateKind {
     Cargo,
     PythonBytecode,
     NpmContent,
+    FirefoxHttp,
     CacheDirectory,
 }
 
@@ -45,6 +46,22 @@ pub fn propose_for_kind(scan: &Scan, kind: Option<CandidateKind>) -> CleanupPlan
     propose_with_probe(scan, kind, |manifest| {
         manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
     })
+}
+
+/// Narrow hint for the Mozilla Firefox HTTP disk-cache entry layout.
+/// This checks names only; it never opens an entry or a profile database.
+fn firefox_http_entry(path: &Path) -> bool {
+    let mut parts = path.components().rev().map(|part| part.as_os_str());
+    let Some(name) = parts.next().and_then(OsStr::to_str) else {
+        return false;
+    };
+    name.len() == 40
+        && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && parts.next() == Some(OsStr::new("entries"))
+        && parts.next() == Some(OsStr::new("cache2"))
+        && parts.next().is_some_and(|profile| !profile.is_empty())
+        && parts.next() == Some(OsStr::new("firefox"))
+        && parts.next() == Some(OsStr::new("mozilla"))
 }
 
 fn propose_with_probe(
@@ -95,6 +112,8 @@ fn propose_with_probe(
             CandidateKind::PythonBytecode
         } else if npm_content {
             CandidateKind::NpmContent
+        } else if firefox_http_entry(&entry.path) {
+            CandidateKind::FirefoxHttp
         } else if cache {
             CandidateKind::CacheDirectory
         } else {
@@ -125,6 +144,9 @@ fn propose_with_probe(
             }
             CandidateKind::NpmContent => {
                 "Possible npm content cache; package-manager activity has not been checked"
+            }
+            CandidateKind::FirefoxHttp => {
+                "Possible Firefox HTTP cache entry; browser activity has not been checked"
             }
             CandidateKind::CacheDirectory => {
                 "Cache-directory hint; owner, purpose and active use must be verified"
