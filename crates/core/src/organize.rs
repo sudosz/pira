@@ -310,6 +310,8 @@ fn preview_at(
 
 #[cfg(target_os = "linux")]
 mod rename_linux;
+#[cfg(target_os = "linux")]
+pub(crate) use rename_linux::move_receipt;
 
 /// Review or explicitly apply a bounded, non-atomic no-clobber batch on Linux.
 pub fn rename_batch(

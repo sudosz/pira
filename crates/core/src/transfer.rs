@@ -164,7 +164,7 @@ mod transfer_selection;
 pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
 #[path = "transfer_move.rs"]
 mod transfer_move;
-pub use transfer_move::move_file;
+pub use transfer_move::{move_file, move_file_recorded, move_receipt};
 #[path = "transfer_plan_file.rs"]
 mod transfer_plan_file;
 pub use transfer_plan_file::{read_transfer_plan_file, write_transfer_plan_file};

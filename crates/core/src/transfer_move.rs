@@ -204,3 +204,44 @@ pub fn move_file(
         ))
     }
 }
+
+/// With explicit approval, persist an intent and move one bounded local file.
+pub fn move_file_recorded(
+    source: &Path,
+    destination: &Path,
+    approval: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::organize::move_receipt::review_or_move(source, destination, approval)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (source, destination, approval);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "recorded moves require Linux",
+        ))
+    }
+}
+
+/// Inspect a receipt without changing it; undo only with a fresh token.
+pub fn move_receipt(
+    from: &Path,
+    to: &Path,
+    receipt: &str,
+    undo: Option<&str>,
+) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::organize::move_receipt::inspect(from, to, receipt, undo)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (from, to, receipt, undo);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "recorded moves require Linux",
+        ))
+    }
+}

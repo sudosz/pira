@@ -1,5 +1,6 @@
 //! Linux rename and manual hold/restore with durable no-clobber intent.
 mod batch;
+pub(crate) mod move_receipt;
 use super::{Options, Status, chosen_folder, invalid, portable, preview_at};
 pub(super) use batch::{batch_receipt, rename_batch};
 use rustix::fs::{self as nix, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags};
@@ -256,7 +257,11 @@ impl Folder {
     }
 
     fn verify_journal(&self, journal: &File) -> io::Result<()> {
-        let live = relative(&self.dir, JOURNAL, OFlags::PATH | OFlags::DIRECTORY)?;
+        self.verify_journal_in(JOURNAL, journal)
+    }
+
+    fn verify_journal_in(&self, directory: &str, journal: &File) -> io::Result<()> {
+        let live = relative(&self.dir, directory, OFlags::PATH | OFlags::DIRECTORY)?;
         let actual = private_dir(&live)?;
         let expected = private_dir(journal)?;
         if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
@@ -266,15 +271,19 @@ impl Folder {
     }
 
     fn journal(&self, create: bool) -> io::Result<File> {
+        self.journal_in(JOURNAL, create)
+    }
+
+    fn journal_in(&self, directory: &str, create: bool) -> io::Result<File> {
         if create {
-            match nix::mkdirat(&self.dir, JOURNAL, Mode::RWXU) {
+            match nix::mkdirat(&self.dir, directory, Mode::RWXU) {
                 Ok(()) => {}
                 Err(error) if error == rustix::io::Errno::EXIST => {}
                 Err(error) => return Err(error.into()),
             }
             self.dir.sync_all()?;
         }
-        let journal = relative(&self.dir, JOURNAL, OFlags::RDONLY | OFlags::DIRECTORY)?;
+        let journal = relative(&self.dir, directory, OFlags::RDONLY | OFlags::DIRECTORY)?;
         private_dir(&journal)?;
         Ok(journal)
     }
