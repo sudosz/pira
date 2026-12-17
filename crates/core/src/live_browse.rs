@@ -1,0 +1,181 @@
+//! An explicitly selected Linux directory, enumerated one level at a time.
+use rustix::fs::{self, CWD, Dir, FileType, Mode, OFlags, ResolveFlags};
+use std::{
+    ffi::OsString,
+    io,
+    os::{fd::OwnedFd, unix::ffi::OsStringExt},
+    path::{Component, Path, PathBuf},
+};
+
+pub const ROW_LIMIT: usize = 256;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Folder,
+    File,
+    Link,
+    Other,
+}
+
+#[derive(Debug)]
+pub struct Item {
+    pub name: OsString,
+    pub kind: Kind,
+}
+
+#[derive(Debug)]
+pub struct Listing {
+    pub items: Vec<Item>,
+    pub limited: bool,
+}
+
+pub struct Root {
+    handle: OwnedFd,
+    path: PathBuf,
+}
+
+impl Root {
+    pub fn open(path: &Path) -> io::Result<Self> {
+        if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        Ok(Self {
+            handle: open_root(path)?,
+            path: path.to_owned(),
+        })
+    }
+
+    fn recheck(&self) -> io::Result<()> {
+        let current = fs::fstat(open_root(&self.path)?)?;
+        let chosen = fs::fstat(&self.handle)?;
+        if (current.st_dev, current.st_ino) != (chosen.st_dev, chosen.st_ino) {
+            return Err(io::Error::from(io::ErrorKind::NotFound));
+        }
+        Ok(())
+    }
+
+    pub fn list(&self, relative: &Path) -> io::Result<Listing> {
+        if relative
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        let target = if relative.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            relative
+        };
+        self.recheck()?;
+        let folder = fs::openat2(
+            &self.handle,
+            target,
+            OFlags::RDONLY
+                | OFlags::DIRECTORY
+                | OFlags::CLOEXEC
+                | OFlags::NONBLOCK
+                | OFlags::NOATIME,
+            Mode::empty(),
+            ResolveFlags::BENEATH
+                | ResolveFlags::NO_SYMLINKS
+                | ResolveFlags::NO_MAGICLINKS
+                | ResolveFlags::NO_XDEV,
+        )?;
+        let mut items = Vec::new();
+        let mut limited = false;
+        for result in Dir::new(folder)? {
+            let item = result?;
+            let name = item.file_name().to_bytes();
+            if name == b"." || name == b".." {
+                continue;
+            }
+            if items.len() == ROW_LIMIT {
+                limited = true;
+                break;
+            }
+            items.push(Item {
+                name: OsString::from_vec(name.to_vec()),
+                kind: match item.file_type() {
+                    FileType::Directory => Kind::Folder,
+                    FileType::RegularFile => Kind::File,
+                    FileType::Symlink => Kind::Link,
+                    _ => Kind::Other,
+                },
+            });
+        }
+        items.sort_unstable_by(|a, b| {
+            (a.kind != Kind::Folder)
+                .cmp(&(b.kind != Kind::Folder))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        self.recheck()?;
+        Ok(Listing { items, limited })
+    }
+}
+
+fn open_root(path: &Path) -> io::Result<OwnedFd> {
+    Ok(fs::openat2(
+        CWD,
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink};
+
+    #[test]
+    fn immediate_listing_includes_empty_directories_and_never_follows_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path();
+        fs::create_dir(path.join("empty")).unwrap();
+        fs::create_dir(path.join("inner")).unwrap();
+        fs::write(path.join("inner/deep.txt"), b"fixture").unwrap();
+        fs::write(path.join("کوییز.txt"), b"fixture").unwrap();
+        symlink("inner", path.join("link")).unwrap();
+        let root = Root::open(path).unwrap();
+        let listing = root.list(Path::new("")).unwrap();
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.kind)
+                .collect::<Vec<_>>(),
+            [Kind::Folder, Kind::Folder, Kind::Link, Kind::File]
+        );
+        assert!(listing.items.iter().any(|item| item.name == "کوییز.txt"));
+        assert!(!listing.limited);
+        assert!(root.list(Path::new("empty")).unwrap().items.is_empty());
+        assert_eq!(
+            root.list(Path::new("inner")).unwrap().items[0].name,
+            "deep.txt"
+        );
+        assert!(root.list(Path::new("link")).is_err());
+        assert!(root.list(Path::new("../")).is_err());
+        assert!(Root::open(&path.join("link")).is_err());
+    }
+
+    #[test]
+    fn listing_is_bounded_and_anchored_to_the_chosen_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("selected");
+        fs::create_dir(&path).unwrap();
+        for index in 0..=ROW_LIMIT {
+            fs::write(path.join(index.to_string()), []).unwrap();
+        }
+        let root = Root::open(&path).unwrap();
+        let atime = fs::metadata(&path).unwrap().accessed().unwrap();
+        let listing = root.list(Path::new("")).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().accessed().unwrap(), atime);
+        assert!(listing.limited);
+        assert_eq!(listing.items.len(), ROW_LIMIT);
+        fs::rename(&path, temp.path().join("original")).unwrap();
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("replacement"), []).unwrap();
+        assert!(root.list(Path::new("")).is_err());
+    }
+}

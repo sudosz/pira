@@ -4,6 +4,8 @@ mod cleanup_panel;
 mod duplicate_panel;
 pub(crate) mod file_properties;
 mod health_capacity;
+#[cfg(target_os = "linux")]
+pub(crate) mod live_browse;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
 #[cfg(target_os = "linux")]
@@ -2717,7 +2719,7 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
     let path = this.folder_path.as_deref();
     let current = path.map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
     let current = typography::path_label(&current);
-    folder_toolbar(this, p, cx)
+    let toolbar = folder_toolbar(this, p, cx)
         .child(explorer_navigation_button(
             "files-folder-up",
             "↑ Up",
@@ -2798,7 +2800,10 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
             path.unwrap_or_else(|| Path::new("")),
             p,
             cx,
-        ))
+        ));
+    #[cfg(target_os = "linux")]
+    let toolbar = toolbar.child(live_browse::entry(this, p, cx));
+    toolbar
 }
 
 fn indexed_folder_row(
@@ -3339,6 +3344,10 @@ impl Render for Workspace {
                                     this.duplicate_review.reset();
                                 }
                                 this.largest_file_menu = None;
+                                #[cfg(target_os = "linux")]
+                                if this.page == Page::Files {
+                                    this.live_browse.close();
+                                }
                                 this.page = page;
                                 #[cfg(target_os = "linux")]
                                 if page == Page::Health {
@@ -3628,7 +3637,12 @@ impl Render for Workspace {
                 }
             }
             Page::Files => {
-                if let Some(s) = &self.scan {
+                if self.browsing_live() {
+                    #[cfg(target_os = "linux")]
+                    {
+                        body = body.child(live_browse::render(self, p, cx));
+                    }
+                } else if let Some(s) = &self.scan {
                     let partial = s.cancelled || s.truncated || s.error_count > 0;
                     let count = self.visible_file_count(s);
                     let filtered = self.matched_files.is_some() || self.filter_pending;
@@ -3759,7 +3773,11 @@ impl Render for Workspace {
                             }),
                     );
                 } else {
-                    body = body.child(empty("Scan a folder first.", p));
+                    body = body.child(empty("Scan a folder to see indexed results.", p));
+                    #[cfg(target_os = "linux")]
+                    {
+                        body = body.child(live_browse::entry(self, p, cx));
+                    }
                 }
             }
             Page::Cleanup => {
@@ -4019,7 +4037,7 @@ impl Render for Workspace {
                 "PiraOverviewTrash"
             } else if self.file_inspection.is_some() {
                 "Pira FileDetails"
-            } else if self.page == Page::Files && self.scan.is_some() {
+            } else if self.page == Page::Files && self.scan.is_some() && !self.browsing_live() {
                 if self.categories_open {
                     "Pira PiraFiles CategoryChooser"
                 } else {

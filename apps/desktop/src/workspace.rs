@@ -264,6 +264,8 @@ pub struct Workspace {
     filter_generation: file_filter::Generation,
     pub compare_order: TableOrder<CompareColumn>,
     pub files_scroll: UniformListScrollHandle,
+    #[cfg(target_os = "linux")]
+    pub live_browse: crate::view::live_browse::Browse,
     pub compare_scroll: UniformListScrollHandle,
     pub tools: Vec<providers::Provider>,
     pub health_result: Option<Result<health::Capacity, String>>,
@@ -424,6 +426,8 @@ impl Workspace {
             filter_generation: Default::default(),
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             files_scroll: UniformListScrollHandle::new(),
+            #[cfg(target_os = "linux")]
+            live_browse: Default::default(),
             compare_scroll: UniformListScrollHandle::new(),
             tools: providers::discover(),
             health_result: None,
@@ -804,6 +808,8 @@ impl Workspace {
         if self.cancel.is_some() {
             return;
         }
+        #[cfg(target_os = "linux")]
+        self.live_browse.close();
         self.root = Some(root.clone());
         self.largest_file_menu = None;
         self.overview_scan_details = false;
@@ -1196,6 +1202,15 @@ impl Workspace {
         self.matched_files
             .as_ref()
             .map_or(scan.files.len(), Vec::len)
+    }
+
+    pub fn browsing_live(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.live_browse.active()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     pub fn visible_file_index(&self, index: usize) -> Option<usize> {

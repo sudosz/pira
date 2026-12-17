@@ -1,0 +1,280 @@
+//! One explicitly opened folder tree, separate from indexed Files.
+use super::{Palette, action, heading, label, panel};
+use crate::{
+    typography,
+    workspace::{Page, Workspace},
+};
+use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px, rgb};
+use pira_core::live_browse::{Kind, Listing, ROW_LIMIT, Root};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+#[derive(Default)]
+pub(crate) struct Browse {
+    location: Option<(PathBuf, Arc<Root>)>,
+    relative: PathBuf,
+    listing: Option<Listing>,
+    pending: bool,
+    unavailable: bool,
+    epoch: u64,
+    list_serial: u64,
+}
+
+impl Browse {
+    pub(crate) fn active(&self) -> bool {
+        self.location.is_some()
+    }
+
+    pub(crate) fn close(&mut self) {
+        *self = Self {
+            epoch: self.epoch.wrapping_add(1),
+            ..Self::default()
+        };
+    }
+}
+
+pub(super) fn choose(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    if this.picker_open || this.live_browse.pending {
+        return;
+    }
+    let epoch = this.live_browse.epoch;
+    this.picker_open = true;
+    cx.notify();
+    let picker = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Choose a folder to browse without scanning".into()),
+    });
+    cx.spawn(async move |weak, cx| {
+        let choice = picker.await;
+        let _ = weak.update(cx, |this, cx| {
+            this.picker_open = false;
+            if this.page == Page::Files
+                && this.live_browse.epoch == epoch
+                && let Ok(Ok(Some(paths))) = choice
+                && let Some(path) = paths.into_iter().next()
+            {
+                open(this, path, cx);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
+    this.live_browse.pending = true;
+    this.live_browse.unavailable = false;
+    let epoch = this.live_browse.epoch;
+    let task = cx.background_spawn(async move {
+        Root::open(&path).and_then(|root| {
+            let result = root.list(Path::new(""))?;
+            Ok((path, Arc::new(root), result))
+        })
+    });
+    cx.spawn(async move |weak, cx| {
+        let result = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            let browse = &mut this.live_browse;
+            if this.page != Page::Files || browse.epoch != epoch {
+                return;
+            }
+            browse.pending = false;
+            match result {
+                Ok((path, root, listing)) => {
+                    browse.location = Some((path, root));
+                    browse.relative.clear();
+                    browse.list_serial = browse.list_serial.wrapping_add(1);
+                    browse.listing = Some(listing);
+                }
+                Err(_) => browse.unavailable = true,
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+fn visit(this: &mut Workspace, relative: PathBuf, cx: &mut Context<Workspace>) {
+    let browse = &mut this.live_browse;
+    let Some((_, root)) = browse.location.as_ref() else {
+        return;
+    };
+    if browse.pending {
+        return;
+    }
+    let root = Arc::clone(root);
+    browse.pending = true;
+    browse.unavailable = false;
+    let epoch = browse.epoch;
+    let task = cx.background_spawn(async move {
+        let result = root.list(&relative);
+        (relative, result)
+    });
+    cx.spawn(async move |weak, cx| {
+        let (relative, result) = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            let browse = &mut this.live_browse;
+            if this.page != Page::Files || browse.epoch != epoch {
+                return;
+            }
+            browse.pending = false;
+            match result {
+                Ok(listing) => {
+                    if browse.relative != relative {
+                        browse.list_serial = browse.list_serial.wrapping_add(1);
+                    }
+                    browse.relative = relative;
+                    browse.listing = Some(listing);
+                }
+                Err(_) => browse.unavailable = true,
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    div().flex().items_center().gap_3()
+        .when(!this.picker_open && !this.live_browse.pending, |bar| bar.child(action(
+            "files-live-choose",
+            if this.scan.is_some() { "Browse live" } else { "Browse without scanning" },
+            p, false,
+            |this, _, _, cx| choose(this, cx), cx,
+        )))
+        .when(this.live_browse.pending, |bar| bar.child(label("Opening folder…", p.muted)))
+        .when(this.live_browse.unavailable, |bar| bar.child(label(
+            "This folder could not be opened safely. Try a directly accessible folder, not a link.", p.muted,
+        )))
+}
+
+pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let browse = &this.live_browse;
+    let Some((path, _)) = &browse.location else {
+        return div();
+    };
+    let here = typography::path_label(&path.join(&browse.relative));
+    let up = browse.relative.parent().map(Path::to_path_buf);
+    let muted = p.muted;
+    let mut surface = panel(p)
+        .flex_1()
+        .min_h_0()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(heading("Live folder", p).flex_1())
+                .child(action(
+                    "files-live-close",
+                    if this.scan.is_some() {
+                        "Back to indexed files"
+                    } else {
+                        "Back to Files"
+                    },
+                    p,
+                    false,
+                    |this, _, window, cx| {
+                        this.live_browse.close();
+                        window.focus(&this.focus, cx);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .when(!browse.pending, |bar| {
+                    bar.child(action(
+                        "files-live-refresh",
+                        "Refresh",
+                        p,
+                        false,
+                        |this, _, _, cx| visit(this, this.live_browse.relative.clone(), cx),
+                        cx,
+                    ))
+                    .when_some(up, |bar, parent| {
+                        bar.child(action(
+                            "files-live-up",
+                            "Up",
+                            p,
+                            false,
+                            move |this, _, _, cx| visit(this, parent.clone(), cx),
+                            cx,
+                        ))
+                    })
+                }),
+        )
+        .child(label(here, p.text).truncate())
+        .child(label(
+            "Names in this folder only. No recursive scan, file contents, or changes.",
+            p.muted,
+        ));
+    if browse.pending {
+        surface = surface.child(label("Reading folder…", p.muted));
+    } else if browse.unavailable {
+        surface = surface.child(label(
+            "Could not read the requested folder. Showing the previous listing.",
+            p.muted,
+        ));
+    }
+    if let Some(listing) = browse.listing.as_ref() {
+        if listing.items.is_empty() {
+            return surface.child(label("This folder is empty.", p.muted));
+        }
+        surface = surface.when(listing.limited, |panel| {
+            panel.child(label(
+                format!("Showing {ROW_LIMIT} entries. This folder contains more."),
+                p.muted,
+            ))
+        });
+        surface = surface.child(
+            div()
+                .id(("live-files-list", browse.list_serial as usize))
+                .overflow_y_scroll()
+                .flex_1()
+                .min_h_0()
+                .children(listing.items.iter().enumerate().map(|(index, item)| {
+                    let name = typography::path_label(Path::new(&item.name));
+                    let kind = match item.kind {
+                        Kind::Folder => "Folder",
+                        Kind::File => "File",
+                        Kind::Link => "Link · not followed",
+                        Kind::Other => "Other / unknown",
+                    };
+                    let row = div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .h(px(32.))
+                        .px_2()
+                        .border_b_1()
+                        .border_color(rgb(p.border))
+                        .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
+                        .child(label(kind, muted));
+                    if item.kind == Kind::Folder && !browse.pending {
+                        let relative = browse.relative.join(&item.name);
+                        row.id(("live-folder", index))
+                            .role(gpui::Role::Button)
+                            .aria_label(format!("Open folder {name}"))
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgb(p.active)))
+                            .focus_visible(move |style| style.bg(rgb(p.active)))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                window.focus(&this.focus, cx);
+                                visit(this, relative.clone(), cx);
+                            }))
+                            .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    }
+                })),
+        );
+    }
+    surface
+}
