@@ -84,7 +84,19 @@ impl Default for ScanOptions {
     }
 }
 
+// Bound work even for directory-only trees or walks returning repeated errors.
+const MAX_WALK_ITEMS: usize = 2_000_000;
+
 pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Result<Scan> {
+    scan_bounded(root, options, cancel, MAX_WALK_ITEMS)
+}
+
+fn scan_bounded(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+    walk_budget: usize,
+) -> io::Result<Scan> {
     let excludes: HashSet<PathBuf> = options
         .exclude_directories
         .iter()
@@ -141,11 +153,21 @@ pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Resu
         .follow_root_links(false)
         .same_file_system(!options.cross_filesystems)
         .into_iter();
-    while let Some(item) = walk.next() {
+    let mut remaining = walk_budget;
+    loop {
+        // Check cancellation before asking the walker for more filesystem I/O.
         if cancel.load(Ordering::Relaxed) {
             result.cancelled = true;
             break;
         }
+        if remaining == 0 {
+            result.truncated = true;
+            break;
+        }
+        let Some(item) = walk.next() else {
+            break;
+        };
+        remaining -= 1;
         let entry = match item {
             Ok(e) => e,
             Err(e) => {
@@ -325,6 +347,35 @@ mod tests {
         let legacy: Scan = serde_json::from_value(json).unwrap();
         assert!(legacy.coverage.samples.is_empty());
         assert_eq!(legacy.error_count, 106);
+    }
+
+    #[test]
+    fn scan_budget_bounds_directory_only_walks_and_honors_precancellation() {
+        let root = tempfile::tempdir().unwrap();
+        for index in 0..12 {
+            fs::create_dir(root.path().join(format!("empty-{index}"))).unwrap();
+        }
+        let limited = scan_bounded(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+            4,
+        )
+        .unwrap();
+        assert!(limited.truncated);
+        assert!(!limited.cancelled);
+        assert!(limited.files.is_empty());
+        assert_eq!(limited.directories, 4);
+        let cancelled = scan_bounded(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(true),
+            4,
+        )
+        .unwrap();
+        assert!(cancelled.cancelled);
+        assert!(!cancelled.truncated);
+        assert_eq!(cancelled.directories, 0);
     }
 
     #[cfg(target_os = "linux")]
