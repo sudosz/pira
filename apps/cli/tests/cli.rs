@@ -1176,3 +1176,68 @@ fn cli_copy_files_reviews_without_writing_and_rejects_stale_approval() {
     assert_eq!(collision["files"][1]["status"], "destination_exists");
     assert_eq!(fs::read(&second).unwrap(), b"second");
 }
+
+#[test]
+fn cli_reopens_transfer_plan_with_fresh_approval_and_no_overwrite() {
+    use std::io::Write;
+    use std::process::Stdio;
+    fn reopen(data: &[u8], approval: Option<&str>) -> Output {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_pira"));
+        cmd.arg("transfer-review");
+        if let Some(token) = approval {
+            cmd.args(["--approve", token]);
+        }
+        let mut child = cmd
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(data).unwrap();
+        child.wait_with_output().unwrap()
+    }
+
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let to = root.join("to");
+    fs::create_dir(&to).unwrap();
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(b"raw-\xff.txt".to_vec())
+    };
+    #[cfg(not(unix))]
+    let name = std::ffi::OsString::from("گزارش.txt");
+    let source = root.join(&name);
+    let exported = Command::new(env!("CARGO_BIN_EXE_pira"))
+        .arg("transfer-plan")
+        .arg(&to)
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(exported.status.success()); // Export is syntax-only; source does not exist yet.
+    let data = exported.stdout;
+    assert!(!reopen(&data, None).status.success());
+    assert!(!reopen(b"not a plan", None).status.success());
+    fs::write(&source, b"original").unwrap();
+    let review = json(reopen(&data, None));
+    assert_eq!(review["files"][0]["index"], 0);
+    let stale = review["approval"].as_str().unwrap();
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    fs::write(&source, b"edited after preview").unwrap();
+    assert!(!reopen(&data, Some(stale)).status.success());
+    assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+    let reviewed_again = json(reopen(&data, None));
+    let fresh = reviewed_again["approval"].as_str().unwrap();
+    assert_ne!(fresh, stale);
+    assert_eq!(
+        json(reopen(&data, Some(fresh)))["files"][0]["status"],
+        "copied"
+    );
+    let occupied = reopen(&data, Some(fresh));
+    assert!(!occupied.status.success());
+    let occupied_report: serde_json::Value = serde_json::from_slice(&occupied.stdout).unwrap();
+    assert_eq!(occupied_report["files"][0]["status"], "destination_exists");
+    assert_eq!(fs::read(to.join(&name)).unwrap(), b"edited after preview");
+    assert_eq!(fs::read(&source).unwrap(), b"edited after preview");
+}

@@ -256,7 +256,7 @@ fn validate_no_links(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn selected_path(path: &Path) -> io::Result<PathBuf> {
+fn selected_path(path: &Path, require_unicode: bool) -> io::Result<PathBuf> {
     if path.as_os_str().is_empty()
         || path
             .components()
@@ -267,7 +267,7 @@ fn selected_path(path: &Path) -> io::Result<PathBuf> {
         ));
     }
     let path = std::path::absolute(path)?;
-    if path.to_str().is_none() {
+    if require_unicode && path.to_str().is_none() {
         return Err(invalid(
             "selected paths must be valid Unicode for the initial job format",
         ));
@@ -353,10 +353,24 @@ pub struct CopyJob {
 
 impl CopyJob {
     pub fn review(sources: &[PathBuf], destination_directory: &Path) -> io::Result<Self> {
+        Self::review_inner(sources, destination_directory, true)
+    }
+
+    /// The same guarded review, accepting native filenames that are not Unicode.
+    /// Its paths must be reported using a native encoding or display-only text.
+    pub fn review_native(sources: &[PathBuf], destination_directory: &Path) -> io::Result<Self> {
+        Self::review_inner(sources, destination_directory, false)
+    }
+
+    fn review_inner(
+        sources: &[PathBuf],
+        destination_directory: &Path,
+        require_unicode: bool,
+    ) -> io::Result<Self> {
         if sources.is_empty() || sources.len() > MAX_COPY_FILES {
             return Err(invalid("select between 1 and 256 regular files"));
         }
-        let directory = selected_path(destination_directory)?;
+        let directory = selected_path(destination_directory, require_unicode)?;
         let directory_stamp = DirectoryStamp::read(&directory)?;
         let mut files = Vec::with_capacity(sources.len());
         let mut stamps = Vec::with_capacity(sources.len());
@@ -369,7 +383,7 @@ impl CopyJob {
         };
         bind(format!("{directory_stamp:?}").as_bytes());
         for source in sources {
-            let source = selected_path(source)?;
+            let source = selected_path(source, require_unicode)?;
             let metadata = fs::symlink_metadata(&source)?;
             if !metadata.is_file() || is_link(&metadata) {
                 return Err(invalid("select regular files only"));

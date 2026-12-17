@@ -9,6 +9,7 @@ use pira_core::{
     smart,
     snapshot::{self, Snapshot},
     sync, transfer,
+    transfer_plan::TransferIntent,
 };
 use std::{fs, io::Write, path::PathBuf, sync::atomic::AtomicBool};
 
@@ -215,6 +216,18 @@ enum Command {
         #[arg(required = true, value_name = "SOURCE")]
         sources: Vec<PathBuf>,
         /// Token printed by the read-only review for these same arguments.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Export exact absolute paths to stdout; no copying or filesystem review.
+    TransferPlan {
+        destination_directory: PathBuf,
+        #[arg(required = true, value_name = "SOURCE")]
+        sources: Vec<PathBuf>,
+    },
+    /// Read a Transfer plan from stdin and make a fresh review without copying.
+    TransferReview {
+        /// Approve this exact, current review to copy without overwriting.
         #[arg(long)]
         approve: Option<String>,
     },
@@ -651,6 +664,62 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 serde_json::to_value(report)?
             } else {
                 serde_json::to_value(job.review_report())?
+            }
+        }
+        Command::TransferPlan {
+            destination_directory,
+            sources,
+        } => {
+            let bytes = TransferIntent::new(destination_directory, sources)?.encode()?;
+            let mut out = std::io::stdout().lock();
+            out.write_all(&bytes)?;
+            out.write_all(b"\n")?;
+            return Ok(());
+        }
+        Command::TransferReview { approve } => {
+            let intent = TransferIntent::inspect(std::io::stdin().lock())?;
+            let job = transfer::CopyJob::review_native(intent.sources(), intent.destination())?;
+            let review = job.review_report();
+            let rows = |index: usize, row: &transfer::CopyFile| {
+                serde_json::json!({
+                    "index": index,
+                    "source_display": row.source.to_string_lossy(),
+                    "destination_display": row.destination.to_string_lossy(),
+                    "bytes": row.bytes,
+                    "destination_exists_at_review": row.destination_exists_at_review,
+                })
+            };
+            if let Some(approval) = approve {
+                if approval != review.approval {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "copy approval does not match this review; review the files again",
+                    )
+                    .into());
+                }
+                let report = job.execute(&cancel, |_| {});
+                complete = report.is_complete();
+                let files: Vec<_> = report
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        serde_json::json!({
+                            "file": rows(index, &row.file),
+                            "status": row.status,
+                            "error": row.error,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({"files": files, "copied_bytes": report.copied_bytes})
+            } else {
+                let files: Vec<_> = review
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| rows(index, row))
+                    .collect();
+                serde_json::json!({"files": files, "approval": review.approval})
             }
         }
         Command::Compare { left, right } => {
