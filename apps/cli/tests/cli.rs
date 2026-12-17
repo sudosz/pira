@@ -1140,3 +1140,39 @@ fn cli_health_status_renders_the_shared_report_without_probing() {
     assert_eq!(status["class"], "warning");
     assert_eq!(fs::read_to_string(file).unwrap(), data.to_string());
 }
+
+#[test]
+fn cli_copy_files_reviews_without_writing_and_rejects_stale_approval() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let first = root.join("گزارش.txt");
+    let second = root.join("two.txt");
+    let target = root.join("copy-to");
+    fs::write(&first, b"original first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    fs::create_dir(&target).unwrap();
+    let args = ["copy-files", path(&target), path(&first), path(&second)];
+    let review = json(run(&args));
+    assert_eq!(review["files"].as_array().unwrap().len(), 2);
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    let token = review["approval"].as_str().unwrap();
+    fs::write(&first, b"changed since the first review").unwrap();
+    let apply = |token| run(&[args[0], args[1], args[2], args[3], "--approve", token]);
+    assert!(!apply(token).status.success());
+    assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    let updated = json(run(&args));
+    let applied = json(apply(updated["approval"].as_str().unwrap()));
+    assert_eq!(applied["files"][0]["status"], "copied");
+    assert_eq!(applied["files"][1]["status"], "copied");
+    assert_eq!(
+        fs::read(target.join("گزارش.txt")).unwrap(),
+        fs::read(&first).unwrap()
+    );
+    assert_eq!(fs::read(target.join("two.txt")).unwrap(), b"second");
+    let again = apply(updated["approval"].as_str().unwrap());
+    assert!(!again.status.success());
+    let collision = serde_json::from_slice::<serde_json::Value>(&again.stdout).unwrap();
+    assert_eq!(collision["files"][0]["status"], "destination_exists");
+    assert_eq!(collision["files"][1]["status"], "destination_exists");
+    assert_eq!(fs::read(&second).unwrap(), b"second");
+}

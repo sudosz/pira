@@ -41,6 +41,26 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 
 Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview maps up to three levels of the largest indexed folders in the current chart scope. Click a folder segment, or focus the chart and press Enter on a highlighted folder, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Expand **All indexed subfolders** to open a child too small for its own chart segment. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
+### Copy selected files without overwriting
+
+Start with a read-only preview for an existing destination directory:
+
+```sh
+pira copy-files /destination /source/first.txt /other/second.txt
+```
+
+Review the exact source and destination pairs, sizes, and any occupied names.
+To copy, repeat the same command with `--approve` and the printed token. Each
+file is staged on the destination filesystem, synced, and read back for BLAKE3
+verification before publishing without overwriting. An error or occupied
+destination does not overwrite any file or stop other eligible files. The
+JSON reports each outcome in input order; an incomplete job exits nonzero.
+
+This first path handles up to 256 explicit regular files in trusted local
+directories. It does not recurse, follow symlinks, move source data, or resume
+a partial file across restarts. Metadata and hardware durability are not
+verified by the content hash.
+
 ### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password

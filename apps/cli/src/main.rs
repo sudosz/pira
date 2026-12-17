@@ -209,6 +209,15 @@ enum Command {
         source: PathBuf,
         destination: PathBuf,
     },
+    /// Review a batch of local regular files; only an exact approved review copies them.
+    CopyFiles {
+        destination_directory: PathBuf,
+        #[arg(required = true, value_name = "SOURCE")]
+        sources: Vec<PathBuf>,
+        /// Token printed by the read-only review for these same arguments.
+        #[arg(long)]
+        approve: Option<String>,
+    },
     /// Compare directory inventories without writing either side.
     Compare { left: PathBuf, right: PathBuf },
     /// Preview or copy missing top-level local files (Linux only).
@@ -622,6 +631,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             destination,
         } => {
             serde_json::json!({"copied_bytes":transfer::verified_copy(&source,&destination,&cancel)?,"verified":true})
+        }
+        Command::CopyFiles {
+            destination_directory,
+            sources,
+            approve,
+        } => {
+            let job = transfer::CopyJob::review(&sources, &destination_directory)?;
+            if let Some(approval) = approve {
+                if approval != job.review_report().approval {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "copy approval does not match this review; review the files again",
+                    )
+                    .into());
+                }
+                let report = job.execute(&cancel, |_| {});
+                complete = report.is_complete();
+                serde_json::to_value(report)?
+            } else {
+                serde_json::to_value(job.review_report())?
+            }
         }
         Command::Compare { left, right } => {
             serde_json::to_value(compare::compare(&left, &right, &cancel)?)?

@@ -1,29 +1,56 @@
+use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::Path,
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
+    time::SystemTime,
 };
 /// Copy a regular file to a new path; never overwrite or delete the source.
 /// Intended for explicitly chosen local destinations, not untrusted directory trees.
 pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<u64> {
+    verified_copy_inner(source, destination, cancel, None, |_, _| {})
+}
+
+fn verified_copy_inner(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+    expected: Option<(&FileStamp, &DirectoryStamp)>,
+    mut progress: impl FnMut(CopyPhase, u64),
+) -> io::Result<u64> {
     let m = fs::symlink_metadata(source)?;
     if !m.is_file() || m.file_type().is_symlink() {
         return Err(io::Error::other("source must be a regular file"));
     }
-    if destination.try_exists()? {
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "destination exists",
-        ));
+    if let Some((expected, _)) = expected
+        && (is_link(&m) || &FileStamp::read(&m)? != expected)
+    {
+        return Err(io::Error::other("source changed after review"));
+    }
+    match fs::symlink_metadata(destination) {
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "destination exists",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
     }
     let parent = destination
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut input = File::open(source)?;
+    let mut input = open_source(source, expected.is_some())?;
     let opened = input.metadata()?;
-    if opened.len() != m.len() || opened.modified().ok() != m.modified().ok() {
+    if !opened.is_file()
+        || (expected.is_some() && is_link(&opened))
+        || expected.is_some_and(|(stamp, _)| FileStamp::read(&opened).ok().as_ref() != Some(stamp))
+        || opened.len() != m.len()
+        || opened.modified().ok() != m.modified().ok()
+    {
         return Err(io::Error::other("source changed"));
     }
     #[cfg(unix)]
@@ -33,10 +60,14 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
             return Err(io::Error::other("source identity changed"));
         }
     }
+    if let Some((_, directory)) = expected {
+        directory.validate(parent)?;
+    }
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     let mut hash = blake3::Hasher::new();
     let mut buffer = [0u8; 65536];
     let mut copied = 0u64;
+    progress(CopyPhase::Copying, 0);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -48,6 +79,7 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
         hash.update(&buffer[..n]);
         tmp.write_all(&buffer[..n])?;
         copied += n as u64;
+        progress(CopyPhase::Copying, copied);
     }
     let after = input.metadata()?;
     if copied != opened.len()
@@ -60,6 +92,8 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
     tmp.as_file().sync_all()?;
     tmp.seek(SeekFrom::Start(0))?;
     let mut actual = blake3::Hasher::new();
+    let mut verified = 0;
+    progress(CopyPhase::Verifying, 0);
     loop {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
@@ -69,6 +103,8 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
             break;
         }
         actual.update(&buffer[..n]);
+        verified += n as u64;
+        progress(CopyPhase::Verifying, verified);
     }
     if actual.finalize() != hash.finalize() {
         return Err(io::Error::other("copy verification failed"));
@@ -76,6 +112,517 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
     if cancel.load(Ordering::Relaxed) {
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
+    if let Some((expected, directory)) = expected {
+        validate_no_links(source)?;
+        let current = fs::symlink_metadata(source)?;
+        if !current.is_file() || &FileStamp::read(&current)? != expected {
+            return Err(io::Error::other("source changed during copy"));
+        }
+        directory.validate(parent)?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    }
     tmp.persist_noclobber(destination).map_err(|e| e.error)?;
     Ok(copied)
+}
+
+fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
+    if reviewed {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use rustix::fs::{Mode, OFlags, open};
+            // Do not read an unexpected final link, or block opening a FIFO
+            // that replaced the regular file after its metadata was checked.
+            return Ok(open(
+                path,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?
+            .into());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_FLAG_OPEN_REPARSE_POINT: inspect the handle rather than
+            // implicitly opening the target of a newly substituted link.
+            return fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(0x0020_0000)
+                .open(path);
+        }
+    }
+    File::open(path)
+}
+
+/// Bounded initial job format. A job never enumerates a directory recursively.
+pub const MAX_COPY_FILES: usize = 256;
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileStamp {
+    length: u64,
+    modified: SystemTime,
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+impl FileStamp {
+    fn read(metadata: &fs::Metadata) -> io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            length: metadata.len(),
+            modified: metadata.modified()?,
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+        })
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DirectoryStamp {
+    #[cfg(unix)]
+    device: u64,
+    #[cfg(unix)]
+    inode: u64,
+    #[cfg(not(unix))]
+    created: Option<SystemTime>,
+}
+
+impl DirectoryStamp {
+    fn read(path: &Path) -> io::Result<Self> {
+        validate_no_links(path)?;
+        let metadata = fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Err(invalid("select an existing destination directory"));
+        }
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Self {
+            #[cfg(unix)]
+            device: metadata.dev(),
+            #[cfg(unix)]
+            inode: metadata.ino(),
+            #[cfg(not(unix))]
+            created: metadata.created().ok(),
+        })
+    }
+
+    fn validate(&self, path: &Path) -> io::Result<()> {
+        if *self != Self::read(path)? {
+            return Err(io::Error::other(
+                "destination directory changed after review",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
+}
+
+fn is_link(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // FILE_ATTRIBUTE_REPARSE_POINT, including Windows directory junctions.
+        metadata.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    metadata.file_type().is_symlink()
+}
+
+fn validate_no_links(path: &Path) -> io::Result<()> {
+    let chain: Vec<_> = path.ancestors().collect();
+    for part in chain.into_iter().rev().filter(|part| {
+        part.components()
+            .next_back()
+            .is_some_and(|c| !matches!(c, Component::Prefix(_)))
+    }) {
+        if is_link(&fs::symlink_metadata(part)?) {
+            return Err(invalid("a selected path contains a link or reparse point"));
+        }
+    }
+    Ok(())
+}
+
+fn selected_path(path: &Path) -> io::Result<PathBuf> {
+    if path.as_os_str().is_empty()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return Err(invalid(
+            "select an explicit local path without parent components",
+        ));
+    }
+    let path = std::path::absolute(path)?;
+    if path.to_str().is_none() {
+        return Err(invalid(
+            "selected paths must be valid Unicode for the initial job format",
+        ));
+    }
+    validate_no_links(&path)?;
+    Ok(path)
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CopyFile {
+    pub source: PathBuf,
+    pub destination: PathBuf,
+    pub bytes: u64,
+    /// Advisory; a newly occupied name is still refused at commit time.
+    pub destination_exists_at_review: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CopyReview {
+    pub files: Vec<CopyFile>,
+    pub approval: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyPhase {
+    Copying,
+    Verifying,
+    Finished,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CopyProgress {
+    /// Zero-based index in the review.
+    pub index: usize,
+    pub total: usize,
+    pub phase: CopyPhase,
+    /// Counts bytes in this file and phase; no job-wide throughput is implied.
+    pub bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyStatus {
+    Copied,
+    DestinationExists,
+    SourceChanged,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CopyFileResult {
+    pub file: CopyFile,
+    pub status: CopyStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct CopyJobReport {
+    pub files: Vec<CopyFileResult>,
+    pub copied_bytes: u64,
+}
+
+impl CopyJobReport {
+    pub fn is_complete(&self) -> bool {
+        self.files
+            .iter()
+            .all(|row| row.status == CopyStatus::Copied)
+    }
+}
+
+/// A reviewed, serial copy of explicit regular files into one existing trusted
+/// destination directory. Never overwrites, deletes, follows links deliberately,
+/// or installs a scheduler. Concurrent hostile replacement of directory
+/// ancestors is outside this initial local backend's trust model.
+pub struct CopyJob {
+    review: CopyReview,
+    stamps: Vec<FileStamp>,
+    directory: PathBuf,
+    directory_stamp: DirectoryStamp,
+}
+
+impl CopyJob {
+    pub fn review(sources: &[PathBuf], destination_directory: &Path) -> io::Result<Self> {
+        if sources.is_empty() || sources.len() > MAX_COPY_FILES {
+            return Err(invalid("select between 1 and 256 regular files"));
+        }
+        let directory = selected_path(destination_directory)?;
+        let directory_stamp = DirectoryStamp::read(&directory)?;
+        let mut files = Vec::with_capacity(sources.len());
+        let mut stamps = Vec::with_capacity(sources.len());
+        let mut names = HashSet::with_capacity(sources.len());
+        let mut hash = blake3::Hasher::new();
+        hash.update(b"Pira explicit local copy review v1\0");
+        let mut bind = |bytes: &[u8]| {
+            hash.update(&(bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        bind(format!("{directory_stamp:?}").as_bytes());
+        for source in sources {
+            let source = selected_path(source)?;
+            let metadata = fs::symlink_metadata(&source)?;
+            if !metadata.is_file() || is_link(&metadata) {
+                return Err(invalid("select regular files only"));
+            }
+            let name = source
+                .file_name()
+                .ok_or_else(|| invalid("source has no filename"))?;
+            let destination = directory.join(name);
+            if source == destination {
+                return Err(invalid("source and destination are the same path"));
+            }
+            if !names.insert(name.to_owned()) {
+                return Err(invalid(
+                    "two selected files have the same destination filename",
+                ));
+            }
+            let stamp = FileStamp::read(&metadata)?;
+            bind(source.as_os_str().as_encoded_bytes());
+            bind(destination.as_os_str().as_encoded_bytes());
+            bind(format!("{stamp:?}").as_bytes());
+            let destination_exists_at_review = match fs::symlink_metadata(&destination) {
+                Ok(_) => true,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(error) => return Err(error),
+            };
+            files.push(CopyFile {
+                source,
+                destination,
+                bytes: stamp.length,
+                destination_exists_at_review,
+            });
+            stamps.push(stamp);
+        }
+        let approval = hash.finalize().to_hex().to_string();
+        Ok(Self {
+            review: CopyReview { files, approval },
+            stamps,
+            directory,
+            directory_stamp,
+        })
+    }
+
+    pub fn review_report(&self) -> &CopyReview {
+        &self.review
+    }
+
+    pub fn file_count(&self) -> usize {
+        self.review.files.len()
+    }
+
+    pub fn execute(
+        &self,
+        cancel: &AtomicBool,
+        mut progress: impl FnMut(CopyProgress),
+    ) -> CopyJobReport {
+        let total = self.file_count();
+        let mut report = CopyJobReport {
+            files: Vec::with_capacity(total),
+            copied_bytes: 0,
+        };
+        for (index, (file, stamp)) in self.review.files.iter().zip(&self.stamps).enumerate() {
+            let cancelled = || cancel.load(Ordering::Relaxed);
+            let mut emit = |phase, bytes| {
+                progress(CopyProgress {
+                    index,
+                    total,
+                    phase,
+                    bytes,
+                    total_bytes: file.bytes,
+                })
+            };
+            let (status, error, bytes) = if cancelled() {
+                (CopyStatus::Cancelled, None, 0)
+            } else if let Err(error) = self.directory_stamp.validate(&self.directory) {
+                (CopyStatus::Failed, Some(error.to_string()), 0)
+            } else {
+                let current = validate_no_links(&file.source)
+                    .and_then(|()| fs::symlink_metadata(&file.source))
+                    .and_then(|metadata| {
+                        if !metadata.is_file() || is_link(&metadata) {
+                            return Err(invalid("source is no longer a regular file"));
+                        }
+                        FileStamp::read(&metadata)
+                    });
+                match current {
+                    Ok(current) if &current == stamp => {
+                        match verified_copy_inner(
+                            &file.source,
+                            &file.destination,
+                            cancel,
+                            Some((stamp, &self.directory_stamp)),
+                            &mut emit,
+                        ) {
+                            Ok(bytes) => (CopyStatus::Copied, None, bytes),
+                            Err(error)
+                                if cancelled() && error.kind() == io::ErrorKind::Interrupted =>
+                            {
+                                (CopyStatus::Cancelled, None, 0)
+                            }
+                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                                (CopyStatus::DestinationExists, Some(error.to_string()), 0)
+                            }
+                            Err(error) => (CopyStatus::Failed, Some(error.to_string()), 0),
+                        }
+                    }
+                    Ok(_) => (
+                        CopyStatus::SourceChanged,
+                        Some("source changed after review".into()),
+                        0,
+                    ),
+                    Err(error) => (CopyStatus::SourceChanged, Some(error.to_string()), 0),
+                }
+            };
+            report.copied_bytes = report.copied_bytes.saturating_add(bytes);
+            report.files.push(CopyFileResult {
+                file: file.clone(),
+                status,
+                error,
+            });
+            emit(CopyPhase::Finished, bytes);
+        }
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture() -> (tempfile::TempDir, Vec<PathBuf>, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let from = root.join("from");
+        let to = root.join("to");
+        fs::create_dir(&from).unwrap();
+        fs::create_dir(&to).unwrap();
+        let sources = vec![from.join("اول.txt"), from.join("second.txt")];
+        fs::write(&sources[0], b"first").unwrap();
+        fs::write(&sources[1], b"second").unwrap();
+        (temp, sources, to)
+    }
+
+    #[test]
+    fn review_is_read_only_and_copy_continues_past_late_collision() {
+        let (_temp, sources, to) = fixture();
+        let job = CopyJob::review(&sources, &to).unwrap();
+        assert_eq!(job.review_report().files[0].bytes, 5);
+        assert_eq!(
+            job.review_report().approval,
+            CopyJob::review(&sources, &to)
+                .unwrap()
+                .review_report()
+                .approval
+        );
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        fs::write(to.join("اول.txt"), b"keep the existing file").unwrap();
+        let mut steps = Vec::new();
+        let report = job.execute(&AtomicBool::new(false), |step| steps.push(step));
+        assert!(!report.is_complete());
+        assert_eq!(report.copied_bytes, 6);
+        assert_eq!(report.files[0].status, CopyStatus::DestinationExists);
+        assert_eq!(report.files[1].status, CopyStatus::Copied);
+        assert_eq!(
+            fs::read(to.join("اول.txt")).unwrap(),
+            b"keep the existing file"
+        );
+        assert_eq!(fs::read(to.join("second.txt")).unwrap(), b"second");
+        assert_eq!(fs::read(&sources[0]).unwrap(), b"first");
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.index == 1 && step.phase == CopyPhase::Verifying)
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| step.phase == CopyPhase::Finished)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn cancel_during_first_file_verification_leaves_no_final_or_partial_file() {
+        let (_temp, sources, to) = fixture();
+        let job = CopyJob::review(&sources, &to).unwrap();
+        let cancel = AtomicBool::new(false);
+        let report = job.execute(&cancel, |step| {
+            if step.index == 0 && step.phase == CopyPhase::Verifying {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(report.copied_bytes, 0);
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|file| file.status == CopyStatus::Cancelled)
+        );
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        assert_eq!(fs::read(&sources[0]).unwrap(), b"first");
+        assert_eq!(fs::read(&sources[1]).unwrap(), b"second");
+    }
+
+    #[test]
+    fn changed_source_and_ambiguous_selections_are_rejected() {
+        let (_temp, sources, to) = fixture();
+        assert!(CopyJob::review(&[], &to).is_err());
+        assert!(CopyJob::review(&[sources[0].clone(), sources[0].clone()], &to).is_err());
+        assert!(CopyJob::review(&sources, sources[0].parent().unwrap()).is_err());
+        let job = CopyJob::review(&sources, &to).unwrap();
+        fs::write(&sources[0], b"changed after review").unwrap();
+        assert_ne!(
+            job.review_report().approval,
+            CopyJob::review(&sources, &to)
+                .unwrap()
+                .review_report()
+                .approval
+        );
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert_eq!(report.files[0].status, CopyStatus::SourceChanged);
+        assert_eq!(report.files[1].status, CopyStatus::Copied);
+        assert!(!to.join("اول.txt").exists());
+        assert_eq!(fs::read(&sources[0]).unwrap(), b"changed after review");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linked_paths_and_replaced_destination_are_refused() {
+        use std::os::unix::fs::symlink;
+        let (_temp, sources, to) = fixture();
+        let job = CopyJob::review(&sources, &to).unwrap();
+        let renamed = to.with_file_name("renamed");
+        fs::rename(&to, &renamed).unwrap();
+        fs::create_dir(&to).unwrap();
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|file| file.status == CopyStatus::Failed)
+        );
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        let link = to.with_file_name("link");
+        symlink(&renamed, &link).unwrap();
+        assert!(CopyJob::review(&sources, &link).is_err());
+        assert!(CopyJob::review(&sources, &link.join("..").join("to")).is_err());
+        let dangling_target = to.join("اول.txt");
+        symlink(link.join("missing"), &dangling_target).unwrap();
+        let report = CopyJob::review(&sources, &to)
+            .unwrap()
+            .execute(&AtomicBool::new(false), |_| {});
+        assert_eq!(report.files[0].status, CopyStatus::DestinationExists);
+        assert!(
+            fs::symlink_metadata(dangling_target)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
 }
