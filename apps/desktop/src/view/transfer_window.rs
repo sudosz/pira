@@ -9,8 +9,10 @@ use gpui::{
 use pira_core::{
     human_bytes,
     transfer::{
-        CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus, VerifyReport, verify_files,
+        CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus, VerifyReport,
+        read_transfer_plan_file, verify_files, write_transfer_plan_file,
     },
+    transfer_plan::TransferIntent,
 };
 use std::{
     ffi::OsString,
@@ -385,6 +387,102 @@ impl TransferWindow {
         cx.notify();
     }
 
+    fn open_plan(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.verify_mode {
+            return;
+        }
+        self.picking = true;
+        self.notice = None;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Open a plan to replace this selection".into()),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
+                    let path = paths.remove(0);
+                    Some(
+                        cx.background_spawn(async move { read_transfer_plan_file(&path) })
+                            .await,
+                    )
+                }
+                Ok(Ok(None)) => None,
+                _ => Some(Err(std::io::Error::other("Choose one saved plan file."))),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.picking = false;
+                match result {
+                    Some(Ok(intent)) => {
+                        this.files = intent.sources().to_vec();
+                        this.directory = Some(intent.destination().to_owned());
+                        this.reset_review();
+                        this.details = true;
+                        this.notice =
+                            Some("Plan loaded. Review the selection before copying.".into());
+                    }
+                    Some(Err(error)) => {
+                        this.notice = Some(format!(
+                            "Could not open plan: {}",
+                            typography::path_label(Path::new(&error.to_string()))
+                        ));
+                    }
+                    None => {}
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn save_plan(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.verify_mode || self.files.is_empty() {
+            return;
+        }
+        let Some(directory) = self.directory.clone() else {
+            return;
+        };
+        let intent = match TransferIntent::new(directory.clone(), self.files.clone()) {
+            Ok(intent) => intent,
+            Err(_) => {
+                self.notice = Some("The selection cannot be saved as a plan.".into());
+                cx.notify();
+                return;
+            }
+        };
+        self.picking = true;
+        self.notice = None;
+        let prompt = cx.prompt_for_new_path(&directory, Some("pira-transfer.json"));
+        cx.spawn(async move |weak, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(path))) => Some(
+                    cx.background_spawn(async move { write_transfer_plan_file(&path, &intent) })
+                        .await,
+                ),
+                Ok(Ok(None)) => None,
+                _ => Some(Err(std::io::Error::other(
+                    "The system save picker is unavailable.",
+                ))),
+            };
+            let _ = weak.update(cx, |this, cx| {
+                this.picking = false;
+                this.notice = match result {
+                    Some(Ok(())) => Some("Plan saved. No files were copied.".into()),
+                    Some(Err(error)) => Some(format!(
+                        "Could not save plan: {}",
+                        typography::path_label(Path::new(&error.to_string()))
+                    )),
+                    None => None,
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn review(&mut self, cx: &mut Context<Self>) {
         if self.busy() || self.files.is_empty() {
             return;
@@ -713,6 +811,33 @@ impl Render for TransferWindow {
                         }),
                 );
             let mut content = div().flex().flex_col().gap_3().child(selection);
+            if !self.busy() {
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button(
+                            "transfer-open-plan",
+                            "Open plan",
+                            p,
+                            false,
+                            |this, _, _, cx| this.open_plan(cx),
+                            cx,
+                        ))
+                        .when(!self.files.is_empty() && self.directory.is_some(), |row| {
+                            row.child(button(
+                                "transfer-save-plan",
+                                "Save plan",
+                                p,
+                                false,
+                                |this, _, _, cx| this.save_plan(cx),
+                                cx,
+                            ))
+                        })
+                        .child(label("Plans contain file locations only.", p.muted).min_w_0()),
+                );
+            }
             if running.is_some() {
                 let (status, ratio) = progress_text(self.progress.as_ref());
                 content = content.child(

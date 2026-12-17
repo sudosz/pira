@@ -80,6 +80,11 @@ pira transfer-review < transfer.json
 pira transfer-review --approve TOKEN_FROM_FRESH_REVIEW < transfer.json
 ```
 
+In the desktop Transfer window, **Save plan** stores the current file and
+folder selection and destination in a new file. **Open plan** replaces the
+current selection without reading or copying its contents. Select **Review copy**
+before starting a copy. Plans expose local paths; keep them private.
+
 The plan includes exact filenames but no approval, contents or history. Pira
 rechecks the original paths every time; existing destinations are skipped, not
 counted as completed. This restarts reviewed files from the beginning, not at a
