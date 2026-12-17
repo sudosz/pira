@@ -986,7 +986,11 @@ impl Render for TransferWindow {
                                 file_row(
                                     offset + index,
                                     &folder.source,
-                                    "Folder",
+                                    if review.folder_will_be_skipped(folder) {
+                                        "Will skip"
+                                    } else {
+                                        "Folder"
+                                    },
                                     Some(transfer_path_label(&folder.destination)),
                                     p,
                                 )

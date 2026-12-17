@@ -385,6 +385,7 @@ pub struct CopyJob {
     review: CopyReview,
     stamps: Vec<FileStamp>,
     folder_stamps: Vec<DirectoryStamp>,
+    occupied_folders: HashSet<PathBuf>,
     directory: PathBuf,
     directory_stamp: DirectoryStamp,
 }
@@ -414,7 +415,7 @@ impl CopyJob {
         let mut stamps = Vec::with_capacity(sources.len());
         let mut names = HashSet::with_capacity(sources.len());
         let mut hash = blake3::Hasher::new();
-        hash.update(b"Pira explicit local copy review v2\0");
+        hash.update(b"Pira explicit local copy review v3\0");
         let mut bind = |bytes: &[u8]| {
             hash.update(&(bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
@@ -447,6 +448,7 @@ impl CopyJob {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => false,
                 Err(error) => return Err(error),
             };
+            bind(&[u8::from(destination_exists_at_review)]);
             files.push(CopyFile {
                 source,
                 destination,
@@ -464,6 +466,7 @@ impl CopyJob {
             },
             stamps,
             folder_stamps: Vec::new(),
+            occupied_folders: HashSet::new(),
             directory,
             directory_stamp,
         })
@@ -528,6 +531,7 @@ impl CopyJob {
             },
             stamps,
             folder_stamps,
+            occupied_folders: occupied,
             directory,
             directory_stamp,
         })
@@ -535,6 +539,10 @@ impl CopyJob {
 
     pub fn review_report(&self) -> &CopyReview {
         &self.review
+    }
+
+    pub fn folder_will_be_skipped(&self, folder: &SelectionEntry) -> bool {
+        self.occupied_folders.contains(&folder.destination)
     }
 
     pub fn file_count(&self) -> usize {
@@ -559,6 +567,14 @@ impl CopyJob {
         for (folder, source_stamp) in self.review.folders.iter().zip(&self.folder_stamps) {
             let result = if cancelled() {
                 Err((CopyStatus::Cancelled, None))
+            } else if self.folder_will_be_skipped(folder) {
+                Err((
+                    CopyStatus::DestinationExists,
+                    Some(
+                        "Destination was occupied at review; review again to include this folder."
+                            .into(),
+                    ),
+                ))
             } else if let Err(error) = source_stamp.validate(&folder.source) {
                 Err((CopyStatus::SourceChanged, Some(error.to_string())))
             } else {
@@ -614,6 +630,15 @@ impl CopyJob {
             };
             let (status, error, bytes) = if cancelled() {
                 (CopyStatus::Cancelled, None, 0)
+            } else if file.destination_exists_at_review {
+                (
+                    CopyStatus::DestinationExists,
+                    Some(
+                        "Destination was occupied at review; review again to include this file."
+                            .into(),
+                    ),
+                    0,
+                )
             } else if let Err(error) = self.directory_stamp.validate(&self.directory) {
                 (CopyStatus::Failed, Some(error.to_string()), 0)
             } else if let Ok((_, parent_stamp)) = self.reviewed_parent(&file.destination, &ready) {
@@ -789,6 +814,73 @@ mod tests {
                 .filter(|step| step.phase == CopyPhase::Finished)
                 .count(),
             2
+        );
+    }
+
+    #[test]
+    fn occupied_paths_stay_skipped_until_fresh_review() {
+        let (_temp, sources, to) = fixture();
+        let occupied_file = to.join("اول.txt");
+        fs::write(&occupied_file, b"existing").unwrap();
+        let legacy = CopyJob::review(&sources, &to).unwrap();
+        assert!(legacy.review_report().files[0].destination_exists_at_review);
+        let folder = sources[0].with_file_name("folder");
+        fs::create_dir_all(folder.join("inner")).unwrap();
+        fs::write(folder.join("inner/payload"), b"nested").unwrap();
+        let occupied_folder = to.join("folder");
+        fs::create_dir(&occupied_folder).unwrap();
+        let selection = [sources[0].clone(), folder];
+        let job = CopyJob::review_mixed(&selection, &to).unwrap();
+        assert!(
+            job.review_report()
+                .folders
+                .iter()
+                .all(|row| job.folder_will_be_skipped(row))
+        );
+        assert!(
+            job.review_report()
+                .files
+                .iter()
+                .all(|row| row.destination_exists_at_review)
+        );
+        fs::remove_file(&occupied_file).unwrap();
+        fs::remove_dir(&occupied_folder).unwrap();
+        let fresh = CopyJob::review(&sources, &to).unwrap();
+        assert_ne!(
+            legacy.review_report().approval,
+            fresh.review_report().approval
+        );
+        assert_eq!(
+            legacy.execute(&AtomicBool::new(false), |_| {}).files[0].status,
+            CopyStatus::DestinationExists
+        );
+        assert!(!occupied_file.exists());
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert_eq!(report.copied_bytes, 0);
+        assert!(
+            report
+                .folders
+                .iter()
+                .all(|row| row.status == CopyStatus::DestinationExists)
+        );
+        assert!(
+            report
+                .files
+                .iter()
+                .all(|row| row.status == CopyStatus::DestinationExists)
+        );
+        assert!(!occupied_file.exists());
+        assert!(!occupied_folder.exists());
+        assert!(
+            CopyJob::review_mixed(&selection, &to)
+                .unwrap()
+                .execute(&AtomicBool::new(false), |_| {})
+                .is_complete()
+        );
+        assert_eq!(fs::read(occupied_file).unwrap(), b"first");
+        assert_eq!(
+            fs::read(occupied_folder.join("inner/payload")).unwrap(),
+            b"nested"
         );
     }
 

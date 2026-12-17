@@ -1216,7 +1216,12 @@ fn cli_copy_files_reviews_without_writing_and_rejects_stale_approval() {
     assert_eq!(fs::read(target.join("two.txt")).unwrap(), b"second");
     let again = apply(updated["approval"].as_str().unwrap());
     assert!(!again.status.success());
-    let collision = serde_json::from_slice::<serde_json::Value>(&again.stdout).unwrap();
+    assert!(again.stdout.is_empty());
+    let current = json(run(&args));
+    assert_eq!(current["files"][0]["destination_exists_at_review"], true);
+    let collision = apply(current["approval"].as_str().unwrap());
+    assert!(!collision.status.success());
+    let collision: serde_json::Value = serde_json::from_slice(&collision.stdout).unwrap();
     assert_eq!(collision["files"][0]["status"], "destination_exists");
     assert_eq!(collision["files"][1]["status"], "destination_exists");
     assert_eq!(fs::read(&second).unwrap(), b"second");
@@ -1281,6 +1286,10 @@ fn cli_reopens_transfer_plan_with_fresh_approval_and_no_overwrite() {
         "copied"
     );
     let occupied = reopen(&data, Some(fresh));
+    assert!(!occupied.status.success());
+    assert!(occupied.stdout.is_empty());
+    let current = json(reopen(&data, None));
+    let occupied = reopen(&data, current["approval"].as_str());
     assert!(!occupied.status.success());
     let occupied_report: serde_json::Value = serde_json::from_slice(&occupied.stdout).unwrap();
     assert_eq!(occupied_report["files"][0]["status"], "destination_exists");
