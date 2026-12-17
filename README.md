@@ -284,6 +284,12 @@ identity or key files require independent verification and a fresh bookmark.
 Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
 Pira does not transfer files or modify the remote.
 
+For one file's reported size and modification time, run
+`pira remote --config CONFIG inspect-file PROFILE /absolute/file --known-hosts KNOWN_HOSTS`.
+The first run is offline. Repeat with its `--approve` value to list only the parent
+directory and return the exact matching file entry. It does not open or download the
+file. This report does not verify file identity or establish that a transfer is safe.
+
 For aggregate sizes rather than filenames, review one folder with the CLI:
 
 ```sh

@@ -1505,3 +1505,85 @@ fn cli_recorded_move_requires_fresh_no_overwrite_undo() {
     assert!(!target.exists());
     assert!(inspect()["undo_approval"].is_null());
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_sftp_file_inspection_is_offline_until_exact_review_and_lists_only_parent() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = tempfile::tempdir().unwrap();
+    let config = area.path().join("rclone.conf");
+    let pins = area.path().join("known_hosts");
+    let provider = area.path().join("rclone");
+    let marker = area.path().join("provider-ran");
+    fs::write(
+        &config,
+        "[host]\ntype = sftp\nhost = example.test\nuser = demo\npass = fake_fixture\n",
+    )
+    .unwrap();
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&pins, "fixture only: no real credentials or host keys\n").unwrap();
+    fs::set_permissions(&pins, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&provider, r#"#!/bin/sh
+set -eu
+seen_lsjson=no
+seen_notype=no
+seen_skip=no
+seen_pins=no
+seen_depth=no
+last=
+previous=
+for arg do
+    case "$arg" in
+      lsjson) seen_lsjson=yes ;;
+      --no-mimetype) seen_notype=yes ;;
+      --sftp-skip-links) seen_skip=yes ;;
+    esac
+    if test "$previous" = '--sftp-known-hosts-file'; then test -f "$arg"; seen_pins=yes; fi
+    if test "$previous" = '--max-depth'; then test "$arg" = '1'; seen_depth=yes; fi
+    previous="$arg"
+    last="$arg"
+done
+test "$seen_lsjson:$seen_notype:$seen_skip:$seen_pins:$seen_depth:$last" = 'yes:yes:yes:yes:yes:host:/examples/'
+printf done >"$PIRA_TEST_PROVIDER_MARKER"
+printf '%s\n' '[{"Path":"sample.bin","Name":"sample.bin","IsDir":false,"Size":37,"ModTime":"2026-01-02T03:04:05Z"},{"Path":"neighbor.bin","Name":"neighbor.bin","IsDir":false,"Size":42}]'
+"#).unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+    let invoke = |path: &str, approve: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pira"));
+        command
+            .args(["remote", "--config"])
+            .arg(&config)
+            .args(["inspect-file", "host", path, "--known-hosts"])
+            .arg(&pins)
+            .env("PATH", area.path())
+            .env("PIRA_TEST_PROVIDER_MARKER", &marker);
+        if let Some(approval) = approve {
+            command.args(["--approve", approval]);
+        }
+        command.output().unwrap()
+    };
+    let review = json(invoke("/examples/sample.bin", None));
+    assert_eq!(review["list_parent"], "/examples/");
+    assert!(!marker.exists());
+    let approval = review["approval"].as_str().unwrap();
+    assert!(
+        !invoke("/examples/neighbor.bin", Some(approval))
+            .status
+            .success()
+    );
+    assert!(!marker.exists());
+    let result = json(invoke("/examples/sample.bin", Some(approval)));
+    assert_eq!(fs::read(&marker).unwrap(), b"done");
+    assert_eq!(result["logical_bytes"], 37);
+    assert_eq!(result["server_modified"], "2026-01-02T03:04:05Z");
+    assert_eq!(result["content_read"], false);
+    assert_eq!(result["identity_verified"], false);
+    fs::remove_file(&marker).unwrap();
+    fs::write(&pins, "altered fixture pins").unwrap();
+    assert!(
+        !invoke("/examples/sample.bin", Some(approval))
+            .status
+            .success()
+    );
+    assert!(!marker.exists());
+}

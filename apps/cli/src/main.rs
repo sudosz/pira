@@ -420,6 +420,16 @@ enum RemoteAction {
         #[arg(long)]
         known_hosts: Option<PathBuf>,
     },
+    /// Review or inspect one exact file from a pinned, nonrecursive parent listing.
+    InspectFile {
+        name: String,
+        path: String,
+        #[arg(long)]
+        known_hosts: PathBuf,
+        /// Approval from the same offline review; never authorizes file transfer.
+        #[arg(long)]
+        approve: Option<String>,
+    },
     /// Review or run a one-folder SFTP size/category summary; never recursive.
     Summarize {
         name: String,
@@ -927,6 +937,19 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 path,
                 known_hosts,
             } => remote::browse(&config, &name, &path, known_hosts.as_deref())?,
+            RemoteAction::InspectFile {
+                name,
+                path,
+                known_hosts,
+                approve,
+            } => {
+                let plan = remote::ReviewedFile::prepare(&config, &name, &path, &known_hosts)?;
+                if let Some(approval) = approve {
+                    serde_json::to_value(plan.inspect(&approval)?)?
+                } else {
+                    plan.review()
+                }
+            }
             RemoteAction::Summarize {
                 name,
                 folder,

@@ -25,27 +25,12 @@ impl ReviewedFolder {
         known_hosts: &Path,
         max_entries: usize,
     ) -> io::Result<Self> {
-        if !super::safe_name(name) {
-            return Err(invalid("invalid remote name"));
-        }
         let folder = directory_path(folder)?;
         if !(1..=MAX_ROWS).contains(&max_entries) {
             return Err(invalid("max entries must be between 1 and 4096"));
         }
-        let profile = super::profiles_with_mask(config, 0o077)?
-            .remove(name)
-            .ok_or_else(|| invalid("configured remote not found"))?;
-        let profile = super::checked_sftp(profile, true)?;
-        let pins = super::read_bounded_with_mask(known_hosts, 0o022)?;
-        if pins.is_empty() {
-            return Err(invalid("known_hosts file must contain a verified host key"));
-        }
         Ok(Self {
-            remote: PreparedSftp {
-                name: name.to_owned(),
-                profile,
-                pins,
-            },
+            remote: super::prepare_reviewed_sftp(config, name, known_hosts)?,
             folder,
             max_entries,
         })

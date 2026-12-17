@@ -2,7 +2,9 @@
 //! Only direct SFTP and local fixture backends are currently allowed.
 use serde_json::{Value, json};
 
+mod inspect;
 mod summary;
+pub use inspect::{ListedFile, ReviewedFile};
 use std::{
     collections::BTreeMap,
     fs,
@@ -392,6 +394,29 @@ pub fn prepare_sftp_agent(
     })
 }
 
+fn prepare_reviewed_sftp(
+    config: &Path,
+    name: &str,
+    known_hosts: &Path,
+) -> io::Result<PreparedSftp> {
+    if !safe_name(name) {
+        return Err(invalid("invalid remote name"));
+    }
+    let profile = profiles_with_mask(config, 0o077)?
+        .remove(name)
+        .ok_or_else(|| invalid("configured remote not found"))?;
+    let profile = checked_sftp(profile, true)?;
+    let pins = read_bounded_with_mask(known_hosts, 0o022)?;
+    if pins.is_empty() {
+        return Err(invalid("known_hosts file must contain a verified host key"));
+    }
+    Ok(PreparedSftp {
+        name: name.into(),
+        profile,
+        pins,
+    })
+}
+
 fn prepare_profile(name: &str, profile: Profile, known_hosts: &Path) -> io::Result<PreparedSftp> {
     let profile = checked_sftp(profile, true)?;
     let pins = read_bounded(known_hosts)?;
@@ -501,6 +526,7 @@ fn isolate_provider_env(command: &mut Command, profile: &Profile) {
 
 enum Listing {
     Browse,
+    Metadata,
     Summary,
 }
 
@@ -559,8 +585,14 @@ fn browse_prepared(
             ]);
     }
     command.args(["lsjson", "--max-depth", "1"]);
-    if matches!(listing, Listing::Summary) {
-        command.args(["--no-mimetype", "--no-modtime"]);
+    match listing {
+        Listing::Summary => {
+            command.args(["--no-mimetype", "--no-modtime"]);
+        }
+        Listing::Metadata => {
+            command.arg("--no-mimetype");
+        }
+        Listing::Browse => {}
     }
     command.arg("--").arg(format!("{name}:{path}"));
     run(command, LISTING_TIMEOUT)
