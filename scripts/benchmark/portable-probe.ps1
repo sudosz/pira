@@ -35,7 +35,61 @@ function Protect-Report($report, [string]$path, [string]$modulus) {
         [IO.File]::WriteAllLines($path, [string[]]$encoded, [Text.Encoding]::ASCII)
     } finally { $csp.Dispose() }
 }
+function Read-PortableWindows($process) {
+    $items = @()
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $root = [System.Windows.Automation.AutomationElement]::RootElement
+        $match = [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ProcessIdProperty, [int]$process.Id)
+        $windows = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $match)
+        foreach ($window in ($windows | Select-Object -First 4)) {
+            $items += @{ Type='Window'; Name=([string]$window.Current.Name | Select-Object -First 1) }
+            $nodes = $window.FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+            foreach ($node in ($nodes | Select-Object -First 24)) {
+                $name = [string]$node.Current.Name
+                if ($name) {
+                    $items += @{
+                        Type = $node.Current.ControlType.ProgrammaticName
+                        Name = $name.Substring(0,[Math]::Min(110,$name.Length))
+                    }
+                }
+            }
+        }
+        return $items
+    } catch { return @() }
+}
+function Start-PortableFixture($path, $workdir, $lab, $source, $destination) {
+    if ($source.Contains('"') -or $destination.Contains('"')) { throw 'Unexpected fixture quote.' }
+    $profile = Join-Path $lab 'child-profile'
+    $temp = Join-Path $profile 'temp'
+    $local = Join-Path $profile 'local'
+    $roaming = Join-Path $profile 'roaming'
+    [void](New-Item -ItemType Directory -Path $profile,$temp,$local,$roaming)
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $path
+    $info.WorkingDirectory = $workdir
+    $info.Arguments = ('Copy "{0}" "{1}" /SkipAll /Close' -f $source,$destination)
+    $info.UseShellExecute = $false
+    $info.EnvironmentVariables.Clear()
+    $info.EnvironmentVariables['SystemRoot'] = $env:SystemRoot
+    $info.EnvironmentVariables['WINDIR'] = $env:SystemRoot
+    $info.EnvironmentVariables['SystemDrive'] = $env:SystemDrive
+    $info.EnvironmentVariables['Path'] = (Join-Path $env:SystemRoot 'System32')
+    $info.EnvironmentVariables['TEMP'] = $temp
+    $info.EnvironmentVariables['TMP'] = $temp
+    $info.EnvironmentVariables['USERPROFILE'] = $profile
+    $info.EnvironmentVariables['LOCALAPPDATA'] = $local
+    $info.EnvironmentVariables['APPDATA'] = $roaming
+    return [Diagnostics.Process]::Start($info)
+}
 $stage = 'validate-settings'
+$diag = @{
+    SessionInteractive=[Environment]::UserInteractive
+    RunnerSessionId=[Diagnostics.Process]::GetCurrentProcess().SessionId
+}
 try {
     $payload = [Environment]::GetEnvironmentVariable('BENCH_PROBE_CONFIG', 'Process')
     if ([string]::IsNullOrWhiteSpace($payload) -or $payload.Length -gt 3000) { throw 'Missing probe config.' }
@@ -79,12 +133,19 @@ try {
     $rng.GetBytes($bytes)
     [IO.File]::WriteAllBytes($source, $bytes)
     $fileHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
-    $list = Join-Path $base 'list.txt'
-    [IO.File]::WriteAllLines($list, @($source), [Text.Encoding]::ASCII)
     $stage = 'wait-for-portable-copy'
-    $args = @('Copy', ('*"' + $list + '"'), ('"' + $to + '"'), '/SkipAll', '/Close')
-    $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -ArgumentList $args -PassThru
-    if (!$p.WaitForExit(45000)) {
+    # First isolate the single-path CLI from the list parser. Never time a
+    # run whose completion is still tied to an open process or dialog.
+    $p = Start-PortableFixture $exe (Split-Path -Parent $exe) $base $source $to
+    try { $diag.ChildSessionId = $p.SessionId } catch { $diag.ChildSessionId = -1 }
+    if (!$p.WaitForExit(35000)) {
+        $p.Refresh()
+        $diag.ChildAnOpenWindow = ($p.MainWindowHandle -ne [IntPtr]::Zero)
+        $candidate = Join-Path $to 'probe.bin'
+        $diag.DestinationExists = Test-Path -LiteralPath $candidate -PathType Leaf
+        $diag.DestinationHashMatched = ($diag.DestinationExists -and
+            (Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash -eq $fileHash)
+        $diag.Windows = @(Read-PortableWindows $p)
         Stop-Process -Id $p.Id -ErrorAction SilentlyContinue
         throw 'Portable process did not close.'
     }
@@ -109,6 +170,11 @@ try {
     Write-Output 'Synthetic portable smoke passed; encrypted evidence stored.'
 } catch {
     # Never echo package paths, metadata or competitor results into CI logs.
+    $diag.Stage = $stage
+    $diag.ErrorKind = $_.Exception.GetType().Name
+    try {
+        if ($modulus) { Protect-Report $diag (Join-Path $PWD 'benchmark-report.encrypted') $modulus }
+    } catch { Write-Output 'Encrypted diagnostics were not produced.' }
     Write-Output "Portable smoke did not pass at stage: $stage"
     exit 1
 } finally {
