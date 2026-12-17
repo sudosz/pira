@@ -122,6 +122,36 @@ def normalize(text):
     return re.sub(r"[^a-z0-9]", "", text.casefold())
 
 
+def dark_controls(pixels, width, height):
+    """Return connected, filled dark controls, not individual text glyphs."""
+    dark = bytearray(value < 104 for value in pixels)
+    for index in range(len(dark)):
+        if not dark[index]:
+            continue
+        dark[index] = 0
+        queue = [index]
+        x0 = x1 = index % width
+        y0 = y1 = index // width
+        for pixel in queue:
+            y, x = divmod(pixel, width)
+            x0, x1 = min(x0, x), max(x1, x)
+            y0, y1 = min(y0, y), max(y1, y)
+            for neighbour in (
+                pixel - 1 if x else -1,
+                pixel + 1 if x + 1 < width else -1,
+                pixel - width if y else -1,
+                pixel + width if y + 1 < height else -1,
+            ):
+                if neighbour >= 0 and dark[neighbour]:
+                    dark[neighbour] = 0
+                    queue.append(neighbour)
+        span, rise = x1 - x0 + 1, y1 - y0 + 1
+        if (58 <= span <= 240 and 22 <= rise <= 54
+                and len(queue) >= span * rise * .60
+                and x0 > 0 and y0 > 0 and x1 < width - 1 and y1 < height - 1):
+            yield x0, y0, span, rise
+
+
 class Screen:
     SCALE = 3
 
@@ -176,9 +206,48 @@ class Screen:
                         break
         return sorted(set(boxes))
 
-    def want(self, phrase, *, duplicates=1, occurrence=0, click=False):
+    def inverted_footer_boxes(self, phrase):
+        # In the light theme the primary button has white text on a dark
+        # surface. Sparse full-window OCR can skip the entire dark island.
+        # Find actual controls in the footer and require an exact OCR match
+        # on each inverted crop. A missing button must still fail the test.
+        width, height = map(int, run(
+            "identify", "-format", "%w %h", str(self.image), capture_output=True, text=True
+        ).stdout.split())
+        x0, y0 = width // 2, max(0, height - 92)
+        span, rise = width - x0, height - y0
+        raw = run(
+            "convert", str(self.image), "-crop", f"{span}x{rise}+{x0}+{y0}",
+            "+repage", "-colorspace", "Gray", "-depth", "8", "gray:-", capture_output=True,
+        ).stdout
+        if len(raw) != span * rise:
+            raise RuntimeError("Unexpected footer screenshot geometry")
+        choices = []
+        crop = self.image.with_name("primary-ocr.png")
+        for x, y, w, h in dark_controls(raw, span, rise):
+            x, y = x + x0, y + y0
+            # Ignore the rounded corners (which are dark after inversion).
+            inset = 5
+            shape = f"{w - 2 * inset}x{h - 2 * inset}+{x + inset}+{y + inset}"
+            run("convert", str(self.image), "-crop", shape,
+                "+repage", "-background", "white", "-alpha", "remove", "-alpha", "off",
+                "-colorspace", "Gray", "-negate", "-normalize",
+                "-resize", f"{self.SCALE * 100}%", "-bordercolor", "white",
+                "-border", "12", str(crop))
+            text = run(
+                "tesseract", str(crop), "stdout", "--psm", "7",
+                capture_output=True, text=True, encoding="utf-8",
+            ).stdout.strip()
+            self.last_text.append(f"inverted footer: {text}")
+            if normalize(text) == normalize(phrase):
+                choices.append((y + h // 2, x + w // 2))
+        return sorted(choices)
+
+    def want(self, phrase, *, duplicates=1, occurrence=0, click=False, primary_footer=False):
         def locate():
             boxes = self.boxes(phrase)
+            if not boxes and primary_footer:
+                boxes = self.inverted_footer_boxes(phrase)
             return boxes[occurrence] if len(boxes) == duplicates else None
 
         try:
@@ -228,32 +297,39 @@ def exercise(binary, root, screenshots):
             window = wait_until(visible_window, "Pira Transfer did not open an X11 window")
             run("xdotool", "windowfocus", "--sync", window)
             screen = Screen(window, root / "screen.png")
-            screen.want("Verify only", click=True)
-            screen.want("First file")
-            screen.want("Second file")
-            screen.want("Choose file", duplicates=2, occurrence=0, click=True)
-            screen.want("first.txt")
-            screen.want("Choose file", duplicates=2, occurrence=1, click=True)
-            screen.want("equal.txt")
-            screen.want("Verify files", click=True)
-            screen.want("Files match")
-            if screenshots:
-                shutil.copyfile(screen.image, screenshots / "verify-match.png")
-            screen.want("Choose file", duplicates=2, occurrence=1, click=True)
-            screen.want("other.txt")
-            if screen.boxes("Files match"):
-                raise RuntimeError("Replacing the second input did not clear the stale result")
-            screen.want("Verify files", click=True)
-            screen.want("Files differ")
-            if screenshots:
-                shutil.copyfile(screen.image, screenshots / "verify-differ.png")
-            screen.want("Copy", click=True)
-            screen.want("Add folders")
-            chosen = [tuple(json.loads(row)) for row in (root / "picks.jsonl").read_text().splitlines()]
-            if chosen != PICKS:
-                raise RuntimeError(f"Expected the three private FileChooser picks; got {chosen!r}")
-            if fixture_state(fixtures) != before:
-                raise RuntimeError("Verify-only modified the synthetic fixture")
+            try:
+                screen.want("Verify only", click=True)
+                screen.want("First file")
+                screen.want("Second file")
+                screen.want("Choose file", duplicates=2, occurrence=0, click=True)
+                screen.want("first.txt")
+                screen.want("Choose file", duplicates=2, occurrence=1, click=True)
+                screen.want("equal.txt")
+                screen.want("Verify files", click=True, primary_footer=True)
+                screen.want("Files match")
+                if screenshots:
+                    shutil.copyfile(screen.image, screenshots / "verify-match.png")
+                screen.want("Choose file", duplicates=2, occurrence=1, click=True)
+                screen.want("other.txt")
+                if screen.boxes("Files match"):
+                    raise RuntimeError("Replacing the second input did not clear the stale result")
+                screen.want("Verify files", click=True, primary_footer=True)
+                screen.want("Files differ")
+                if screenshots:
+                    shutil.copyfile(screen.image, screenshots / "verify-differ.png")
+                screen.want("Copy", click=True)
+                screen.want("Add folders")
+                chosen = [tuple(json.loads(row)) for row in (root / "picks.jsonl").read_text().splitlines()]
+                if chosen != PICKS:
+                    raise RuntimeError(f"Expected the three private FileChooser picks; got {chosen!r}")
+                if fixture_state(fixtures) != before:
+                    raise RuntimeError("Verify-only modified the synthetic fixture")
+            except (RuntimeError, subprocess.SubprocessError):
+                if screenshots and screen.image.is_file():
+                    # Only the most recent successful capture of the private
+                    # synthetic window, never a host desktop or OCR derivative.
+                    shutil.copyfile(screen.image, screenshots / "verify-last.png")
+                raise
     print("Native Verify-only: match and same-size difference, old result cleared, fixture unchanged.")
 
 
