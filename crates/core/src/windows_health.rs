@@ -1,8 +1,8 @@
 //! Explicit Windows Storage provider snapshot. This is not a SMART probe.
 //!
 //! Each row comes from the same MSFT_PhysicalDisk CIM instance; no joins by
-//! number, friendly name, volume path or serial. The instance ID is validated
-//! for duplicates and discarded before this module returns its snapshot.
+//! number, friendly name, volume path or serial. A private, in-memory
+//! reference binds an optional reliability read to the selected instance.
 
 use serde::Deserialize;
 use std::{collections::HashSet, fmt};
@@ -74,8 +74,22 @@ impl OperationalState {
     }
 }
 
+/// A reviewed, local provider object; deliberately not printable or serializable.
+#[derive(Clone, Eq, PartialEq)]
+pub struct DiskReference {
+    id: String,
+    capacity_bytes: Option<u64>,
+}
+
+impl fmt::Debug for DiskReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DiskReference(..)")
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct DiskStatus {
+    reference: DiskReference,
     pub name: String,
     pub condition: Condition,
     pub operational_states: Vec<OperationalState>,
@@ -84,12 +98,38 @@ pub struct DiskStatus {
     pub capacity_bytes: Option<u64>,
 }
 
+impl DiskStatus {
+    #[cfg(windows)]
+    pub fn reference(&self) -> DiskReference {
+        self.reference.clone()
+    }
+}
+
+/// Optional counters reported by Windows Storage. Not a SMART health score.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Reliability {
+    pub temperature_celsius: Option<u8>,
+    pub power_on_hours: Option<u16>,
+    pub wear_percent: Option<u8>,
+}
+
+fn parse_reliability(data: &[u8]) -> Result<Reliability, StatusError> {
+    let mut report: Reliability =
+        serde_json::from_slice(data).map_err(|_| StatusError::InvalidResult)?;
+    // Display only an ordinary percentage; a missing value is not zero wear.
+    report.wear_percent = report.wear_percent.filter(|&value| value <= 100);
+    Ok(report)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatusError {
     Unavailable,
     PermissionDenied,
     TimedOut,
     InvalidResult,
+    UnconfirmedDisk,
+    NoCounters,
     ReadFailed,
 }
 
@@ -99,7 +139,11 @@ impl fmt::Display for StatusError {
             Self::Unavailable => "The Windows Storage provider is unavailable.",
             Self::PermissionDenied => "Windows did not give this account access to disk status.",
             Self::TimedOut => "Windows Storage did not respond in time.",
-            Self::InvalidResult => "Windows returned disk entries Pira couldn’t identify safely.",
+            Self::InvalidResult => "Windows returned an invalid disk report.",
+            Self::NoCounters => "Windows did not supply reliability counters for this disk.",
+            Self::UnconfirmedDisk => {
+                "The selected disk could not be confirmed. Refresh the disk list."
+            }
             Self::ReadFailed => "Windows Storage could not report disk status.",
         })
     }
@@ -129,7 +173,7 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
             if row.id.trim().is_empty()
                 || row.id.len() > MAX_ID_BYTES
                 || row.id.chars().any(char::is_control)
-                || !seen.insert(row.id)
+                || !seen.insert(row.id.clone())
             {
                 return Err(StatusError::InvalidResult);
             }
@@ -156,7 +200,12 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
                     operational_states.push(state);
                 }
             }
+            let capacity_bytes = row.capacity_bytes.filter(|bytes| *bytes > 0);
             Ok(DiskStatus {
+                reference: DiskReference {
+                    id: row.id,
+                    capacity_bytes,
+                },
                 name: if name.is_empty() {
                     "Unnamed disk".into()
                 } else {
@@ -171,7 +220,7 @@ fn parse_snapshot(data: &[u8]) -> Result<Vec<DiskStatus>, StatusError> {
                     Some(5) => Some(MediaKind::StorageClassMemory),
                     _ => None,
                 },
-                capacity_bytes: row.capacity_bytes.filter(|bytes| *bytes > 0),
+                capacity_bytes,
             })
         })
         .collect()
@@ -231,10 +280,61 @@ try {
 }
 "#;
 
+// Read only the reliability association of one exact, re-reviewed CIM object.
+// https://learn.microsoft.com/windows-hardware/drivers/storage/msft-physicaldisktostoragereliabilitycounter
+// https://learn.microsoft.com/windows-hardware/drivers/storage/msft-storagereliabilitycounter
+#[cfg(windows)]
+const RELIABILITY_QUERY: &str = r#"
+$ErrorActionPreference = 'Stop'
+$WarningPreference = 'SilentlyContinue'
+$ProgressPreference = 'SilentlyContinue'
+$PSModuleAutoloadingPreference = 'ModuleQualified'
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+try {
+    $disks = @(CimCmdlets\Get-CimInstance -Namespace 'Root\Microsoft\Windows\Storage' -ClassName 'MSFT_PhysicalDisk' -Property ObjectId,Size -OperationTimeoutSec 3 | Microsoft.PowerShell.Utility\Select-Object -First 65)
+    if ($disks.Count -gt 64) { exit 14 }
+    $matchesForId = @($disks | Where-Object { [string]$_.ObjectId -ceq $env:PIRA_STORAGE_OBJECT })
+    if ($matchesForId.Count -ne 1 -or $matchesForId[0].CimSystemProperties.ClassName -ine 'MSFT_PhysicalDisk') { exit 16 }
+    $disk = $matchesForId[0]
+    if (-not [string]::IsNullOrEmpty($env:PIRA_STORAGE_SIZE) -and ($null -eq $disk.Size -or [uint64]$disk.Size -ne [uint64]$env:PIRA_STORAGE_SIZE)) { exit 16 }
+    $counters = @(CimCmdlets\Get-CimAssociatedInstance -InputObject $disk -Association 'MSFT_PhysicalDiskToStorageReliabilityCounter' -ResultClassName 'MSFT_StorageReliabilityCounter' -OperationTimeoutSec 3 | Microsoft.PowerShell.Utility\Select-Object -First 2)
+    if ($counters.Count -eq 0) { exit 17 }
+    if ($counters.Count -ne 1 -or $counters[0].CimSystemProperties.ClassName -ine 'MSFT_StorageReliabilityCounter') { exit 14 }
+    $counter = $counters[0]
+    Microsoft.PowerShell.Utility\ConvertTo-Json -Compress -InputObject @{
+        temperature_celsius = $counter.Temperature
+        power_on_hours = $counter.PowerOnHours
+        wear_percent = $counter.Wear
+    }
+} catch {
+    $ex = $_.Exception
+    while ($null -ne $ex) {
+        if ($ex -is [UnauthorizedAccessException] -or ($ex -is [Microsoft.Management.Infrastructure.CimException] -and $ex.StatusCode -eq 'AccessDenied')) {
+            exit 13
+        }
+        $ex = $ex.InnerException
+    }
+    exit 15
+}
+"#;
+
 /// Read the Windows provider on demand, with the app's existing user token.
 /// It does not elevate, request permission, or run a self-test.
 #[cfg(windows)]
 pub fn read_snapshot() -> Result<Vec<DiskStatus>, StatusError> {
+    parse_snapshot(&run_query(QUERY, None)?)
+}
+
+/// Query one reviewed disk without raw-device access, elevation or retries.
+/// This is on demand only and may wake a sleeping device.
+#[cfg(windows)]
+pub fn read_reliability(disk: &DiskReference) -> Result<Reliability, StatusError> {
+    parse_reliability(&run_query(RELIABILITY_QUERY, Some(disk))?)
+}
+
+#[cfg(windows)]
+fn run_query(query: &str, disk: Option<&DiskReference>) -> Result<Vec<u8>, StatusError> {
     use std::{
         os::windows::process::CommandExt,
         path::{Component, PathBuf, Prefix},
@@ -266,14 +366,24 @@ pub fn read_snapshot() -> Result<Vec<DiskStatus>, StatusError> {
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            QUERY,
+            query,
         ])
         .current_dir(&system)
         .env("PATH", &system)
         .env("SystemRoot", &root)
         .env("WINDIR", &root)
         .env_remove("__COMPAT_LAYER")
+        .env_remove("PIRA_STORAGE_OBJECT")
+        .env_remove("PIRA_STORAGE_SIZE")
         .creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+
+    if let Some(disk) = disk {
+        command.env("PIRA_STORAGE_OBJECT", &disk.id).env(
+            "PIRA_STORAGE_SIZE",
+            disk.capacity_bytes
+                .map_or_else(String::new, |bytes| bytes.to_string()),
+        );
+    }
 
     let (output, code) = crate::smart::capture(&mut command, Duration::from_secs(8)).map_err(
         |error| match error {
@@ -284,9 +394,11 @@ pub fn read_snapshot() -> Result<Vec<DiskStatus>, StatusError> {
         },
     )?;
     match code {
-        0 => parse_snapshot(&output),
+        0 => Ok(output),
         13 => Err(StatusError::PermissionDenied),
         14 => Err(StatusError::InvalidResult),
+        16 => Err(StatusError::UnconfirmedDisk),
+        17 => Err(StatusError::NoCounters),
         _ => Err(StatusError::ReadFailed),
     }
 }
@@ -423,6 +535,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parse_snapshot(&oversized), Err(StatusError::InvalidResult));
+    }
+
+    #[test]
+    fn reliability_retains_reported_zero_and_omits_unknown_percentages() {
+        assert_eq!(
+            parse_reliability(br#"{"temperature_celsius":39,"power_on_hours":0,"wear_percent":0}"#),
+            Ok(Reliability {
+                temperature_celsius: Some(39),
+                power_on_hours: Some(0),
+                wear_percent: Some(0)
+            })
+        );
+        assert_eq!(
+            parse_reliability(br#"{"temperature_celsius":null,"wear_percent":255}"#),
+            Ok(Reliability {
+                temperature_celsius: None,
+                power_on_hours: None,
+                wear_percent: None
+            })
+        );
+        for malformed in [
+            br#"{"temperature_celsius":-1}"#.as_slice(),
+            br#"{"power_on_hours":65536}"#,
+            br#"{"wear_percent":"0"}"#,
+            br#"{"temperature_celsius":1,"temperature_celsius":2}"#,
+            br#"{"serial":"not a counter"}"#,
+        ] {
+            assert_eq!(
+                parse_reliability(malformed),
+                Err(StatusError::InvalidResult)
+            );
+        }
+    }
+
+    #[test]
+    fn twin_rows_have_distinct_hidden_references() {
+        let rows = parse_snapshot(br#"[{"id":"hidden-a","name":"Twin","capacity_bytes":99},{"id":"hidden-b","name":"Twin","capacity_bytes":99}]"#).unwrap();
+        assert_ne!(rows[0].reference, rows[1].reference);
+        assert!(!format!("{rows:?}").contains("hidden-"));
     }
 
     #[test]
