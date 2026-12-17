@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export LC_ALL=C
+script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd -- "$script/../.." && pwd)
 phase=${1:?supply a lifecycle phase}
 shift
 
@@ -9,7 +11,8 @@ installed() {
   [[ $(dpkg-query -W -f='${db:Status-Status}' pira 2>/dev/null || true) == installed ]]
 }
 disposable_root() {
-  [[ ${PIRA_TEST_DISPOSABLE:-} == 1 && $EUID == 0 ]] ||
+  [[ ${PIRA_TEST_DISPOSABLE:-} == 1 && $EUID == 0 &&
+     ( -f /.dockerenv || -f /run/.containerenv ) ]] ||
     fail 'Package-manager phases must run as root in the explicitly disposable CI container.'
   grep -Fxq 'ID=ubuntu' /etc/os-release &&
     grep -Fxq 'VERSION_ID="24.04"' /etc/os-release ||
@@ -25,6 +28,42 @@ fixture_env() {
   export XDG_RUNTIME_DIR="$fixture/runtime"
 }
 
+# This entry point expects a trusted unsigned build bundle, not a download
+# from an unverified source. Stage before verification; never hand APT the
+# original paths after validating different bytes.
+prepare_candidate() {
+  local directory=$1 commit=$2 version arch base name
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail 'Expected a full commit SHA.'
+  version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*\)"$/\1/p' "$root/Cargo.toml")
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]] || fail 'Expected an alpha workspace version.'
+  arch=$(dpkg --print-architecture)
+  case "$arch" in amd64|arm64) ;; *) fail "Unsupported machine architecture: $arch" ;; esac
+  base="pira-$version-linux-$arch"
+  work=$(mktemp -d -- /tmp/pira-install.XXXXXX)
+  trap 'rm -rf -- "$work"' EXIT
+  (
+    cd -- "$directory"
+    shopt -s dotglob nullglob
+    entries=(*)
+    [[ ${#entries[@]} == 5 ]] || fail 'Expected exactly five bundle files.'
+    for name in "$base.deb" "$base.tar.gz" BUILD-INFO.txt Pira-Source.tar.zst SHA256SUMS; do
+      [[ ! -L "$name" && -f "$name" && -s "$name" ]] || fail "Expected a nonempty regular file: $name"
+      [[ $(stat -c '%s' -- "$name") -le 1073741824 ]] || fail "Bundle file exceeds rehearsed size limit: $name"
+      cp --no-dereference --reflink=never -- "$name" "$work/$name"
+    done
+  )
+  bash "$script/verify-linux-inventory.sh" "$work" "$commit"
+  package="$work/$base.deb"
+  deb_version=${version/-alpha./~alpha.}
+  python3 "$root/scripts/release/deb_control.py" "$package"
+  [[ $(dpkg-deb --field "$package" Architecture) == "$arch" &&
+     $(dpkg-deb --field "$package" Version) == "$deb_version" ]] ||
+    fail 'Debian package does not match the reviewed architecture and workspace version.'
+  python3 "$script/verify-linux-payload.py" "$package" "$work/$base.tar.gz"
+  chmod 0600 "$work"/*
+  printf '%s\n' 'Reviewed the unsigned Debian package and portable payload without installing.'
+}
+
 desktop=/usr/share/applications/io.github.sudosz.pira.desktop
 icon=/usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg
 case "$phase" in
@@ -37,31 +76,31 @@ case "$phase" in
     printf 'fixture' > "$fixture/scan/report.txt"
     (cd "$HOME" && sha256sum .config/pira/appearance.json) > "$fixture/preferences.sha256"
     ;;
-  install)
-    disposable_root
-    directory=${1:?supply the verified artifact directory}
-    commit=${2:?supply exact commit}
-    bash "$(dirname -- "${BASH_SOURCE[0]}")/verify-linux-inventory.sh" "$directory" "$commit"
-    cd -- "$directory"
-    shopt -s nullglob
-    packages=(./*.deb)
-    [[ ${#packages[@]} == 1 ]] || fail 'Expected exactly one .deb.'
-    [[ $(dpkg-deb --field "${packages[0]}" Package) == pira ]] || fail 'Unexpected package name.'
-    [[ $(dpkg-deb --field "${packages[0]}" Architecture) == "$(dpkg --print-architecture)" ]] ||
-      fail 'Package and container architectures do not match.'
+  review|install)
+    [[ "$phase" != install ]] || disposable_root
+    [[ $# == 2 ]] || fail 'Usage: verify-linux-install.sh review|install BUNDLE COMMIT'
+    prepare_candidate "$1" "$2"
+    [[ "$phase" != review ]] || exit 0
     if installed || [[ -e /usr/bin/pira || -e /usr/bin/pira-desktop || -e "$desktop" || -e "$icon" ]]; then
       fail 'The disposable environment already contains Pira.'
     fi
     # Use APT's normal dependency/recommendation resolver. No test-only GUI
     # packages are installed before checking the resolved runtime and CLI.
     apt-get update
-    apt-get -y install "$(realpath -- "${packages[0]}")"
+    # APT's _apt account needs read access to the already verified .deb,
+    # but no non-root user can write it or its parent directories.
+    chmod 0711 "$work"
+    chmod 0644 "$package"
+    apt-get -y --no-remove install "$package"
     installed || fail 'APT did not install the Pira package.'
-    [[ $(dpkg-query -W -f='${Version}' pira) == "$(dpkg-deb --field "${packages[0]}" Version)" ]] ||
+    [[ $(dpkg-query -W -f='${Version}' pira) == "$deb_version" ]] ||
       fail 'APT installed a different Pira version.'
+    dpkg-deb --fsys-tarfile "$package" > "$work/payload.tar"
     for path in /usr/bin/pira /usr/bin/pira-desktop "$desktop" "$icon"; do
-      [[ -f "$path" ]] || fail "Missing installed file: $path"
+      [[ -f "$path" && ! -L "$path" ]] || fail "Missing installed file: $path"
       dpkg-query -S "$path" | grep -Fx "pira: $path"
+      tar -xOf "$work/payload.tar" ".$path" | cmp -s -- - "$path" ||
+        fail "Installed bytes do not match package: $path"
     done
     for binary in /usr/bin/pira /usr/bin/pira-desktop; do
       dependencies=$(ldd "$binary")

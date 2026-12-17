@@ -45,6 +45,20 @@ python3 scripts/release/prepare-linux-deb.py \
 
 The preparer checks that the approved inventory binds both the explicit package and BUILD-INFO.txt, that the lockfile bytes match the recorded digest, and that the build and native package identities agree. It does not read or verify the other listed artifacts, create a signing key, sign, publish, install, or contact GitHub. Older BUILD-INFO.txt files without a lockfile digest still work with the existing CI checks but are ineligible for this signing handoff. Rebuild rather than editing historical evidence.
 
+## Rehearse the unsigned Linux package
+
+Once you have a complete bundle from a trusted build run and its exact checkout, run
+`bash scripts/ci/verify-linux-install.sh review "$bundle" "$commit"` without root.
+It stages a private copy, checks the unsigned inventory and build identity, rejects
+Debian hooks, and compares the Debian and portable payloads, including checked-in
+notices and desktop assets. It does not install, execute or authenticate the software.
+The clean Ubuntu 24.04 APT rehearsal repeats this review on its own staged bytes
+and compares the installed executables and desktop entry/icon to the same package.
+
+Run `python3 scripts/ci/test-verify-linux-install.py` for the synthetic preflight
+fixtures. The actual APT install, launcher and purge phases still need an
+explicitly disposable Ubuntu 24.04 container.
+
 ## Before a real release
 
 - Approve and protect a release identity and its key distribution, rotation and revocation procedures. Test fixture keys are not production identities.
