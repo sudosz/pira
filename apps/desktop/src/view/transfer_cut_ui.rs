@@ -185,6 +185,56 @@ impl TransferWindow {
         cx.notify();
     }
 
+    pub(super) fn cut_footer(&self, row: Div, p: Palette, cx: &Context<Self>) -> Div {
+        if self.busy() {
+            return row;
+        }
+        if self.cut.reviewed.is_some() {
+            row.child(button(
+                "cut-edit",
+                "Edit selection",
+                p,
+                false,
+                |this, _, _, cx| {
+                    this.cut.reviewed = None;
+                    cx.notify();
+                },
+                cx,
+            ))
+            .child(button(
+                "cut-approve",
+                "Move file",
+                p,
+                true,
+                |this, _, _, cx| this.apply_cut(cx),
+                cx,
+            ))
+        } else if self.cut.undo_reviewed {
+            row.child(button(
+                "cut-undo",
+                "Restore file",
+                p,
+                true,
+                |this, _, _, cx| this.undo_cut(cx),
+                cx,
+            ))
+        } else if self.cut.receipt.is_none()
+            && self.cut.source.is_some()
+            && self.cut.destination.is_some()
+        {
+            row.child(button(
+                "cut-review",
+                "Review move",
+                p,
+                true,
+                |this, _, _, cx| this.review_cut(cx),
+                cx,
+            ))
+        } else {
+            row
+        }
+    }
+
     pub(super) fn cut_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let path = |value: &Option<PathBuf>| {
             value
@@ -198,7 +248,7 @@ impl TransferWindow {
                 p.muted,
             )),
         );
-        if state.receipt.is_none() {
+        if state.receipt.is_none() && state.reviewed.is_none() {
             content = content.child(
                 panel(p)
                     .child(selected_row("FILE", path(&state.source), p))
@@ -227,22 +277,7 @@ impl TransferWindow {
                                     false,
                                     |this, _, _, cx| this.pick_cut_path(true, cx),
                                     cx,
-                                ))
-                                .when(
-                                    state.source.is_some()
-                                        && state.destination.is_some()
-                                        && state.reviewed.is_none(),
-                                    |row| {
-                                        row.child(button(
-                                            "cut-review",
-                                            "Review move",
-                                            p,
-                                            true,
-                                            |this, _, _, cx| this.review_cut(cx),
-                                            cx,
-                                        ))
-                                    },
-                                ),
+                                )),
                         )
                     }),
             );
@@ -267,14 +302,6 @@ impl TransferWindow {
                     .child(label(
                         "The file will leave its original folder. No existing file is replaced.",
                         p.muted,
-                    ))
-                    .child(button(
-                        "cut-approve",
-                        "Move file",
-                        p,
-                        true,
-                        |this, _, _, cx| this.apply_cut(cx),
-                        cx,
                     )),
             );
         }
@@ -315,20 +342,10 @@ impl TransferWindow {
                             &observation.destination
                         }),
                         p,
-                    ))
-                    .when(reviewing_undo && !state.busy, |body| {
-                        body.child(button(
-                            "cut-undo",
-                            "Restore file",
-                            p,
-                            true,
-                            |this, _, _, cx| this.undo_cut(cx),
-                            cx,
-                        ))
-                    }),
+                    )),
             );
         }
-        if state.receipt.is_some() && !state.busy {
+        if state.receipt.is_some() && !state.busy && !state.undo_reviewed {
             let undo_available = state
                 .observation
                 .as_ref()

@@ -1214,6 +1214,11 @@ impl Render for TransferWindow {
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .child(label(footer, p.muted).flex_1().min_w_0())
+                    .when(self.cut_selected(), |row| {
+                        #[cfg(target_os = "linux")]
+                        let row = self.cut_footer(row, p, cx);
+                        row
+                    })
                     .when(
                         (running.is_some() && !cancelling)
                             || (self.verify_job.is_some() && !verify_cancelling),

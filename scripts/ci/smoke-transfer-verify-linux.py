@@ -406,21 +406,21 @@ def exercise_cut(screen, fixtures, root, screenshots):
     screen.want("Move one file")
     screen.want("Choose file", click=True)
     screen.want("Choose folder", click=True)
-    screen.want("Review move", click=True, main_control=True)
-    screen.want("Move file", main_control=True)
+    screen.want("Review move", click=True, primary_footer=True)
+    screen.want("Move file", primary_footer=True)
     if target.exists() or original.read_bytes() != b"alpha":
         raise RuntimeError("Review modified the original or destination")
-    screen.want("Move file", click=True, main_control=True)
+    screen.want("Move file", click=True, primary_footer=True)
     screen.want("File moved")
     if original.exists() or target.read_bytes() != b"alpha" or target.stat().st_ino != inode:
         raise RuntimeError("Move did not retain the exact original inode and bytes")
     if screenshots:
         shutil.copyfile(screen.image, screenshots / "cut-moved.png")
     screen.want("Review undo", click=True)
-    screen.want("Restore file", main_control=True)
+    screen.want("Restore file", primary_footer=True)
     if original.exists() or target.read_bytes() != b"alpha":
         raise RuntimeError("Review undo restored before approval")
-    screen.want("Restore file", click=True, main_control=True)
+    screen.want("Restore file", click=True, primary_footer=True)
     screen.want("File restored")
     if target.exists() or original.read_bytes() != b"alpha" or original.stat().st_ino != inode:
         raise RuntimeError("Explicit undo did not restore the exact original")
