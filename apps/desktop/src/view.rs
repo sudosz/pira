@@ -2649,13 +2649,6 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
     let current = path.map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
     let current = typography::path_label(&current);
     folder_toolbar(this, p, cx)
-        .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {
-            if this.folder_path.as_deref().and_then(Path::parent).is_some() {
-                window.focus(&this.focus, cx);
-                this.files_folder_up(cx);
-            }
-            cx.stop_propagation();
-        }))
         .when(path.and_then(Path::parent).is_some(), |bar| {
             bar.child(action(
                 "files-folder-up",
@@ -3964,8 +3957,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &FocusFileSearch, window, cx| {
                 window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
             }))
-            .on_action(cx.listener(|this, _: &GoToParentFolder, _, cx| {
+            .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {
+                if this.page != Page::Files
+                    || this.folder_path.as_deref().and_then(Path::parent).is_none()
+                {
+                    return;
+                }
+                if !this.file_query.read(cx).focus_handle(cx).is_focused(window) {
+                    window.focus(&this.focus, cx);
+                }
                 this.files_folder_up(cx);
+                cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &GoBackInFiles, window, cx| {
                 step_file_history(this, FolderStep::Back, window, cx);
