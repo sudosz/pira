@@ -197,7 +197,7 @@ fn contains_nul(raw: &[u8]) -> bool {
 
 #[cfg(windows)]
 fn contains_nul(raw: &[u8]) -> bool {
-    raw.as_chunks::<2>().0.iter().any(|pair| *pair == [0, 0])
+    raw.as_chunks::<2>().0.contains(&[0, 0])
 }
 
 fn os_string(raw: Vec<u8>) -> io::Result<OsString> {
