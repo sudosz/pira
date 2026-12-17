@@ -144,7 +144,10 @@ a newer snapshot can be incomplete. Keep a known-good backup until you verify
 that the newer one restores everything you need. Run the preview when the
 repository is idle so its view is current.
 
-To review the next seven dates for a daily backup, run
+In **Backups**, select **Schedule preview** and enter a time, fixed UTC offset,
+and weekdays to see seven future runs in both local time and UTC. This does not
+require a repository and does not start a backup or configure a timer. For the
+same daily preview in the CLI, run
 `pira backup-schedule-preview --at 02:00 --utc-offset +03:30`. This is a
 calendar preview only. It does not need a repository or password, configure
 a scheduler, or start a backup. The offset is fixed and does not follow

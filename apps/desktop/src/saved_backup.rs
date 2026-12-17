@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod schedule;
+
 pub const PAGE_SIZE: usize = 8;
 pub const RETENTION_PRESETS: [(u16, &str, &str); 3] = [
     (1, "backup-retention-1", "Keep latest 1"),
@@ -182,6 +184,7 @@ pub struct SavedBackup {
     pub target: Entity<SearchInput>,
     pub source: Entity<SearchInput>,
     pub creating: bool,
+    pub schedule: schedule::Draft,
     pub retention_open: bool,
     pub retention: Option<RetentionPreview>,
     create_review: Option<CreateReview>,
@@ -210,6 +213,7 @@ impl SavedBackup {
             target,
             source,
             creating: false,
+            schedule: schedule::Draft::new(dark, cx),
             retention_open: false,
             retention: None,
             create_review: None,
@@ -241,6 +245,7 @@ impl SavedBackup {
         self.review = None;
         self.create_review = None;
         self.check_review = None;
+        self.schedule.close();
         self.retention_open = false;
         self.retention = None;
     }
@@ -318,12 +323,43 @@ fn check_notice(result: io::Result<()>) -> &'static str {
 }
 
 impl Workspace {
+    pub fn open_backup_schedule(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.check_review.is_some()
+            || model.creating
+            || model.retention_open
+            || model.schedule.open
+        {
+            return;
+        }
+        model.notice = None;
+        model.schedule.open = true;
+        cx.notify();
+    }
+
+    pub fn preview_backup_schedule(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page == Page::Backups
+            && model.schedule.open
+            && model.busy.is_none()
+            && !self.picker_open
+        {
+            model.schedule.preview(cx);
+            cx.notify();
+        }
+    }
+
     pub fn choose_backup_location(&mut self, location: Location, cx: &mut Context<Self>) {
         if self.picker_open
             || self.saved_backup.busy.is_some()
             || self.saved_backup.review.is_some()
             || self.saved_backup.create_review.is_some()
             || self.saved_backup.check_review.is_some()
+            || self.saved_backup.schedule.open
             || self.saved_backup.retention_open
             || (location == Location::Source) != self.saved_backup.creating
         {
@@ -389,6 +425,7 @@ impl Workspace {
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
+            || model.schedule.open
             || model.retention_open
         {
             return;
@@ -430,6 +467,7 @@ impl Workspace {
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
+            || model.schedule.open
             || model.retention_open
             || model.repository.is_none()
             || model.password.is_none()
@@ -499,6 +537,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.schedule.open
             || model.retention_open
             || model.creating
         {
@@ -559,6 +598,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.schedule.open
             || model.retention_open
             || model.repository.is_none()
             || model.password.is_none()
@@ -640,6 +680,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.schedule.open
             || model.retention_open
             || model.creating
         {

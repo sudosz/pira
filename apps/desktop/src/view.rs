@@ -1597,9 +1597,80 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     body
 }
 
+fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::saved_backup::schedule::DAYS;
+    let draft = &this.saved_backup.schedule;
+    let mut days = div().flex().flex_wrap().gap_2();
+    for (index, (_, name)) in DAYS.into_iter().enumerate() {
+        days = days.child(action(
+            ("backup-schedule-day", index),
+            name,
+            p,
+            draft.days[index],
+            move |this, _, _, cx| {
+                if this.saved_backup.schedule.open {
+                    this.saved_backup.schedule.toggle(index);
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+    }
+    let mut card = panel(p)
+        .child(heading("Schedule preview", p))
+        .child(label(
+            "Preview seven future runs at a fixed UTC offset. Daylight-saving changes do not apply; no timer is installed and no backup starts here.",
+            p.muted,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_3()
+                .child(div().flex_1().min_w(px(140.)).child(label("TIME · 24-HOUR", p.dim)).child(draft.at.clone()))
+                .child(div().flex_1().min_w(px(140.)).child(label("FIXED UTC OFFSET", p.dim)).child(draft.offset.clone())),
+        )
+        .child(label("REPEAT ON", p.dim))
+        .child(days)
+        .child(div().flex().flex_wrap().gap_2()
+            .child(action("backup-schedule-preview", "Preview next 7 runs", p, true,
+                |this, _, _, cx| this.preview_backup_schedule(cx), cx))
+            .child(action("backup-schedule-close", "Back to backups", p, false,
+                |this, _, _, cx| { this.saved_backup.schedule.close(); cx.notify(); }, cx)));
+    match &draft.preview {
+        Some(Ok(runs)) => {
+            let schedule_row = |local, utc, color| {
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_3()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .child(div().flex_1().min_w(px(210.)).child(label(local, color)))
+                    .child(div().flex_1().min_w(px(160.)).child(label(utc, color)))
+            };
+            card = card.child(schedule_row(
+                "LOCAL TIME".to_owned(),
+                "UTC".to_owned(),
+                p.dim,
+            ));
+            for run in runs {
+                card = card.child(schedule_row(run.local.clone(), run.utc.clone(), p.text));
+            }
+        }
+        Some(Err(error)) => card = card.child(label(error.clone(), p.text)),
+        None => {}
+    }
+    card
+}
+
 fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::saved_backup::{Location, PAGE_SIZE, RETENTION_PRESETS};
     let model = &this.saved_backup;
+    if model.schedule.open {
+        return backup_schedule_panel(this, p, cx);
+    }
     let ready = !this.picker_open && model.busy.is_none();
     let editable = ready
         && model.review_target().is_none()
@@ -1647,6 +1718,14 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                         p,
                         false,
                         |this, _, _, cx| this.choose_backup_location(Location::Password, cx),
+                        cx,
+                    ))
+                    .child(action(
+                        "backup-schedule-open",
+                        "Schedule preview",
+                        p,
+                        false,
+                        |this, _, _, cx| this.open_backup_schedule(cx),
                         cx,
                     ))
                     .when(

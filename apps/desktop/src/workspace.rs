@@ -1288,6 +1288,8 @@ impl Workspace {
             &self.organizer.first,
             &self.saved_backup.target,
             &self.saved_backup.source,
+            &self.saved_backup.schedule.at,
+            &self.saved_backup.schedule.offset,
             #[cfg(target_os = "linux")]
             &self.smart_input,
             #[cfg(target_os = "linux")]
