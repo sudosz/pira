@@ -142,6 +142,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/downloaded"
           bash "$GITHUB_WORKSPACE/scripts/ci/verify-linux-inventory.sh" "$PWD" "$GITHUB_SHA"
+          python3 "$GITHUB_WORKSPACE/scripts/release/deb_control.py" ./*.deb
           bash "$GITHUB_WORKSPACE/scripts/ci/linux-deps.sh" consumer "$PWD"
       - name: Verify layout, hashes and native smoke test
         run: bash scripts/ci/verify-linux-package.sh "$RUNNER_TEMP/downloaded" "$GITHUB_SHA"

@@ -64,6 +64,7 @@ class ReleaseVerification(unittest.TestCase):
             "Description: Synthetic release verification fixture\n",
             encoding="utf-8",
         )
+        (stage / "DEBIAN" / "control").chmod(0o644)
         run("dpkg-deb", "--root-owner-group", "--build", stage, self.artifact)
 
     def sign(self, key=None):
@@ -183,6 +184,17 @@ class ReleaseVerification(unittest.TestCase):
 
     def test_signed_candidate_verifies(self):
         self.verify()
+
+    def test_signed_package_with_maintainer_hook_is_rejected_before_install(self):
+        hook = self.root / "pkg" / "DEBIAN" / "postinst"
+        hook.write_text("#!/bin/sh\nexit 0\n", encoding="ascii")
+        hook.chmod(0o755)
+        self.build_package()
+        self.release["sha256"] = self.sha(self.artifact)
+        self.release["size_bytes"] = self.artifact.stat().st_size
+        self.write_signed()
+        self.verify("unexpected Debian control member")
+        self.prepare(self.handoff(), "unexpected Debian control member")
 
     def test_unsigned_or_changed_manifest_is_rejected(self):
         original = self.signature.read_bytes()

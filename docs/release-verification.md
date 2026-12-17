@@ -17,7 +17,7 @@ The manifest is a UTF-8 JSON object with exactly these fields:
 | `sha256` | 64-character lowercase SHA-256 of the exact package bytes |
 | `size_bytes` | Exact positive size in bytes, capped at 1 GiB |
 
-The detached signature is the raw 64-byte Ed25519 signature over the exact manifest bytes. No reformatting is permitted after signing. The verifier checks the key pin and signature before reading the package, then hashes a private snapshot and checks its Debian name, version and architecture. It does not treat a successful check as approval to install. A future installer must consume the same verified bytes from its own private staging area, not reopen a mutable user path after verification.
+The detached signature is the raw 64-byte Ed25519 signature over the exact manifest bytes. No reformatting is permitted after signing. The verifier checks the key pin and signature before reading the package, then hashes a private snapshot and checks its Debian name, version and architecture. It also refuses package hooks, triggers, unapproved dependency relations and other unexpected control entries or fields. The unsigned Linux package rehearsal uses the same metadata guard. It does not treat a successful check as approval to install. A future installer must consume the same verified bytes from its own private staging area, not reopen a mutable user path after verification.
 
 For a candidate whose trust inputs have already been approved, run:
 

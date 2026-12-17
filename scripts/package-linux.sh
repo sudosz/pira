@@ -63,6 +63,7 @@ Homepage: https://github.com/sudosz/pira
 Description: Native storage workspace (alpha)
  Scan and compare files without automatic cleanup or telemetry.
 EOF
+chmod 0644 "$stage/DEBIAN/control"
 dpkg-deb --root-owner-group --build "$stage" "$work/$release_id.deb"
 (
   cd "$work"

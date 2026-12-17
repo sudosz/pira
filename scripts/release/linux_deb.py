@@ -5,6 +5,9 @@ import os
 import re
 import stat
 import subprocess
+import tarfile
+
+from deb_control import check_package_control
 
 SCHEMA = "pira.release.v1"
 REPOSITORY = "sudosz/pira"
@@ -88,4 +91,8 @@ def check_package(work, artifact, digest, version, expected_size=None):
         "Debian package name, version, or architecture differs",
     )
 
+    try:
+        check_package_control(snapshot)
+    except tarfile.TarError as error:
+        raise ValueError("invalid Debian control archive") from error
     return size
