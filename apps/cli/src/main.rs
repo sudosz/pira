@@ -229,6 +229,18 @@ enum Command {
         /// Explicitly move using the token from a fresh review.
         #[arg(long)]
         approve: Option<String>,
+        /// Record a durable receipt; limited to private folders and one file up to 16 MiB without extra hard links.
+        #[arg(long)]
+        with_receipt: bool,
+    },
+    /// Inspect a Linux move receipt; explicit undo requires a fresh approval token.
+    MoveReceipt {
+        source_directory: PathBuf,
+        destination_directory: PathBuf,
+        receipt: String,
+        /// Restore the original name without overwriting anything.
+        #[arg(long)]
+        undo: Option<String>,
     },
     /// Export exact absolute paths to stdout; no copying or filesystem review.
     TransferPlan {
@@ -425,6 +437,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Copy { .. }
         | Command::CopyFiles { .. }
         | Command::MoveFile { .. }
+        | Command::MoveReceipt { .. }
         | Command::TransferPlan { .. }
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => run_transfer(command),
@@ -471,14 +484,31 @@ fn run_transfer(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             source,
             destination_directory,
             approve,
+            with_receipt,
         } => {
-            let result = transfer::move_file(&source, &destination_directory, approve.as_deref())?;
+            let move_one = if with_receipt {
+                transfer::move_file_recorded
+            } else {
+                transfer::move_file
+            };
+            let result = move_one(&source, &destination_directory, approve.as_deref())?;
             if approve.is_some() {
                 complete = result["same_file_identity_confirmed"].as_bool() == Some(true)
                     && result["both_directories_synced"].as_bool() == Some(true);
             }
             result
         }
+        Command::MoveReceipt {
+            source_directory,
+            destination_directory,
+            receipt,
+            undo,
+        } => transfer::move_receipt(
+            &source_directory,
+            &destination_directory,
+            &receipt,
+            undo.as_deref(),
+        )?,
         Command::TransferPlan {
             destination_directory,
             sources,
@@ -564,6 +594,7 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Copy { .. }
         | Command::CopyFiles { .. }
         | Command::MoveFile { .. }
+        | Command::MoveReceipt { .. }
         | Command::TransferPlan { .. }
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => {

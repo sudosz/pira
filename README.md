@@ -113,7 +113,25 @@ without changing either folder. Review the paths, then repeat with
 `--approve TOKEN` to perform one atomic no-overwrite rename. Both folders must
 be private to your account and on the same supported local filesystem. Pira
 does not fall back to copying and deleting the original. This is a CLI-only
-first step, not desktop Cut, a batch move, or a crash-recovery journal.
+operation, not desktop Cut or a batch move.
+
+For a recoverable move of one owned regular file up to 16 MiB with no extra
+links, add `--with-receipt` to both the review and the approved move. Pira
+writes a private journal in the source folder only after approval. Inspect or
+undo using the exact two folders and the receipt ID:
+
+```sh
+pira move-receipt /private/source /private/destination RECEIPT
+pira move-receipt /private/source /private/destination RECEIPT --undo UNDO_APPROVAL
+```
+
+Inspecting makes no changes. Undo needs fresh approval, an unchanged matching
+payload, and a free original name. An interrupted move or undo can leave an
+unconfirmed receipt; Pira does not infer completion or automatically roll
+back. Use trusted, owner-only folders; do not modify these names concurrently
+with a move. The operation locks out other Pira moves, not arbitrary programs
+running as your account. Hidden folders and recovery stores are excluded.
+Keep the journal and original folders in place.
 
 ### Back up and restore locally
 

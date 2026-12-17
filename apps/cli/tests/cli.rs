@@ -1363,3 +1363,97 @@ fn cli_verify_files_reports_match_or_difference_without_writing() {
     assert_eq!(fs::read(&right).unwrap(), b"xyz");
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_recorded_move_requires_fresh_no_overwrite_undo() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let fixture = tempfile::Builder::new()
+        .prefix("pira-receipt-cli-fixture-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let from = root.join("first");
+    let to = root.join("second");
+    for folder in [&from, &to] {
+        fs::DirBuilder::new().mode(0o700).create(folder).unwrap();
+    }
+    let source = from.join("گزارش.txt");
+    let target = to.join("گزارش.txt");
+    fs::write(&source, b"one file to move and restore").unwrap();
+    let stamp = fs::metadata(&source).unwrap();
+    let show = || {
+        json(run(&[
+            "move-file",
+            path(&source),
+            path(&to),
+            "--with-receipt",
+        ]))
+    };
+    let review = show();
+    let approval = review["approval"].as_str().unwrap();
+    assert_eq!(review["state"], "review");
+    assert_eq!(fs::read_dir(&from).unwrap().count(), 1);
+    assert!(!target.exists());
+    // A token for journal-backed moves is never valid for the plain command.
+    assert!(
+        !run(&["move-file", path(&source), path(&to), "--approve", approval])
+            .status
+            .success()
+    );
+    let moved = json(run(&[
+        "move-file",
+        path(&source),
+        path(&to),
+        "--with-receipt",
+        "--approve",
+        approval,
+    ]));
+    assert_eq!(moved["state"], "moved");
+    let id = moved["receipt"].as_str().unwrap();
+    let args = ["move-receipt", path(&from), path(&to), id];
+    let inspect = || json(run(&args));
+    assert!(!source.exists());
+    assert_eq!(fs::metadata(&target).unwrap().ino(), stamp.ino());
+    assert_eq!(inspect()["state"], "moved");
+    let seen = inspect();
+    let undo = seen["undo_approval"].as_str().unwrap();
+    let journal = from.join(".pira-transfer-move");
+    assert_eq!(fs::read_dir(&journal).unwrap().count(), 2);
+    let unrelated = root.join("unrelated");
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&unrelated)
+        .unwrap();
+    assert!(
+        !run(&["move-receipt", path(&from), path(&unrelated), id])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read_dir(&journal).unwrap().count(), 2);
+    assert!(
+        !run(&["move-receipt", path(&to), path(&from), id])
+            .status
+            .success()
+    );
+    fs::write(&source, b"occupied original").unwrap();
+    assert_eq!(inspect()["state"], "undo_blocked_original_occupied");
+    let applied = |token| run(&[args[0], args[1], args[2], args[3], "--undo", token]);
+    assert!(!applied(undo).status.success());
+    assert_eq!(fs::read(&source).unwrap(), b"occupied original");
+    assert_eq!(fs::read(&target).unwrap(), b"one file to move and restore");
+
+    // Move only the disposable collision fixture aside; original name is now free.
+    fs::rename(&source, from.join("occupant.txt")).unwrap();
+    let seen = inspect();
+    let fresh = seen["undo_approval"].as_str().unwrap();
+    assert_eq!(json(applied(fresh))["state"], "restored");
+    assert_eq!(fs::metadata(&source).unwrap().ino(), stamp.ino());
+    assert_eq!(fs::read(&source).unwrap(), b"one file to move and restore");
+    assert_eq!(
+        fs::read(from.join("occupant.txt")).unwrap(),
+        b"occupied original"
+    );
+    assert!(!target.exists());
+    assert!(inspect()["undo_approval"].is_null());
+}
