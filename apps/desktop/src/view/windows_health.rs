@@ -96,10 +96,10 @@ fn condition_text(condition: Condition) -> &'static str {
     }
 }
 
-fn counter_text(value: &Result<Reliability, StatusError>) -> String {
+fn counter_rows(value: &Result<Reliability, StatusError>) -> Vec<String> {
     let n = match value {
         Ok(report) => report,
-        Err(error) => return format!("Counters unavailable: {error}"),
+        Err(error) => return vec![format!("Counters unavailable: {error}")],
     };
     // Keep unavailable data explicit and separate from the condition verdict.
     let mut parts = Vec::new();
@@ -112,11 +112,28 @@ fn counter_text(value: &Result<Reliability, StatusError>) -> String {
     if let Some(value) = n.wear_percent {
         parts.push(format!("Reported wear: {value}%"));
     }
-    if parts.is_empty() {
-        "Windows did not report any of these counters.".into()
-    } else {
-        parts.join(" · ")
+    if parts.is_empty()
+        && n.read_errors_uncorrected.is_none()
+        && n.write_errors_uncorrected.is_none()
+    {
+        return vec!["Windows did not report any of these counters.".into()];
     }
+    let mut rows = Vec::new();
+    if !parts.is_empty() {
+        rows.push(parts.join(" · "));
+    }
+    let count = |value: Option<u64>| {
+        value.map_or_else(|| "not reported".to_owned(), |value| value.to_string())
+    };
+    rows.push(format!(
+        "Uncorrected read errors: {}",
+        count(n.read_errors_uncorrected)
+    ));
+    rows.push(format!(
+        "Uncorrected write errors: {}",
+        count(n.write_errors_uncorrected)
+    ));
+    rows
 }
 
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -182,7 +199,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                             })
                             .when_some(
                                 state.reliability.get(index).and_then(Option::as_ref),
-                                |card, report| card.child(label(counter_text(report), p.text)),
+                                |card, report| {
+                                    card.children(
+                                        counter_rows(report)
+                                            .into_iter()
+                                            .map(|row| label(row, p.text)),
+                                    )
+                                },
                             )
                             .child(if state.pending_reliability == Some(index) {
                                 div().child(label("Reading Windows counters…", p.muted))
@@ -203,4 +226,27 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         }
     }
     card
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counter_rows_do_not_conflate_missing_errors_with_reported_zero() {
+        let rows = counter_rows(&Ok(Reliability {
+            temperature_celsius: None,
+            power_on_hours: None,
+            wear_percent: None,
+            read_errors_uncorrected: Some(0),
+            write_errors_uncorrected: None,
+        }));
+        assert_eq!(
+            rows,
+            [
+                "Uncorrected read errors: 0",
+                "Uncorrected write errors: not reported"
+            ]
+        );
+    }
 }

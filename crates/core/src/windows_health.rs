@@ -112,6 +112,10 @@ pub struct Reliability {
     pub temperature_celsius: Option<u8>,
     pub power_on_hours: Option<u16>,
     pub wear_percent: Option<u8>,
+    /// Provider-reported count of read errors not corrected by the device.
+    pub read_errors_uncorrected: Option<u64>,
+    /// Provider-reported count of write errors not corrected by the device.
+    pub write_errors_uncorrected: Option<u64>,
 }
 
 fn parse_reliability(data: &[u8]) -> Result<Reliability, StatusError> {
@@ -306,6 +310,8 @@ try {
         temperature_celsius = $counter.Temperature
         power_on_hours = $counter.PowerOnHours
         wear_percent = $counter.Wear
+        read_errors_uncorrected = $counter.ReadErrorsUncorrected
+        write_errors_uncorrected = $counter.WriteErrorsUncorrected
     }
 } catch {
     $ex = $_.Exception
@@ -544,7 +550,9 @@ mod tests {
             Ok(Reliability {
                 temperature_celsius: Some(39),
                 power_on_hours: Some(0),
-                wear_percent: Some(0)
+                wear_percent: Some(0),
+                read_errors_uncorrected: None,
+                write_errors_uncorrected: None,
             })
         );
         assert_eq!(
@@ -552,7 +560,9 @@ mod tests {
             Ok(Reliability {
                 temperature_celsius: None,
                 power_on_hours: None,
-                wear_percent: None
+                wear_percent: None,
+                read_errors_uncorrected: None,
+                write_errors_uncorrected: None,
             })
         );
         for malformed in [
@@ -561,6 +571,38 @@ mod tests {
             br#"{"wear_percent":"0"}"#,
             br#"{"temperature_celsius":1,"temperature_celsius":2}"#,
             br#"{"serial":"not a counter"}"#,
+        ] {
+            assert_eq!(
+                parse_reliability(malformed),
+                Err(StatusError::InvalidResult)
+            );
+        }
+    }
+
+    #[test]
+    fn uncorrected_errors_preserve_exact_counts_and_distinguish_unavailable() {
+        let counters = parse_reliability(
+            br#"{"read_errors_uncorrected":9007199254740993,"write_errors_uncorrected":0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            counters.read_errors_uncorrected,
+            Some(9_007_199_254_740_993)
+        );
+        assert_eq!(counters.write_errors_uncorrected, Some(0));
+        assert_eq!(counters.wear_percent, None);
+
+        let counters = parse_reliability(
+            br#"{"read_errors_uncorrected":null,"write_errors_uncorrected":18446744073709551615}"#,
+        )
+        .unwrap();
+        assert_eq!(counters.read_errors_uncorrected, None);
+        assert_eq!(counters.write_errors_uncorrected, Some(u64::MAX));
+        for malformed in [
+            br#"{"read_errors_uncorrected":-1}"#.as_slice(),
+            br#"{"write_errors_uncorrected":18446744073709551616}"#,
+            br#"{"read_errors_uncorrected":"0"}"#,
+            br#"{"write_errors_uncorrected":1.5}"#,
         ] {
             assert_eq!(
                 parse_reliability(malformed),
