@@ -155,7 +155,11 @@ fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
     File::open(path)
 }
 
-/// Bounded initial job format. A job never enumerates a directory recursively.
+#[path = "transfer_selection.rs"]
+mod transfer_selection;
+pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
+
+/// Maximum number of explicit regular files in a copy job.
 pub const MAX_COPY_FILES: usize = 256;
 
 #[derive(Debug, PartialEq, Eq)]
