@@ -2,6 +2,7 @@
 use serde_json::{Value, json};
 use std::{
     io,
+    path::{Component, Path},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -84,8 +85,7 @@ fn enabled_days(rule: Option<&str>) -> io::Result<[bool; 7]> {
     Ok(enabled)
 }
 
-fn plan(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<Value> {
-    let enabled = enabled_days(weekdays)?;
+fn time_parts(at: &str, offset: &str) -> io::Result<(i64, i64)> {
     let (hour, minute) = hhmm(at.as_bytes(), 23)
         .ok_or_else(|| invalid("use a 24-hour clock time in HH:MM format"))?;
     let Some((&sign @ (b'+' | b'-'), digits)) = offset.as_bytes().split_first() else {
@@ -100,6 +100,12 @@ fn plan(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<
     let direction = if sign == b'-' { -1 } else { 1 };
     let offset_seconds = direction * (i64::from(oh) * 3600 + i64::from(om) * 60);
     let seconds = i64::from(hour) * 3600 + i64::from(minute) * 60;
+    Ok((seconds, offset_seconds))
+}
+
+fn plan(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<Value> {
+    let enabled = enabled_days(weekdays)?;
+    let (seconds, offset_seconds) = time_parts(at, offset)?;
     if !(0..DAY * (LAST_DAY + 1)).contains(&now) {
         return Err(invalid("system clock is outside the supported date range"));
     }
@@ -159,9 +165,139 @@ pub fn preview_daily_schedule(at: &str, offset: &str) -> io::Result<Value> {
     preview_schedule(at, offset, None)
 }
 
+/// Render a Linux systemd user timer and service for manual review, without
+/// touching the named paths or installing, enabling, or running anything.
+pub fn systemd_schedule(
+    pira: &Path,
+    source: &Path,
+    repository: &Path,
+    password_file: &Path,
+    at: &str,
+    offset: &str,
+    weekdays: Option<&str>,
+) -> io::Result<Value> {
+    if !cfg!(target_os = "linux") {
+        return Err(invalid("systemd backup units are only supported on Linux"));
+    }
+    fn path_arg(path: &Path) -> io::Result<&str> {
+        let text = path
+            .to_str()
+            .ok_or_else(|| invalid("systemd unit paths must be UTF-8"))?;
+        if text.len() > 4096
+            || !text.starts_with('/')
+            || text[1..]
+                .split('/')
+                .any(|part| matches!(part, "" | "." | ".."))
+            || text.chars().any(char::is_control)
+            || text.contains(['"', '\\', '$', '%'])
+            || path
+                .components()
+                .any(|part| !matches!(part, Component::RootDir | Component::Normal(_)))
+        {
+            return Err(invalid(
+                "use an absolute, normalized path without control characters, quotes, backslashes, dollars or percent signs",
+            ));
+        }
+        Ok(text)
+    }
+    let pira_arg = path_arg(pira)?;
+    let source_arg = path_arg(source)?;
+    let repo_arg = path_arg(repository)?;
+    let pass_arg = path_arg(password_file)?;
+    if repository.starts_with(source)
+        || source.starts_with(repository)
+        || password_file.starts_with(source)
+        || password_file.starts_with(repository)
+        || pira == password_file
+        || pira == repository
+        || pira == source
+    {
+        return Err(invalid(
+            "source, repository and password file must not overlap",
+        ));
+    }
+    let enabled = enabled_days(weekdays)?;
+    let (seconds, offset_seconds) = time_parts(at, offset)?;
+    let utc = seconds - offset_seconds;
+    let day_shift = utc.div_euclid(DAY);
+    let minute_of_day = utc.rem_euclid(DAY) / 60;
+    let mut utc_days = [false; 7];
+    for (index, include) in enabled.into_iter().enumerate() {
+        utc_days[(index as i64 + day_shift).rem_euclid(7) as usize] = include;
+    }
+    let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        .into_iter()
+        .zip(utc_days)
+        .filter_map(|(name, include)| include.then_some(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let weekday_prefix = if weekdays.is_none() {
+        String::new()
+    } else {
+        format!("{days} ")
+    };
+    let calendar = format!(
+        "{weekday_prefix}*-*-* {:02}:{:02}:00 UTC",
+        minute_of_day / 60,
+        minute_of_day % 60
+    );
+    let timer = format!(
+        "[Unit]\nDescription=Pira local backup schedule\n\n[Timer]\nOnCalendar={calendar}\nPersistent=no\nWakeSystem=no\nUnit=pira-local-backup.service\n\n[Install]\nWantedBy=timers.target\n"
+    );
+    // Paths are separate arguments, never expanded by a shell or systemd.
+    let service = format!(
+        "[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"\n"
+    );
+    Ok(json!({
+        "mode": "systemd-user-unit-draft",
+        "configured": false,
+        "fixed_utc_offset": offset,
+        "observes_daylight_saving_time": false,
+        "files": [
+            { "name": "pira-local-backup.service", "contents": service },
+            { "name": "pira-local-backup.timer", "contents": timer }
+        ]
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_schedule_moves_local_sunday_to_monday_utc() {
+        let result = systemd_schedule(
+            Path::new("/opt/pira"),
+            Path::new("/home/alex/project"),
+            Path::new("/media/backup/repo"),
+            Path::new("/home/alex/keys/pass"),
+            "23:30",
+            "-05:00",
+            Some("sun"),
+        )
+        .unwrap();
+        assert!(
+            result["files"][1]["contents"]
+                .as_str()
+                .unwrap()
+                .contains("OnCalendar=Mon *-*-* 04:30:00 UTC")
+        );
+        for path in ["/a/../b", "/a//b", "/a/", "relative", "/a\n[Service]"] {
+            assert!(
+                systemd_schedule(
+                    Path::new("/opt/pira"),
+                    Path::new(path),
+                    Path::new("/r"),
+                    Path::new("/p"),
+                    "02:00",
+                    "+00:00",
+                    None,
+                )
+                .is_err()
+            );
+        }
+    }
 
     #[test]
     fn daily_plan_crosses_utc_midnight_and_leap_day() {

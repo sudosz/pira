@@ -229,6 +229,23 @@ enum Command {
         #[arg(long)]
         weekdays: Option<String>,
     },
+    /// Print a Linux systemd user timer and service draft without installing or running them.
+    BackupScheduleSystemd {
+        #[arg(long)]
+        pira: PathBuf,
+        #[arg(long)]
+        source: PathBuf,
+        #[arg(long)]
+        repository: PathBuf,
+        #[arg(long)]
+        password_file: PathBuf,
+        #[arg(long)]
+        at: String,
+        #[arg(long, allow_hyphen_values = true)]
+        utc_offset: String,
+        #[arg(long)]
+        weekdays: Option<String>,
+    },
     /// Manage an explicitly selected encrypted local restic repository.
     Backup {
         #[arg(long)]
@@ -618,6 +635,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             utc_offset,
             weekdays,
         } => backup::preview_schedule(&at, &utc_offset, weekdays.as_deref())?,
+        Command::BackupScheduleSystemd {
+            pira,
+            source,
+            repository,
+            password_file,
+            at,
+            utc_offset,
+            weekdays,
+        } => backup::systemd_schedule(
+            &pira,
+            &source,
+            &repository,
+            &password_file,
+            &at,
+            &utc_offset,
+            weekdays.as_deref(),
+        )?,
         Command::Backup {
             repository,
             password_file,

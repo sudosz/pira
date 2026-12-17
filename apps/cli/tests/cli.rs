@@ -73,6 +73,55 @@ fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
+    let temporary = tempfile::tempdir().unwrap();
+    let invoke = |source: &str, offset: &str, weekdays: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .current_dir(temporary.path())
+            .env("PATH", "")
+            .args([
+                "backup-schedule-systemd",
+                "--pira",
+                "/opt/pira bin/pira",
+                "--source",
+                source,
+                "--repository",
+                "/missing-backup/repo",
+                "--password-file",
+                "/missing-keys/password",
+                "--at",
+                "02:00",
+                "--utc-offset",
+                offset,
+                "--weekdays",
+                weekdays,
+            ])
+            .output()
+            .unwrap()
+    };
+    let report = json(invoke("/missing-docs/آرشیو", "+03:30", "mon,wed,fri"));
+    assert_eq!(report["configured"], false);
+    let service = report["files"][0]["contents"].as_str().unwrap();
+    let timer = report["files"][1]["contents"].as_str().unwrap();
+    assert!(service.contains(r#"ExecStart="/opt/pira bin/pira" backup"#));
+    assert!(service.contains(r#"create "/missing-docs/آرشیو""#));
+    assert!(!service.contains("forget"));
+    assert!(timer.contains("OnCalendar=Tue,Thu,Sun *-*-* 22:30:00 UTC"));
+    assert!(timer.contains("Persistent=no"));
+    assert!(timer.contains("WakeSystem=no"));
+    assert!(fs::read_dir(temporary.path()).unwrap().next().is_none());
+    assert!(!invoke("/missing-backup", "+03:30", "mon").status.success());
+    assert!(!invoke("/invalid%h", "+03:30", "mon").status.success());
+    assert!(!invoke("/invalid$HOME", "+03:30", "mon").status.success());
+    assert!(
+        !invoke("/missing-docs", "+03:30", "mon,mon")
+            .status
+            .success()
+    );
+}
+
 #[test]
 fn cli_backup_schedule_preview_is_password_free_and_does_not_write() {
     let area = tempfile::tempdir().unwrap();
