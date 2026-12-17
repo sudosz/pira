@@ -2786,9 +2786,8 @@ fn subfolder_toggle(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> im
         .focus_visible(move |s| s.border_color(rgb(p.focus)))
         .hover(move |s| s.bg(rgb(p.active)))
         .cursor_pointer()
-        .text_size(px(12.))
         .on_click(cx.listener(|this, _, _, cx| this.toggle_file_subfolders(cx)))
-        .child("Include subfolders")
+        .child(label("Include subfolders", p.text).font_weight(FontWeight::SEMIBOLD))
         .child(label(if included { "On" } else { "Off" }, p.muted))
 }
 

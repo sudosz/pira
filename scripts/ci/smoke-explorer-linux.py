@@ -7,6 +7,7 @@ import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -18,6 +19,10 @@ def run(*args, **kwargs):
 
 def words(window, image):
     run("import", "-window", window, str(image), stdout=subprocess.DEVNULL)
+    return image_words(image)
+
+
+def image_words(image):
     result = run("tesseract", str(image), "stdout", "--psm", "11", "tsv",
                  capture_output=True, text=True, encoding="utf-8")
     return list(csv.DictReader(io.StringIO(result.stdout), delimiter="\t"))
@@ -54,9 +59,46 @@ def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     raise RuntimeError(f"Expected {word!r}, absent={absent!r}; last window text: {observed}")
 
 
-def click(window, row):
-    x = int(row["left"]) + int(row["width"]) // 2
-    y = int(row["top"]) + int(row["height"]) // 2
+def subfolder_word(rows):
+    # Small neighboring words can be joined by sparse OCR. Accept only the
+    # switch's exact distinctive label, with its actual adjacent words.
+    accepted = {
+        "subfolders", "includesubfolders",
+        "subfolderson", "includesubfolderson",
+        "subfoldersoff", "includesubfoldersoff",
+    }
+    return next((row for row in rows if normalize(row["text"] or "") in accepted), None)
+
+
+def click_subfolders(window, image):
+    deadline = time.monotonic() + 18
+    enlarged = image.with_name("subfolder-ocr.png")
+    rows = recovery = []
+    while time.monotonic() < deadline:
+        rows = words(window, image)
+        row = subfolder_word(rows)
+        if row:
+            click(window, row)
+            return
+        # Keep the original capture unchanged for diagnostics. The larger,
+        # normalized image is only used to locate a real, visible switch.
+        run("convert", str(image), "-colorspace", "Gray", "-auto-level",
+            "-resize", "200%", str(enlarged))
+        recovery = image_words(enlarged)
+        row = subfolder_word(recovery)
+        if row:
+            click(window, row, scale=2)
+            return
+        time.sleep(.18)
+    observed = " ".join(row["text"] for row in rows if row["text"])
+    recovered = " ".join(row["text"] for row in recovery if row["text"])
+    raise RuntimeError(f"Expected visible subfolder switch; native OCR: {observed}; "
+                       f"enlarged OCR: {recovered}")
+
+
+def click(window, row, *, scale=1):
+    x = (int(row["left"]) + int(row["width"]) // 2) // scale
+    y = (int(row["top"]) + int(row["height"]) // 2) // scale
     run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
 
 
@@ -117,10 +159,31 @@ def fixture_digest(root):
     ]
 
 
+def save_frame(image, directory, outcome):
+    if directory is None or not image.is_file():
+        return
+    try:
+        with image.open("rb") as source, (directory / f"{outcome}.png").open("xb") as output:
+            shutil.copyfileobj(source, output)
+    except OSError as error:
+        print(f"Could not save synthetic Explorer frame: {error}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--screenshots", type=Path,
+                        help="save the last synthetic window frame to a new or empty directory")
     args = parser.parse_args()
+    if args.screenshots is not None:
+        try:
+            if args.screenshots.is_symlink():
+                parser.error("--screenshots must not be a symbolic link")
+            args.screenshots.mkdir(parents=True, exist_ok=True)
+            if any(args.screenshots.iterdir()):
+                parser.error("--screenshots directory must be empty")
+        except OSError as error:
+            parser.error(f"could not prepare --screenshots directory: {error}")
     with tempfile.TemporaryDirectory(prefix="pira-explorer-") as tmp:
         temp = Path(tmp)
         root = temp / "fixture"
@@ -132,8 +195,14 @@ def main():
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"x" * size)
         before = fixture_digest(root)
-        env = {**os.environ, "HOME": str(temp), "XDG_CONFIG_HOME": str(temp / "config"),
-               "LIBGL_ALWAYS_SOFTWARE": "1"}
+        env = {
+            **os.environ,
+            "HOME": str(temp),
+            "XDG_CONFIG_HOME": str(temp / "config"),
+            "XDG_CACHE_HOME": str(temp / "cache"),
+            "XDG_DATA_HOME": str(temp / "data"),
+            "LIBGL_ALWAYS_SOFTWARE": "1",
+        }
         env.pop("WAYLAND_DISPLAY", None)
         image = temp / "screen.png"
         with (temp / "desktop.log").open("w+") as log:
@@ -143,7 +212,8 @@ def main():
                 window = ""
                 for _ in range(60):
                     result = subprocess.run(
-                        ["xdotool", "search", "--onlyvisible", "--name", "^Pira$"],
+                        ["xdotool", "search", "--all", "--onlyvisible",
+                         "--pid", str(app.pid), "--name", "^Pira$"],
                         capture_output=True, text=True, timeout=4,
                     )
                     if result.stdout.strip():
@@ -163,14 +233,14 @@ def main():
                 run("xdotool", "mousemove", "--window", window, "1120", "300",
                     "click", "4", "click", "4", "click", "4")
                 wait_for(window, image, "Beacon.txt", absent="North.txt")
-                click(window, wait_for(window, image, "subfolders"))
+                click_subfolders(window, image)
                 wait_for(window, image, "North.txt", absent="South.txt")
                 wait_for(window, image, "Beacon.txt", absent="South.txt")
                 run("xdotool", "key", "ctrl+f")
                 run("xdotool", "type", "winter")
                 wait_for(window, image, "Winter.png", absent="Beacon.txt")
                 run("xdotool", "key", "ctrl+a", "BackSpace")
-                click(window, wait_for(window, image, "subfolders"))
+                click_subfolders(window, image)
                 wait_for(window, image, "Beacon.txt", absent="North.txt")
                 click(window, wait_for(window, image, "Boreal"))
                 wait_for(window, image, "North.txt", absent="Beacon.txt")
@@ -203,7 +273,9 @@ def main():
                 check_folder_hotkey_focus(window, image)
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
+                save_frame(image, args.screenshots, "success")
             except Exception:
+                save_frame(image, args.screenshots, "failure")
                 log.seek(0)
                 print(log.read())
                 raise
