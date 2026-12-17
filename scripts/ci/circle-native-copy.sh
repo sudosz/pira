@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
+# Fixture files must never be group-writable, regardless of runner defaults.
+umask 077
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64)
     triple=x86_64-unknown-linux-gnu
