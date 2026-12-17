@@ -78,7 +78,7 @@ impl CleanupReview {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pira_core::plan::Candidate;
+    use pira_core::{classify::Category, plan::Candidate};
 
     #[test]
     fn groups_keep_exact_totals_but_bound_rows_to_the_largest_fifty() {
@@ -87,6 +87,7 @@ mod tests {
                 path: format!("/fixture/{index}").into(),
                 logical_bytes: index,
                 kind: CandidateKind::FirefoxHttp,
+                file_category: Category::Other,
                 reason: "fixture only",
                 risk: "unverified",
                 selected: false,
@@ -96,6 +97,7 @@ mod tests {
             path: "/fixture/python".into(),
             logical_bytes: 99,
             kind: CandidateKind::PythonBytecode,
+            file_category: Category::Other,
             reason: "fixture only",
             risk: "unverified",
             selected: false,
