@@ -3909,6 +3909,14 @@ impl Render for Workspace {
                         _ => {}
                     }
                 }
+                if this.file_inspection.is_some()
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                {
+                    cx.stop_propagation();
+                    file_properties::close(this, window, cx);
+                    return;
+                }
                 if this.add_server_open()
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
