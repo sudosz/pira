@@ -213,37 +213,93 @@ impl FileStamp {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), derive(Debug, PartialEq, Eq))]
 struct DirectoryStamp {
     #[cfg(unix)]
     device: u64,
     #[cfg(unix)]
     inode: u64,
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    volume: u64,
+    #[cfg(windows)]
+    file_index: u64,
+    #[cfg(windows)]
+    _handle: winapi_util::Handle,
+    #[cfg(not(any(unix, windows)))]
     created: Option<SystemTime>,
+}
+
+// Review digests bind this representation; include only persistent identity,
+// not the process-local handle value that keeps the identity alive.
+#[cfg(windows)]
+impl std::fmt::Debug for DirectoryStamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectoryStamp")
+            .field("volume", &self.volume)
+            .field("file_index", &self.file_index)
+            .finish()
+    }
 }
 
 impl DirectoryStamp {
     fn read(path: &Path) -> io::Result<Self> {
         validate_no_links(path)?;
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_dir() {
-            return Err(invalid("select an existing destination directory"));
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Creating the private staging file can update the parent metadata
+            // presented by a compatibility layer. Compare handle identity,
+            // and retain the handle so that the index can't be recycled.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let directory = fs::OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)?;
+            let metadata = directory.metadata()?;
+            if !metadata.is_dir() || is_link(&metadata) {
+                return Err(invalid(
+                    "select an existing non-reparse destination directory",
+                ));
+            }
+            let handle = winapi_util::Handle::from_file(directory);
+            let info = winapi_util::file::information(&handle)?;
+            let file_index = info.file_index();
+            if file_index == 0 {
+                return Err(invalid("select a directory with a stable identity"));
+            }
+            Ok(Self {
+                volume: info.volume_serial_number(),
+                file_index,
+                _handle: handle,
+            })
         }
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        Ok(Self {
+        #[cfg(not(windows))]
+        {
+            let metadata = fs::symlink_metadata(path)?;
+            if !metadata.is_dir() {
+                return Err(invalid("select an existing destination directory"));
+            }
             #[cfg(unix)]
-            device: metadata.dev(),
-            #[cfg(unix)]
-            inode: metadata.ino(),
-            #[cfg(not(unix))]
-            created: metadata.created().ok(),
-        })
+            use std::os::unix::fs::MetadataExt;
+            Ok(Self {
+                #[cfg(unix)]
+                device: metadata.dev(),
+                #[cfg(unix)]
+                inode: metadata.ino(),
+                #[cfg(not(unix))]
+                created: metadata.created().ok(),
+            })
+        }
     }
 
     fn validate(&self, path: &Path) -> io::Result<()> {
-        if *self != Self::read(path)? {
+        let current = Self::read(path)?;
+        #[cfg(windows)]
+        let changed = (self.volume, self.file_index) != (current.volume, current.file_index);
+        #[cfg(not(windows))]
+        let changed = self != &current;
+        if changed {
             return Err(io::Error::other(
                 "destination directory changed after review",
             ));
@@ -733,6 +789,20 @@ mod tests {
         fs::write(&sources[0], b"first").unwrap();
         fs::write(&sources[1], b"second").unwrap();
         (temp, sources, to)
+    }
+
+    #[test]
+    fn directory_stamp_survives_staging_but_rejects_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("destination");
+        fs::create_dir(&path).unwrap();
+        let stamp = DirectoryStamp::read(&path).unwrap();
+        let stage = tempfile::NamedTempFile::new_in(&path).unwrap();
+        stamp.validate(&path).unwrap();
+        drop(stage);
+        fs::rename(&path, temp.path().join("original")).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(stamp.validate(&path).is_err());
     }
 
     #[test]

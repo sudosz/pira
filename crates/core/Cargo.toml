@@ -29,3 +29,4 @@ roxmltree = "=0.21.3"
 [target.'cfg(windows)'.dependencies]
 fs4 = { version = "=1.1.1", default-features = false }
 windows-registry = "=0.6.1"
+winapi-util = "=0.1.11"

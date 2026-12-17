@@ -3901,6 +3901,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "walkdir",
+ "winapi-util",
  "windows-registry",
 ]
 
