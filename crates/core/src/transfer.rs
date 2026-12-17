@@ -170,8 +170,11 @@ pub use transfer_verify::{VerifyReport, verify_files};
 #[path = "transfer_selection.rs"]
 mod transfer_selection;
 pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
+#[path = "transfer_cut.rs"]
+mod transfer_cut;
 #[path = "transfer_move.rs"]
 mod transfer_move;
+pub use transfer_cut::{CutObservation, CutReceipt, CutReview, CutState};
 pub use transfer_move::{move_file, move_file_recorded, move_receipt};
 #[path = "transfer_plan_file.rs"]
 mod transfer_plan_file;
