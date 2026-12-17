@@ -12,3 +12,5 @@ Pira is an early alpha. A passing compilation job is not an installer test or ev
 The unsigned Debian package requires glibc 2.39 or newer. The same CI run does not certify a software stack outside the environment shown above. The [offline Debian signature verifier](release-verification.md) is a release prerequisite, not signed distribution or an installer. No public release or Homebrew, AUR or Windows package-manager listing is available yet.
 
 For workflow scope, artifacts and release boundaries, see [CI and packaging](ci.md). Check the run for the commit you are testing rather than treating a different branch's badge as evidence.
+
+On macOS, **Health** can list physical disks and read one whole disk's operating-system SMART summary on request. These are read-only queries, not disk self-tests or repairs. Reading can wake a sleeping device. Pira does not infer a healthy state when macOS does not identify the device as physical or does not report a recognized status. This does not expose detailed attributes or measure endurance, and behavior on physical Macs and USB enclosures has not been verified.

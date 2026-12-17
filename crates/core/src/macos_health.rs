@@ -1,8 +1,9 @@
-//! On-demand whole physical drive inventory from macOS diskutil. Not SMART.
+//! Explicit whole physical disk inventory and OS-reported SMART summary.
 //!
-//! Only fixed `diskutil list -plist physical` runs, never a volume or raw
-//! device open. `diskN` labels are current BSD identifiers, not stable IDs.
-//! Source: macOS diskutil(8), list verb.
+//! Only the fixed read-only list and info verbs run. No repair, self-test,
+//! raw-device access, elevation, retries, or polls. A status read may wake a
+//! sleeping disk. `diskN` is a current BSD identifier, not a stable identity.
+//! Sources: macOS diskutil(8), list/info; Apple Disk Utility Info guide.
 
 use roxmltree::{Document, Node, ParsingOptions};
 use std::{collections::HashSet, fmt};
@@ -10,10 +11,18 @@ use std::{collections::HashSet, fmt};
 const MAX_DISKS: usize = 64;
 const APPLE_DOCTYPE: &str = r#"<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">"#;
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhysicalDisk {
     pub identifier: String,
     pub capacity_bytes: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReportedStatus {
+    Verified,
+    Failing,
+    NotSupported,
+    Unavailable,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,21 +87,26 @@ fn identifier<'a>(node: Node<'a, '_>) -> ParseResult<&'a str> {
         return Err(InventoryError::InvalidResult);
     }
     let label = text(node)?;
-    let digits = label
-        .strip_prefix("disk")
-        .ok_or(InventoryError::InvalidResult)?;
-    if digits.is_empty()
-        || digits.len() > 10
-        || !digits.bytes().all(|byte| byte.is_ascii_digit())
-        || (digits.len() > 1 && digits.starts_with('0'))
-        || digits.parse::<u32>().is_err()
-    {
+    if !whole_identifier(label) {
         return Err(InventoryError::InvalidResult);
     }
     Ok(label)
 }
 
-fn parse_inventory(data: &[u8]) -> ParseResult<Vec<PhysicalDisk>> {
+fn whole_identifier(label: &str) -> bool {
+    label.strip_prefix("disk").is_some_and(|digits| {
+        !digits.is_empty()
+            && digits.len() <= 10
+            && digits.bytes().all(|byte| byte.is_ascii_digit())
+            && !(digits.len() > 1 && digits.starts_with('0'))
+            && digits.parse::<u32>().is_ok()
+    })
+}
+
+fn with_plist<T>(
+    data: &[u8],
+    parse: impl FnOnce(Node<'_, '_>) -> ParseResult<T>,
+) -> ParseResult<T> {
     let xml = std::str::from_utf8(data).map_err(|_| InventoryError::InvalidResult)?;
     // Apple's standard external declaration is not fetched. Reject all other
     // document types and internal entity declarations using the parser default.
@@ -108,10 +122,17 @@ fn parse_inventory(data: &[u8]) -> ParseResult<Vec<PhysicalDisk>> {
     let plist = doc.root_element();
     let mut root = plist.children().filter(Node::is_element);
     let dict = root.next().ok_or(InventoryError::InvalidResult)?;
-    if !plist.has_tag_name("plist") || root.next().is_some() {
+    if !plist.has_tag_name("plist") || !dict.has_tag_name("dict") || root.next().is_some() {
         return Err(InventoryError::InvalidResult);
     }
+    parse(dict)
+}
 
+fn parse_inventory(data: &[u8]) -> ParseResult<Vec<PhysicalDisk>> {
+    with_plist(data, parse_inventory_dict)
+}
+
+fn parse_inventory_dict(dict: Node<'_, '_>) -> ParseResult<Vec<PhysicalDisk>> {
     let array = |name| {
         value(dict, name)?
             .filter(|node| node.has_tag_name("array"))
@@ -157,13 +178,45 @@ fn parse_inventory(data: &[u8]) -> ParseResult<Vec<PhysicalDisk>> {
     Ok(disks)
 }
 
+fn parse_status(data: &[u8], expected: &PhysicalDisk) -> ParseResult<ReportedStatus> {
+    with_plist(data, |dict| {
+        let id = value(dict, "DeviceIdentifier")?.ok_or(InventoryError::InvalidResult)?;
+        let whole = value(dict, "WholeDisk")?.ok_or(InventoryError::InvalidResult)?;
+        let physical = value(dict, "VirtualOrPhysical")?.ok_or(InventoryError::InvalidResult)?;
+        if identifier(id)? != expected.identifier
+            || !whole.has_tag_name("true")
+            || whole.children().next().is_some()
+            || !physical.has_tag_name("string")
+            || text(physical)? != "Physical"
+        {
+            return Err(InventoryError::InvalidResult);
+        }
+        if let Some(capacity) = expected.capacity_bytes {
+            let size = value(dict, "TotalSize")?.ok_or(InventoryError::InvalidResult)?;
+            if !size.has_tag_name("integer") || text(size)?.parse::<u64>().ok() != Some(capacity) {
+                return Err(InventoryError::InvalidResult);
+            }
+        }
+        match value(dict, "SMARTStatus")? {
+            Some(node) if node.has_tag_name("string") => Ok(match text(node)? {
+                "Verified" => ReportedStatus::Verified,
+                "Failing" => ReportedStatus::Failing,
+                "Not Supported" => ReportedStatus::NotSupported,
+                _ => ReportedStatus::Unavailable,
+            }),
+            Some(_) => Err(InventoryError::InvalidResult),
+            None => Ok(ReportedStatus::Unavailable),
+        }
+    })
+}
+
 #[cfg(target_os = "macos")]
-pub fn read_inventory() -> Result<Vec<PhysicalDisk>, InventoryError> {
+fn diskutil_info(args: &[&str]) -> ParseResult<Vec<u8>> {
     use crate::smart::ProbeError;
     use std::{process::Command, time::Duration};
 
     let mut command = Command::new("/usr/sbin/diskutil");
-    command.env_clear().args(["list", "-plist", "physical"]);
+    command.env_clear().args(args);
     let (output, status) = crate::smart::capture(&mut command, Duration::from_secs(8)).map_err(
         |error| match error {
             ProbeError::PermissionDenied => InventoryError::PermissionDenied,
@@ -175,7 +228,20 @@ pub fn read_inventory() -> Result<Vec<PhysicalDisk>, InventoryError> {
     if status != 0 {
         return Err(InventoryError::ReadFailed);
     }
-    parse_inventory(&output)
+    Ok(output)
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_inventory() -> ParseResult<Vec<PhysicalDisk>> {
+    parse_inventory(&diskutil_info(&["list", "-plist", "physical"])?)
+}
+
+#[cfg(target_os = "macos")]
+pub fn read_status(disk: &PhysicalDisk) -> ParseResult<ReportedStatus> {
+    if !whole_identifier(&disk.identifier) {
+        return Err(InventoryError::InvalidResult);
+    }
+    parse_status(&diskutil_info(&["info", "-plist", &disk.identifier])?, disk)
 }
 
 #[cfg(test)]
@@ -188,6 +254,64 @@ mod tests {
              <key>WholeDisks</key><array>{whole}</array>\
              <key>AllDisksAndPartitions</key><array>{rows}</array></dict></plist>"
         )
+    }
+
+    fn status_fixture(status: &str) -> String {
+        format!(
+            "<plist><dict><key>DeviceIdentifier</key><string>disk7</string>          <key>WholeDisk</key><true/><key>VirtualOrPhysical</key><string>Physical</string>          <key>TotalSize</key><integer>4096</integer>{status}</dict></plist>"
+        )
+    }
+
+    #[test]
+    fn status_is_explicit_and_never_inferred() {
+        let disk = PhysicalDisk {
+            identifier: "disk7".into(),
+            capacity_bytes: Some(4096),
+        };
+        for (provider, expected) in [
+            ("Verified", ReportedStatus::Verified),
+            ("Failing", ReportedStatus::Failing),
+            ("Not Supported", ReportedStatus::NotSupported),
+            ("FutureAppleValue", ReportedStatus::Unavailable),
+        ] {
+            let xml = status_fixture(&format!(
+                "<key>SMARTStatus</key><string>{provider}</string>"
+            ));
+            assert_eq!(parse_status(xml.as_bytes(), &disk), Ok(expected));
+        }
+        assert_eq!(
+            parse_status(status_fixture("").as_bytes(), &disk),
+            Ok(ReportedStatus::Unavailable)
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_devices_unexpected_shapes_and_changed_capacity() {
+        let disk = PhysicalDisk {
+            identifier: "disk7".into(),
+            capacity_bytes: Some(4096),
+        };
+        let xml = status_fixture("<key>SMARTStatus</key><string>Verified</string>");
+        for bad in [
+            xml.replace("disk7", "disk8"),
+            xml.replace("disk7", "disk7s1"),
+            xml.replace("<true/>", "<false/>"),
+            xml.replace("Physical</string>", "Virtual</string>"),
+            xml.replace("Physical</string>", "Unknown</string>"),
+            xml.replace("4096", "4097"),
+            xml.replace("<string>Verified</string>", "<true/>"),
+            xml.replace(
+                "</dict>",
+                "<key>SMARTStatus</key><string>Failing</string></dict>",
+            ),
+        ] {
+            assert_eq!(
+                parse_status(bad.as_bytes(), &disk),
+                Err(InventoryError::InvalidResult)
+            );
+        }
+        assert!(!whole_identifier("-all"));
+        assert!(!whole_identifier("/dev/rdisk7"));
     }
 
     #[test]
