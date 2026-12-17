@@ -166,6 +166,9 @@ struct FileStamp {
     device: u64,
     #[cfg(unix)]
     inode: u64,
+    // Unlike mtime, ordinary file writes also change this when mtime is restored.
+    #[cfg(unix)]
+    changed: (i64, i64),
 }
 
 impl FileStamp {
@@ -179,6 +182,8 @@ impl FileStamp {
             device: metadata.dev(),
             #[cfg(unix)]
             inode: metadata.ino(),
+            #[cfg(unix)]
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
         })
     }
 }
@@ -357,7 +362,7 @@ impl CopyJob {
         let mut stamps = Vec::with_capacity(sources.len());
         let mut names = HashSet::with_capacity(sources.len());
         let mut hash = blake3::Hasher::new();
-        hash.update(b"Pira explicit local copy review v1\0");
+        hash.update(b"Pira explicit local copy review v2\0");
         let mut bind = |bytes: &[u8]| {
             hash.update(&(bytes.len() as u64).to_le_bytes());
             hash.update(bytes);
@@ -589,6 +594,41 @@ mod tests {
         assert_eq!(report.files[1].status, CopyStatus::Copied);
         assert!(!to.join("اول.txt").exists());
         assert_eq!(fs::read(&sources[0]).unwrap(), b"changed after review");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn same_length_edit_with_original_mtime_requires_new_review() {
+        let (_temp, sources, to) = fixture();
+        let source = &sources[0];
+        let file = fs::OpenOptions::new().write(true).open(source).unwrap();
+        let time = SystemTime::UNIX_EPOCH;
+        file.set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+        let before = FileStamp::read(&file.metadata().unwrap()).unwrap();
+        assert_eq!(before.modified, time);
+        let job = CopyJob::review(&sources, &to).unwrap();
+
+        // Allow the filesystem clock to leave the original ctime tick.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        fs::write(source, b"other").unwrap();
+        file.set_times(fs::FileTimes::new().set_modified(time))
+            .unwrap();
+        let after = FileStamp::read(&file.metadata().unwrap()).unwrap();
+        assert_eq!(
+            (before.length, before.modified),
+            (after.length, after.modified)
+        );
+        assert_eq!((before.device, before.inode), (after.device, after.inode));
+        assert_ne!(before.changed, after.changed);
+
+        let fresh = CopyJob::review(&sources, &to).unwrap();
+        assert_ne!(job.review_report().approval, fresh.review_report().approval);
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert_eq!(report.files[0].status, CopyStatus::SourceChanged);
+        assert_eq!(report.files[1].status, CopyStatus::Copied);
+        assert!(!to.join("اول.txt").exists());
+        assert_eq!(fs::read(source).unwrap(), b"other");
     }
 
     #[cfg(unix)]
