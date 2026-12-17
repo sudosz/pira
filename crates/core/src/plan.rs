@@ -1,4 +1,6 @@
-use crate::{cargo_cleanup::QUARANTINE_DIR, organize::RECOVERY_DIR, scan::Scan};
+use crate::{
+    cargo_cleanup::QUARANTINE_DIR, classify::Category, organize::RECOVERY_DIR, scan::Scan,
+};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -16,11 +18,19 @@ pub enum CandidateKind {
     CacheDirectory,
 }
 
+/// Filters for display only; they never authorize or nominate removal.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ProposalFilter {
+    pub kind: Option<CandidateKind>,
+    pub file_category: Option<Category>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Candidate {
     pub path: PathBuf,
     pub logical_bytes: u64,
     pub kind: CandidateKind,
+    pub file_category: Category,
     pub reason: &'static str,
     pub risk: &'static str,
     pub selected: bool,
@@ -39,11 +49,11 @@ pub struct CleanupPlan {
 
 /// Conservative, review-only suggestions. No extension alone grants deletion rights.
 pub fn propose(scan: &Scan) -> CleanupPlan {
-    propose_for_kind(scan, None)
+    propose_filtered(scan, ProposalFilter::default())
 }
 
-pub fn propose_for_kind(scan: &Scan, kind: Option<CandidateKind>) -> CleanupPlan {
-    propose_with_probe(scan, kind, |manifest| {
+pub fn propose_filtered(scan: &Scan, filter: ProposalFilter) -> CleanupPlan {
+    propose_with_probe(scan, filter, |manifest| {
         manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
     })
 }
@@ -66,7 +76,7 @@ fn firefox_http_entry(path: &Path) -> bool {
 
 fn propose_with_probe(
     scan: &Scan,
-    filter: Option<CandidateKind>,
+    filter: ProposalFilter,
     mut is_file: impl FnMut(&Path) -> bool,
 ) -> CleanupPlan {
     let mut plan = CleanupPlan {
@@ -79,6 +89,12 @@ fn propose_with_probe(
     };
     let mut project_hints = HashMap::<&Path, bool>::new();
     'entries: for entry in &scan.files {
+        if filter
+            .file_category
+            .is_some_and(|category| entry.category != category)
+        {
+            continue;
+        }
         let Ok(relative) = entry.path.strip_prefix(&scan.root) else {
             continue;
         };
@@ -119,7 +135,7 @@ fn propose_with_probe(
         } else {
             continue;
         };
-        if filter.is_some_and(|selected| selected != kind) {
+        if filter.kind.is_some_and(|selected| selected != kind) {
             continue;
         }
         let reason = match kind {
@@ -157,6 +173,7 @@ fn propose_with_probe(
             path: entry.path.clone(),
             logical_bytes: entry.bytes,
             kind,
+            file_category: entry.category,
             reason,
             risk: "unverified",
             selected: false,
@@ -199,7 +216,7 @@ mod tests {
         }
         let inventory = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
         let mut calls = Vec::new();
-        let plan = propose_with_probe(&inventory, None, |manifest| {
+        let plan = propose_with_probe(&inventory, ProposalFilter::default(), |manifest| {
             calls.push(manifest.to_owned());
             manifest.is_file()
         });

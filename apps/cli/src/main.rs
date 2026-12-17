@@ -103,6 +103,9 @@ enum Command {
         /// Show only this source of cleanup suggestions.
         #[arg(long, value_enum)]
         kind: Option<CleanupKind>,
+        /// Narrow existing suggestions by extension-based file category, e.g. temporary.
+        #[arg(long, value_parser = parse_category)]
+        category: Option<Category>,
         /// Skip an exact directory relative to ROOT; repeat to skip more.
         #[arg(long = "exclude-dir")]
         exclude_directories: Vec<PathBuf>,
@@ -627,6 +630,7 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             root,
             dry_run: _,
             kind,
+            category,
             exclude_directories,
             max_entries,
         } => {
@@ -636,7 +640,13 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 ..ScanOptions::default()
             };
             let inventory = scan::scan(&root, &options, &cancel)?;
-            serde_json::to_value(plan::propose_for_kind(&inventory, kind.map(Into::into)))?
+            serde_json::to_value(plan::propose_filtered(
+                &inventory,
+                plan::ProposalFilter {
+                    kind: kind.map(Into::into),
+                    file_category: category,
+                },
+            ))?
         }
         Command::QuarantineCargo {
             project,

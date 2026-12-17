@@ -25,6 +25,51 @@ fn path(p: &Path) -> &str {
 }
 
 #[test]
+fn cli_clean_category_narrows_hints_without_suggesting_loose_temporary_files() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let fixture = [
+        (".cache/hint.TMP", "temporary"),
+        (".cache/keep.txt", "document"),
+        ("package/Cargo.toml", "[package]"),
+        ("package/target/debug/hint.tmp", "build temporary"),
+        ("outside.tmp", "not a candidate"),
+        (".cache/.pira-organizer/receipt.tmp", "recovery"),
+    ];
+    for (name, bytes) in fixture {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+    let report = json(run(&["clean", path(root), "--category", "temporary"]));
+    assert_eq!(report["candidate_logical_bytes"], 24);
+    assert_eq!(report["candidates"].as_array().unwrap().len(), 2);
+    let filtered = json(run(&[
+        "clean",
+        path(root),
+        "--dry-run",
+        "--category",
+        "temporary",
+        "--kind",
+        "cache-directory",
+    ]));
+    assert_eq!(filtered["executable"], false);
+    assert_eq!(filtered["candidate_logical_bytes"], 9);
+    let rows = filtered["candidates"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["file_category"], "temporary");
+    assert_eq!(rows[0]["kind"], "cache_directory");
+    assert_eq!(rows[0]["selected"], false);
+    assert_eq!(rows[0]["risk"], "unverified");
+    assert!(rows[0]["path"].as_str().unwrap().ends_with("hint.TMP"));
+    for (name, bytes) in fixture {
+        assert_eq!(fs::read(root.join(name)).unwrap(), bytes.as_bytes());
+    }
+    let invalid = run(&["clean", path(root), "--category", "not-a-category"]);
+    assert!(!invalid.status.success());
+}
+
+#[test]
 fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

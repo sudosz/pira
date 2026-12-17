@@ -391,6 +391,10 @@ reclaim estimate. Excluded directories are not scanned, and incomplete walks
 are reported in the JSON. The preview does not determine whether a cache is
 safe to clear or currently in use.
 
+Add `--category temporary` (or another file category) to narrow those
+suggestions by filename extension. It combines with `--kind` and does not
+make a file a cleanup candidate just because it has a temporary extension.
+
 For a selected Firefox cache folder, add `--kind firefox-http`. This checks
 the conventional [Mozilla HTTP cache layout](https://searchfox.org/firefox-main/source/netwerk/cache2/CacheFileIOManager.cpp)
 by path and reports only hash-named entries under
