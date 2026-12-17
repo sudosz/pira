@@ -17,6 +17,14 @@ pub struct PhysicalDisk {
     pub capacity_bytes: Option<u64>,
 }
 
+impl PhysicalDisk {
+    /// A BSD identifier can be reused. Require a second matching field from
+    /// inventory before offering a status lookup, without calling it a stable ID.
+    pub fn can_read_status(&self) -> bool {
+        whole_identifier(&self.identifier) && self.capacity_bytes.is_some_and(|size| size > 0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReportedStatus {
     Verified,
@@ -32,6 +40,7 @@ pub enum InventoryError {
     TimedOut,
     ReadFailed,
     InvalidResult,
+    UnconfirmedDisk,
 }
 
 impl fmt::Display for InventoryError {
@@ -42,6 +51,7 @@ impl fmt::Display for InventoryError {
             Self::TimedOut => "macOS did not return the disk list in time.",
             Self::ReadFailed => "macOS could not list physical drives.",
             Self::InvalidResult => "macOS returned a disk list Pira couldn’t verify.",
+            Self::UnconfirmedDisk => "macOS did not report enough information to match this disk.",
         })
     }
 }
@@ -103,6 +113,17 @@ fn whole_identifier(label: &str) -> bool {
     })
 }
 
+fn byte_count(node: Node<'_, '_>) -> ParseResult<u64> {
+    if !node.has_tag_name("integer") {
+        return Err(InventoryError::InvalidResult);
+    }
+    let raw = text(node)?;
+    if !raw.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(InventoryError::InvalidResult);
+    }
+    raw.parse().map_err(|_| InventoryError::InvalidResult)
+}
+
 fn with_plist<T>(
     data: &[u8],
     parse: impl FnOnce(Node<'_, '_>) -> ParseResult<T>,
@@ -155,18 +176,10 @@ fn parse_inventory_dict(dict: Node<'_, '_>) -> ParseResult<Vec<PhysicalDisk>> {
         if !whole.remove(id) {
             return Err(InventoryError::InvalidResult);
         }
-        let capacity_bytes = match value(row, "Size")? {
-            Some(node) if node.has_tag_name("integer") => {
-                let raw = text(node)?;
-                if !raw.bytes().all(|byte| byte.is_ascii_digit()) {
-                    return Err(InventoryError::InvalidResult);
-                }
-                let size = raw.parse().map_err(|_| InventoryError::InvalidResult)?;
-                (size > 0).then_some(size)
-            }
-            Some(_) => return Err(InventoryError::InvalidResult),
-            None => None,
-        };
+        let capacity_bytes = value(row, "Size")?
+            .map(byte_count)
+            .transpose()?
+            .filter(|&size| size > 0);
         disks.push(PhysicalDisk {
             identifier: id.to_owned(),
             capacity_bytes,
@@ -179,6 +192,9 @@ fn parse_inventory_dict(dict: Node<'_, '_>) -> ParseResult<Vec<PhysicalDisk>> {
 }
 
 fn parse_status(data: &[u8], expected: &PhysicalDisk) -> ParseResult<ReportedStatus> {
+    if !expected.can_read_status() {
+        return Err(InventoryError::UnconfirmedDisk);
+    }
     with_plist(data, |dict| {
         let id = value(dict, "DeviceIdentifier")?.ok_or(InventoryError::InvalidResult)?;
         let whole = value(dict, "WholeDisk")?.ok_or(InventoryError::InvalidResult)?;
@@ -191,11 +207,9 @@ fn parse_status(data: &[u8], expected: &PhysicalDisk) -> ParseResult<ReportedSta
         {
             return Err(InventoryError::InvalidResult);
         }
-        if let Some(capacity) = expected.capacity_bytes {
-            let size = value(dict, "TotalSize")?.ok_or(InventoryError::InvalidResult)?;
-            if !size.has_tag_name("integer") || text(size)?.parse::<u64>().ok() != Some(capacity) {
-                return Err(InventoryError::InvalidResult);
-            }
+        let current_capacity = value(dict, "TotalSize")?.map(byte_count).transpose()?;
+        if expected.capacity_bytes != current_capacity {
+            return Err(InventoryError::UnconfirmedDisk);
         }
         match value(dict, "SMARTStatus")? {
             Some(node) if node.has_tag_name("string") => Ok(match text(node)? {
@@ -238,8 +252,8 @@ pub fn read_inventory() -> ParseResult<Vec<PhysicalDisk>> {
 
 #[cfg(target_os = "macos")]
 pub fn read_status(disk: &PhysicalDisk) -> ParseResult<ReportedStatus> {
-    if !whole_identifier(&disk.identifier) {
-        return Err(InventoryError::InvalidResult);
+    if !disk.can_read_status() {
+        return Err(InventoryError::UnconfirmedDisk);
     }
     parse_status(&diskutil_info(&["info", "-plist", &disk.identifier])?, disk)
 }
@@ -298,7 +312,6 @@ mod tests {
             xml.replace("<true/>", "<false/>"),
             xml.replace("Physical</string>", "Virtual</string>"),
             xml.replace("Physical</string>", "Unknown</string>"),
-            xml.replace("4096", "4097"),
             xml.replace("<string>Verified</string>", "<true/>"),
             xml.replace(
                 "</dict>",
@@ -312,6 +325,38 @@ mod tests {
         }
         assert!(!whole_identifier("-all"));
         assert!(!whole_identifier("/dev/rdisk7"));
+    }
+
+    #[test]
+    fn does_not_bind_disk_status_by_recyclable_identifier_alone() {
+        let xml = status_fixture("<key>SMARTStatus</key><string>Verified</string>");
+        let mut disk = PhysicalDisk {
+            identifier: "disk7".into(),
+            capacity_bytes: None,
+        };
+        for capacity in [None, Some(0), Some(4097)] {
+            disk.capacity_bytes = capacity;
+            assert_eq!(
+                parse_status(xml.as_bytes(), &disk),
+                Err(InventoryError::UnconfirmedDisk)
+            );
+        }
+        disk.capacity_bytes = Some(4096);
+        for xml in [
+            xml.replace("<key>TotalSize</key><integer>4096</integer>", ""),
+            xml.replace("4096", "0"),
+        ] {
+            assert_eq!(
+                parse_status(xml.as_bytes(), &disk),
+                Err(InventoryError::UnconfirmedDisk)
+            );
+        }
+        for xml in [xml.replace("4096", "+4096"), xml.replace("4096", "-4096")] {
+            assert_eq!(
+                parse_status(xml.as_bytes(), &disk),
+                Err(InventoryError::InvalidResult)
+            );
+        }
     }
 
     #[test]
