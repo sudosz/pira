@@ -3,11 +3,11 @@ use super::{
     Folder, MAX_FILE, MAX_JOURNAL, Payload, Presence, check_marker, fingerprint, invalid, mark,
     move_no_clobber, payload, portable, presence, read_record, save_record, sync_payload, valid_id,
 };
+use crate::transfer::{MOVE_RECEIPT_DIR, is_move_receipt_component};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{fs::File, io, path::Path};
 
-const JOURNAL: &str = ".pira-transfer-move";
 const SCOPE_DOMAIN: &str = "pira-private-move-scope-v1";
 const INTENT_DOMAIN: &str = "pira-private-move-intent-v1";
 const UNDO_DOMAIN: &str = "pira-private-move-undo-v1";
@@ -50,10 +50,9 @@ impl Scope {
         let from = Folder::open(from)?;
         let to = Folder::open(to)?;
         if [&from, &to].into_iter().any(|folder| {
-            folder
-                .path
-                .components()
-                .any(|part| part.as_os_str() == JOURNAL || part.as_os_str() == super::JOURNAL)
+            folder.path.components().any(|part| {
+                is_move_receipt_component(part.as_os_str()) || part.as_os_str() == super::JOURNAL
+            })
         }) {
             return Err(invalid("move cannot use a private recovery directory"));
         }
@@ -71,7 +70,7 @@ impl Scope {
     fn verify(&self, journal: &File) -> io::Result<()> {
         self.from.verify_scope()?;
         self.to.verify_scope()?;
-        self.from.verify_journal_in(JOURNAL, journal)
+        self.from.verify_journal_in(MOVE_RECEIPT_DIR, journal)
     }
 
     fn sync_parents(&self, restoring: bool) -> io::Result<()> {
@@ -219,7 +218,7 @@ pub(crate) fn review_or_move(
             "move approval is stale or for another operation; no file moved",
         ));
     }
-    let journal = scope.from.journal_in(JOURNAL, true)?;
+    let journal = scope.from.journal_in(MOVE_RECEIPT_DIR, true)?;
     scope.verify(&journal)?;
     let bytes = serde_json::to_vec(&plan).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_JOURNAL {
@@ -259,7 +258,7 @@ pub(crate) fn inspect(from: &Path, to: &Path, id: &str, undo: Option<&str>) -> i
         return Err(invalid("use the lowercase 64-character move receipt"));
     }
     let scope = Scope::open(from, to)?;
-    let journal = scope.from.journal_in(JOURNAL, false)?;
+    let journal = scope.from.journal_in(MOVE_RECEIPT_DIR, false)?;
     let bytes = read_record(&journal, &format!("{id}.intent.json"))?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "recorded move intent not found"))?;
     let plan: Plan = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
@@ -346,7 +345,7 @@ mod tests {
     fn interruption_is_reported_without_guessing_or_automatically_undoing() {
         let (_fixture, from, to, source) = fixture();
         let id = move_synthetic(&source, &to);
-        let forward = from.join(JOURNAL).join(format!("{id}.moved"));
+        let forward = from.join(MOVE_RECEIPT_DIR).join(format!("{id}.moved"));
         let seen = inspect(&from, &to, &id, None).unwrap();
         let undo = seen["undo_approval"].as_str().unwrap();
 
@@ -367,7 +366,7 @@ mod tests {
             inspect(&from, &to, &id, Some(undo)).unwrap()["state"],
             "restored"
         );
-        fs::remove_file(from.join(JOURNAL).join(format!("{id}.restored"))).unwrap();
+        fs::remove_file(from.join(MOVE_RECEIPT_DIR).join(format!("{id}.restored"))).unwrap();
         let seen = inspect(&from, &to, &id, None).unwrap();
         assert_eq!(seen["state"], "restore_unconfirmed");
         assert!(seen["undo_approval"].is_null());
@@ -406,7 +405,7 @@ mod tests {
         let (_fixture, from, to, source) = fixture();
         let review = review_or_move(&source, &to, None).unwrap();
         let approval = review["approval"].as_str().unwrap();
-        std::os::unix::fs::symlink(&to, from.join(JOURNAL)).unwrap();
+        std::os::unix::fs::symlink(&to, from.join(MOVE_RECEIPT_DIR)).unwrap();
         assert!(review_or_move(&source, &to, Some(approval)).is_err());
         assert_eq!(fs::read(source).unwrap(), b"exact reviewed bytes");
         assert_eq!(fs::read_dir(to).unwrap().count(), 0);

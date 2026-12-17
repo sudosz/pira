@@ -3,7 +3,7 @@ use std::{io, path::Path};
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use super::super::{FileStamp, invalid, selected_path};
+    use super::super::{FileStamp, invalid, is_move_receipt_component, selected_path};
     use rustix::fs::{
         CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags, flock, fstatfs, openat2,
         renameat_with,
@@ -37,6 +37,7 @@ mod linux {
 
         fn open(path: &Path) -> io::Result<Self> {
             let path = selected_path(path, true)?;
+            reject_recovery_namespace(&path)?;
             let dir = Self::reopen(&path)?;
             let m = dir.metadata()?;
             if m.uid() != rustix::process::geteuid().as_raw() || m.mode() & 0o077 != 0 {
@@ -102,12 +103,23 @@ mod linux {
         FileStamp::read(&metadata)
     }
 
+    fn reject_recovery_namespace(path: &Path) -> io::Result<()> {
+        if path
+            .components()
+            .any(|part| is_move_receipt_component(part.as_os_str()))
+        {
+            return Err(invalid("move cannot use a private recovery directory"));
+        }
+        Ok(())
+    }
+
     pub(super) fn run(
         source: &Path,
         destination: &Path,
         approve: Option<&str>,
     ) -> io::Result<Value> {
         let source = selected_path(source, true)?;
+        reject_recovery_namespace(&source)?;
         let name = source
             .file_name()
             .ok_or_else(|| invalid("select one regular file"))?;

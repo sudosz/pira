@@ -7,6 +7,14 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::SystemTime,
 };
+/// Reserved for durable single-file Move recovery records.
+pub const MOVE_RECEIPT_DIR: &str = ".pira-transfer-move";
+
+pub(crate) fn is_move_receipt_component(name: &std::ffi::OsStr) -> bool {
+    // Paths displayed with different case can alias on some local filesystems.
+    name.eq_ignore_ascii_case(MOVE_RECEIPT_DIR)
+}
+
 /// Copy a regular file to a new path; never overwrite or delete the source.
 /// Intended for explicitly chosen local destinations, not untrusted directory trees.
 pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<u64> {

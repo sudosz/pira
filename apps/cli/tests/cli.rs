@@ -1337,6 +1337,45 @@ fn cli_same_filesystem_move_requires_fresh_review_and_refuses_overwrite() {
     assert_eq!(fs::read(&target).unwrap(), b"edited source");
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_plain_move_refuses_recovery_endpoints() {
+    use pira_core::transfer::MOVE_RECEIPT_DIR;
+    use std::os::unix::fs::DirBuilderExt;
+
+    let fixture = tempfile::Builder::new()
+        .prefix("pira-move-journal-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = fixture.path().canonicalize().unwrap();
+    let ordinary = root.join("ordinary");
+    let journal = root.join(MOVE_RECEIPT_DIR);
+    let nested = journal.join("nested");
+    fs::DirBuilder::new().mode(0o700).create(&ordinary).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&journal).unwrap();
+    fs::DirBuilder::new().mode(0o700).create(&nested).unwrap();
+    let evidence = nested.join("receipt.json");
+    let user_file = ordinary.join("user.txt");
+    fs::write(&evidence, b"receipt evidence").unwrap();
+    fs::write(&user_file, b"user payload").unwrap();
+
+    let attempts = [
+        (&evidence, &ordinary),
+        (&user_file, &journal),
+        (&user_file, &nested),
+    ];
+    for (source, destination) in attempts {
+        let result = run(&["move-file", path(source), path(destination)]);
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("private recovery directory"));
+    }
+    assert_eq!(fs::read(&evidence).unwrap(), b"receipt evidence");
+    assert_eq!(fs::read(&user_file).unwrap(), b"user payload");
+    assert_eq!(fs::read_dir(&ordinary).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&journal).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(&nested).unwrap().count(), 1);
+}
+
 #[test]
 fn cli_verify_files_reports_match_or_difference_without_writing() {
     let temp = tempfile::tempdir().unwrap();
@@ -1418,7 +1457,7 @@ fn cli_recorded_move_requires_fresh_no_overwrite_undo() {
     assert_eq!(inspect()["state"], "moved");
     let seen = inspect();
     let undo = seen["undo_approval"].as_str().unwrap();
-    let journal = from.join(".pira-transfer-move");
+    let journal = from.join(pira_core::transfer::MOVE_RECEIPT_DIR);
     assert_eq!(fs::read_dir(&journal).unwrap().count(), 2);
     let unrelated = root.join("unrelated");
     fs::DirBuilder::new()

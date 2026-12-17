@@ -1,5 +1,6 @@
 use crate::{
     cargo_cleanup::QUARANTINE_DIR, classify::Category, organize::RECOVERY_DIR, scan::Scan,
+    transfer::is_move_receipt_component,
 };
 use serde::Serialize;
 use std::{
@@ -74,6 +75,10 @@ fn firefox_http_entry(path: &Path) -> bool {
         && parts.next() == Some(OsStr::new("mozilla"))
 }
 
+fn is_recovery_directory(name: &OsStr) -> bool {
+    name == QUARANTINE_DIR || name == RECOVERY_DIR || is_move_receipt_component(name)
+}
+
 fn propose_with_probe(
     scan: &Scan,
     filter: ProposalFilter,
@@ -87,6 +92,14 @@ fn propose_with_probe(
         scan_complete: !scan.truncated && !scan.cancelled && scan.error_count == 0,
         excluded_directories: scan.excluded_directories,
     };
+    // The canonical scan root can itself be inside a recovery namespace.
+    if scan
+        .root
+        .components()
+        .any(|component| is_recovery_directory(component.as_os_str()))
+    {
+        return plan;
+    }
     let mut project_hints = HashMap::<&Path, bool>::new();
     'entries: for entry in &scan.files {
         if filter
@@ -105,7 +118,7 @@ fn propose_with_probe(
         };
         for component in parent.components() {
             let name = component.as_os_str();
-            if name == QUARANTINE_DIR || name == RECOVERY_DIR {
+            if is_recovery_directory(name) {
                 // Recovery files still occupy disk, but are never cleanup suggestions.
                 continue 'entries;
             }
@@ -237,7 +250,7 @@ mod tests {
             !candidate
                 .path
                 .components()
-                .any(|part| part.as_os_str() == QUARANTINE_DIR || part.as_os_str() == RECOVERY_DIR)
+                .any(|part| is_recovery_directory(part.as_os_str()))
         }));
         calls.sort();
         calls.dedup();
@@ -246,5 +259,52 @@ mod tests {
         assert_eq!(plan.candidate_logical_bytes, 9);
         assert!(!plan.executable);
         assert!(plan.candidates.iter().all(|c| !c.selected));
+    }
+
+    #[test]
+    fn recovery_roots_and_nested_journals_never_propose_cache_entries() {
+        use crate::transfer::MOVE_RECEIPT_DIR;
+
+        let temp = tempfile::tempdir().unwrap();
+        let control = temp.path().join("public/.cache/public.bin");
+        fs::create_dir_all(control.parent().unwrap()).unwrap();
+        fs::write(&control, b"visible hint").unwrap();
+
+        let namespaces = [
+            MOVE_RECEIPT_DIR,
+            QUARANTINE_DIR,
+            RECOVERY_DIR,
+            ".PIRA-TRANSFER-MOVE",
+        ];
+        for (index, namespace) in namespaces.into_iter().enumerate() {
+            let journal = temp.path().join(index.to_string()).join(namespace);
+            let nested = journal.join("inner");
+            let evidence = nested.join(".cache/evidence.bin");
+            fs::create_dir_all(evidence.parent().unwrap()).unwrap();
+            fs::write(&evidence, b"private evidence").unwrap();
+            for root in [&journal, &nested] {
+                let inventory =
+                    scan(root, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+                assert_eq!(inventory.files.len(), 1);
+                let plan = propose(&inventory);
+                assert!(plan.scan_complete);
+                assert!(plan.candidates.is_empty());
+                assert_eq!(plan.candidate_logical_bytes, 0);
+            }
+        }
+        let inventory = scan(
+            temp.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(inventory.files.len(), namespaces.len() + 1);
+        let plan = propose(&inventory);
+        assert_eq!(plan.candidates.len(), 1);
+        assert!(
+            plan.candidates[0]
+                .path
+                .ends_with("public/.cache/public.bin")
+        );
     }
 }
