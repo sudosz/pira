@@ -1,0 +1,32 @@
+version: 2.1
+parameters:
+  run_probe:
+    type: boolean
+    default: false
+jobs:
+  portable-copy-probe:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe
+    resource_class: windows.medium
+    steps:
+      - checkout
+      - run:
+          name: Run a single synthetic portable-copy smoke
+          no_output_timeout: 4m
+          command: |
+            $ErrorActionPreference = 'Stop'
+            & .\scripts\benchmark\portable-probe.ps1
+      - store_artifacts:
+          path: benchmark-report.encrypted
+          destination: benchmark-report.encrypted
+workflows:
+  manual-portable-copy-probe:
+    when: << pipeline.parameters.run_probe >>
+    jobs:
+      - portable-copy-probe:
+          filters:
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
