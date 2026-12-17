@@ -3401,7 +3401,7 @@ impl Render for Workspace {
                                     .font_weight(FontWeight::BOLD)
                                     .child(self.page.title()),
                                 ("page-heading", self.motion_epoch),
-                                self.motion && !cx.reduce_motion(),
+                                self.motion && !files_page && !cx.reduce_motion(),
                                 210,
                                 7.0,
                             ))
