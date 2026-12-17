@@ -122,6 +122,29 @@ struct Running {
     progress: Mutex<Option<CopyProgress>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pick {
+    Files,
+    Folders,
+    Destination,
+}
+
+fn append_selection(
+    current: &[PathBuf],
+    picked: Vec<PathBuf>,
+) -> Result<Vec<PathBuf>, &'static str> {
+    let mut merged = current.to_vec();
+    for path in picked {
+        if !merged.contains(&path) {
+            if merged.len() >= MAX_FILES {
+                return Err("Select at most 256 source items.");
+            }
+            merged.push(path);
+        }
+    }
+    Ok(merged)
+}
+
 struct TransferWindow {
     files: Vec<PathBuf>,
     directory: Option<PathBuf>,
@@ -151,21 +174,28 @@ impl TransferWindow {
         self.picking || self.reviewing || self.job.is_some()
     }
 
-    fn pick(&mut self, destination: bool, cx: &mut Context<Self>) {
+    fn reset_review(&mut self) {
+        self.reviewed = None;
+        self.report = None;
+        self.progress = None;
+        self.details = false;
+    }
+
+    fn pick(&mut self, mode: Pick, cx: &mut Context<Self>) {
         if self.busy() {
             return;
         }
         self.picking = true;
         self.notice = None;
         let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: !destination,
-            directories: destination,
-            multiple: !destination,
+            files: mode == Pick::Files,
+            directories: mode != Pick::Files,
+            multiple: mode != Pick::Destination,
             prompt: Some(
-                if destination {
-                    "Choose destination folder"
-                } else {
-                    "Choose files to copy"
+                match mode {
+                    Pick::Files => "Add files to copy",
+                    Pick::Folders => "Add folders to copy",
+                    Pick::Destination => "Choose destination folder",
                 }
                 .into(),
             ),
@@ -175,20 +205,20 @@ impl TransferWindow {
             let _ = weak.update(cx, |this, cx| {
                 this.picking = false;
                 match result {
-                    Ok(Ok(Some(paths))) if !paths.is_empty() && paths.len() <= MAX_FILES => {
-                        if destination {
-                            this.directory = paths.into_iter().next();
-                        } else {
-                            this.files = paths;
+                    Ok(Ok(Some(paths))) if mode == Pick::Destination && paths.len() == 1 => {
+                        this.directory = paths.into_iter().next();
+                        this.reset_review();
+                    }
+                    Ok(Ok(Some(paths))) if mode != Pick::Destination && !paths.is_empty() => {
+                        match append_selection(&this.files, paths) {
+                            Ok(merged) => {
+                                this.files = merged;
+                                this.reset_review();
+                            }
+                            Err(message) => this.notice = Some(message.into()),
                         }
-                        this.reviewed = None;
-                        this.report = None;
-                        this.progress = None;
-                        this.details = false;
                     }
-                    Ok(Ok(Some(_))) => {
-                        this.notice = Some("Select 1–256 files or one folder.".into())
-                    }
+                    Ok(Ok(Some(_))) => this.notice = Some("Choose one destination folder.".into()),
                     Ok(Ok(None)) => {}
                     _ => this.notice = Some("The system picker is unavailable.".into()),
                 }
@@ -212,7 +242,7 @@ impl TransferWindow {
         self.progress = None;
         self.notice = None;
         self.reviewing = true;
-        let work = cx.background_spawn(async move { CopyJob::review(&files, &directory) });
+        let work = cx.background_spawn(async move { CopyJob::review_mixed(&files, &directory) });
         cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
@@ -444,32 +474,55 @@ impl Render for TransferWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
         let source = match self.files.as_slice() {
-            [] => "No files selected".into(),
-            [file] => transfer_path_label(file),
-            files => format!("{} files selected", files.len()),
+            [] => "Add files or folders to copy".into(),
+            [item] => transfer_path_label(item),
+            items => format!("{} items selected", items.len()),
         };
         let destination = self
             .directory
             .as_deref()
             .map_or_else(|| "No destination selected".into(), transfer_path_label);
         let selection = panel(p)
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(selected_row("FROM", source, p).flex_1().min_w_0())
-                    .when(!self.busy(), |row| {
-                        row.child(button(
-                            "transfer-pick-files",
-                            "Choose files",
+            .child(selected_row("SOURCE", source, p))
+            .when(!self.busy(), |selection| {
+                selection.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button(
+                            "transfer-add-files",
+                            "Add files",
                             p,
                             false,
-                            |this, _, _, cx| this.pick(false, cx),
+                            |this, _, _, cx| this.pick(Pick::Files, cx),
                             cx,
                         ))
-                    }),
-            )
+                        .child(button(
+                            "transfer-add-folders",
+                            "Add folders",
+                            p,
+                            false,
+                            |this, _, _, cx| this.pick(Pick::Folders, cx),
+                            cx,
+                        ))
+                        .when(!self.files.is_empty(), |row| {
+                            row.child(button(
+                                "transfer-clear-sources",
+                                "Clear",
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.files.clear();
+                                    this.notice = None;
+                                    this.reset_review();
+                                    cx.notify();
+                                },
+                                cx,
+                            ))
+                        }),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -478,14 +531,18 @@ impl Render for TransferWindow {
                     .pt_3()
                     .border_t_1()
                     .border_color(rgb(p.border))
-                    .child(selected_row("TO", destination, p).flex_1().min_w_0())
+                    .child(
+                        selected_row("DESTINATION", destination, p)
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .when(!self.busy(), |row| {
                         row.child(button(
-                            "transfer-pick-folder",
-                            "Choose folder",
+                            "transfer-pick-destination",
+                            "Choose destination",
                             p,
                             false,
-                            |this, _, _, cx| this.pick(true, cx),
+                            |this, _, _, cx| this.pick(Pick::Destination, cx),
                             cx,
                         ))
                     }),
@@ -527,8 +584,15 @@ impl Render for TransferWindow {
                 .iter()
                 .filter(|file| file.status == CopyStatus::Copied)
                 .count();
+            let folders_created = report
+                .folders
+                .iter()
+                .filter(|row| row.status == CopyStatus::Copied)
+                .count();
             content = content.child(panel(p)
-                .child(heading(if report.is_complete() { "Verified copy complete" } else { "Not all files copied" }, p))
+                .child(heading(if report.is_complete() { "Transfer complete" } else { "Transfer incomplete" }, p))
+                .when(!report.folders.is_empty(), |panel| panel.child(label(
+                    format!("{folders_created} of {} folders created", report.folders.len()), p.muted)))
                 .child(label(format!("{} of {} verified · {} copied", verified, report.files.len(), human_bytes(report.copied_bytes)), p.muted))
                 .when(!report.is_complete(), |summary| summary.child(label(
                     "Originals are unchanged. Files already verified remain at the destination.", p.muted,
@@ -538,7 +602,7 @@ impl Render for TransferWindow {
             content = content.child(panel(p).child(label(error.clone(), p.text)));
         }
         if !self.files.is_empty() && running.is_none() {
-            let paths = if !self.details {
+            let mut paths = if !self.details {
                 Vec::new()
             } else if let Some(report) = &self.report {
                 report
@@ -589,6 +653,38 @@ impl Render for TransferWindow {
                     .map(|(index, path)| file_row(index, path, "Selected", None, p))
                     .collect()
             };
+            if self.details {
+                let offset = paths.len();
+                if let Some(report) = &self.report {
+                    paths.extend(report.folders.iter().enumerate().map(|(index, row)| {
+                        file_row(
+                            offset + index,
+                            &row.folder.source,
+                            if row.status == CopyStatus::Copied {
+                                "Folder created"
+                            } else {
+                                status_text(&row.status)
+                            },
+                            row.error
+                                .as_ref()
+                                .map(|error| typography::path_label(Path::new(error))),
+                            p,
+                        )
+                    }));
+                } else if let Some(review) = &self.reviewed {
+                    paths.extend(review.review_report().folders.iter().enumerate().map(
+                        |(index, folder)| {
+                            file_row(
+                                offset + index,
+                                &folder.source,
+                                "Folder",
+                                Some(transfer_path_label(&folder.destination)),
+                                p,
+                            )
+                        },
+                    ));
+                }
+            }
             content = content.child(
                 panel(p)
                     .child(
@@ -601,7 +697,7 @@ impl Render for TransferWindow {
                                 if self.report.is_some() {
                                     "Results"
                                 } else {
-                                    "Files"
+                                    "Selection"
                                 },
                                 p,
                             ))
@@ -633,7 +729,7 @@ impl Render for TransferWindow {
         } else if self.reviewing {
             "Checking the selection without writing."
         } else if self.reviewed.is_some() {
-            "Ready to copy. Existing files are not overwritten."
+            "Existing files stay untouched. Existing folders are not merged."
         } else {
             "Originals stay untouched."
         };
@@ -747,6 +843,25 @@ impl Render for TransferWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_picks_append_and_deduplicate_in_order() {
+        let file = PathBuf::from("file");
+        let folder = PathBuf::from("folder");
+        let current = vec![file.clone()];
+        assert_eq!(
+            append_selection(&current, vec![folder.clone(), file.clone()]).unwrap(),
+            vec![file, folder],
+        );
+        let full = (0..MAX_FILES)
+            .map(|n| PathBuf::from(n.to_string()))
+            .collect::<Vec<_>>();
+        assert!(append_selection(&full, vec![PathBuf::from("extra")]).is_err());
+        assert_eq!(
+            append_selection(&full, vec![PathBuf::from("0")]).unwrap(),
+            full
+        );
+    }
 
     #[cfg(unix)]
     #[test]

@@ -44,9 +44,12 @@ Pira is an early alpha. The desktop is tested on Linux; check [platform support]
 ### Copy selected files without overwriting
 
 Open **Transfer…** from Overview or start `pira-desktop --transfer` for a
-separate window. Add local regular files and an existing destination, then
-choose **Review** before **Copy & verify**. Opening the window never starts
-a copy. Optional Linux file-manager actions pass selected paths into that
+separate window. Use **Add files** and **Add folders** under **Source** to
+build one selection, then **Choose destination**. Choose **Review copy** before
+**Copy & verify**. Reviewed folders keep their hierarchy, including empty
+folders. Pira does not merge existing folders; if you cancel, folders already
+created may remain. Opening the window never starts a copy. Optional Linux
+file-manager actions pass selected paths into that
 same review flow; they do not replace your file manager’s usual Copy/Paste.
 
 In the CLI, start with a read-only preview for an existing destination directory:
@@ -62,10 +65,11 @@ verification before publishing without overwriting. An error or occupied
 destination does not overwrite any file or stop other eligible files. The
 JSON reports each outcome in input order; an incomplete job exits nonzero.
 
-This first path handles up to 256 explicit regular files in trusted local
-directories. It does not recurse, follow symlinks, move source data, or resume
-a partial file across restarts. Metadata and hardware durability are not
-verified by the content hash.
+Use trusted local directories. The CLI path above takes explicit files only;
+the desktop review can include up to 256 files and 256 folders, up to 32 levels
+deep. Pira does not follow symlinks, move source data, or resume a partial file
+across restarts. Metadata and hardware durability are not verified by the
+content hash.
 
 To keep a selection for later, export only its paths to a private file. These
 shell examples require absolute paths and refuse to replace an existing plan:
