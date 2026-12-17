@@ -26,7 +26,7 @@ cd pira
 cargo run --locked -p pira-desktop -- /path/to/folder
 ```
 
-Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Browse indexed folders or turn on **Include subfolders** to search across the selected folder and its indexed descendants without rescanning. **Back** and **Forward** return to visited scopes in the current scan; **Up** goes to the parent folder. Search by name/path and filter by category, click a column heading to sort, or use **ⓘ** for size, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
+Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Browse indexed folders or turn on **Include subfolders** to search across the selected folder and its indexed descendants without rescanning. **Back** and **Forward** return to visited scopes in the current scan; **Up** goes to the parent folder. Search by name/path and filter by category, click a column heading to sort, or use **ⓘ** to open **Properties** for sizes, modification time and the copyable path. **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
 
 ### What works today
 
@@ -40,6 +40,26 @@ Replace `/path/to/folder` with a folder you want to inspect. Start with a small 
 **Health** reports filesystem capacity separately from disk condition. Capacity is available for selected folders on Linux and macOS and local drive paths on Windows; account quotas can affect Windows totals. On Linux the drive list reads metadata, not SMART. Select the disk’s health-check button for a one-time read. Other disks keep their last readings until you leave Health or rescan the disk list. This can wake an NVMe drive; Linux may ask for permission. SATA keeps its standby guard. You can separately start live NVMe updates while Health is open: Pira can ask Linux for access when you start, then pauses rather than showing repeated prompts if access stops. Pira does not elevate the desktop app. Without a fresh report, it can show a recent UDisks report with its age, a temperature-only reading, or an unavailable state. Estimated rated endurance is not a failure prediction. For optional local sharing, see [status integrations](docs/status-integrations.md).
 
 Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview maps up to three levels of the largest indexed folders in the current chart scope. Click a folder segment, or focus the chart and press Enter on a highlighted folder, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Expand **All indexed subfolders** to open a child too small for its own chart segment. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. The file list is based on a scan, not a live browser. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
+
+### Inspect, reveal, or remove a large file
+
+Open **⋮** on an Overview **Largest files** row to open the same **Properties**
+dialog used in Files, copy the exact path when representable as text, or show the
+file in your system file manager. On Linux, **Preview text** reads a supported
+small UTF-8 file only after you request it. Preview does not run markup or open
+an external app. Overview keeps the partial-scan warning visible and lets you
+expand the error paths near the bottom.
+
+On Linux, **Review move to Trash…** checks one selected file before offering a
+separate confirmation. It requires a supported local file and an existing
+private Home Trash on the same filesystem. Moving to Trash does not free disk
+space until the trash is emptied. **Delete permanently…**, also reachable with
+**Shift** while choosing the Trash action, always opens a separate review:
+check the exact path, type the displayed phrase and confirm. It never becomes
+a fallback for an unsupported Trash move. Pira checks a private, recoverable
+staging location before final removal; this is permanent file removal, not
+secure wiping. If Pira reports uncertainty, inspect the provided recovery
+location rather than retrying. Rescan to refresh the Overview after a move.
 
 ### Copy selected files without overwriting
 
@@ -507,7 +527,7 @@ its own index.
 ## What the results mean
 
 - **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.
-- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Overview, Files, and Health distinguish denied access from other scan errors and show a few paths relative to the scanned folder. This is not an ACL audit; scans do not follow symbolic links by default.
+- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Overview, Files, and Health distinguish denied access from other scan errors and can show a few paths relative to the scanned folder. This is not an ACL audit; scans do not follow symbolic links by default.
 - **Compare** checks paths and sizes. An equal size does not prove equal contents. Inventory snapshots are metadata, not backups.
 - **Cleanup suggestions** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine (desktop Cleanup and CLI) moves one top-level Cargo debug `.d` artifact after explicit review. It does not reclaim space. Save the receipt to restore the file in the same project after reopening. Restore will not overwrite a replacement.
 
