@@ -1242,3 +1242,47 @@ fn cli_reopens_transfer_plan_with_fresh_approval_and_no_overwrite() {
     assert_eq!(fs::read(to.join(&name)).unwrap(), b"edited after preview");
     assert_eq!(fs::read(&source).unwrap(), b"edited after preview");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_same_filesystem_move_requires_fresh_review_and_refuses_overwrite() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let area = tempfile::tempdir().unwrap();
+    let base = area.path().canonicalize().unwrap();
+    let from = base.join("from");
+    let to = base.join("to");
+    for dir in [&from, &to] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let source = from.join("گزارش.txt");
+    let target = to.join("گزارش.txt");
+    fs::write(&source, b"original").unwrap();
+    let review = || json(run(&["move-file", path(&source), path(&to)]));
+    let apply = |token| run(&["move-file", path(&source), path(&to), "--approve", token]);
+    let old = review();
+    assert_eq!(old["state"], "review");
+    let old_token = old["approval"].as_str().unwrap();
+    assert_eq!(fs::read(&source).unwrap(), b"original");
+    assert!(!target.exists());
+
+    fs::write(&source, b"edited source").unwrap();
+    assert!(!apply(old_token).status.success());
+    assert!(!target.exists());
+    let fresh = review();
+    let token = fresh["approval"].as_str().unwrap();
+    fs::write(&target, b"occupied").unwrap();
+    assert!(!apply(token).status.success());
+    assert_eq!(fs::read(&source).unwrap(), b"edited source");
+    assert_eq!(fs::read(&target).unwrap(), b"occupied");
+
+    fs::remove_file(&target).unwrap(); // Only the synthetic collision fixture.
+    let original = fs::metadata(&source).unwrap();
+    let result = json(apply(token));
+    assert_eq!(result["state"], "renamed");
+    assert_eq!(result["same_file_identity_confirmed"], true);
+    assert!(!source.exists());
+    let moved = fs::metadata(&target).unwrap();
+    assert_eq!((original.dev(), original.ino()), (moved.dev(), moved.ino()));
+    assert_eq!(fs::read(&target).unwrap(), b"edited source");
+}

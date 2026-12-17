@@ -158,6 +158,9 @@ fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
 #[path = "transfer_selection.rs"]
 mod transfer_selection;
 pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
+#[path = "transfer_move.rs"]
+mod transfer_move;
+pub use transfer_move::move_file;
 
 /// Maximum number of explicit regular files in a copy job.
 pub const MAX_COPY_FILES: usize = 256;

@@ -219,6 +219,14 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Review a one-file move within a local Linux filesystem; no overwrite.
+    MoveFile {
+        source: PathBuf,
+        destination_directory: PathBuf,
+        /// Explicitly move using the token from a fresh review.
+        #[arg(long)]
+        approve: Option<String>,
+    },
     /// Export exact absolute paths to stdout; no copying or filesystem review.
     TransferPlan {
         destination_directory: PathBuf,
@@ -665,6 +673,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 serde_json::to_value(job.review_report())?
             }
+        }
+        Command::MoveFile {
+            source,
+            destination_directory,
+            approve,
+        } => {
+            let result = transfer::move_file(&source, &destination_directory, approve.as_deref())?;
+            if approve.is_some() {
+                complete = result["same_file_identity_confirmed"].as_bool() == Some(true)
+                    && result["both_directories_synced"].as_bool() == Some(true);
+            }
+            result
         }
         Command::TransferPlan {
             destination_directory,

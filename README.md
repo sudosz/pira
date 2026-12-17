@@ -85,6 +85,15 @@ rechecks the original paths every time; existing destinations are skipped, not
 counted as completed. This restarts reviewed files from the beginning, not at a
 saved byte offset. Plans are not intended for use across platforms or machines.
 
+### Move an individual file on Linux
+
+`pira move-file /private/source/file.txt /private/destination` reviews a move
+without changing either folder. Review the paths, then repeat with
+`--approve TOKEN` to perform one atomic no-overwrite rename. Both folders must
+be private to your account and on the same supported local filesystem. Pira
+does not fall back to copying and deleting the original. This is a CLI-only
+first step, not desktop Cut, a batch move, or a crash-recovery journal.
+
 ### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password
