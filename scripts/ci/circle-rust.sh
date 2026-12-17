@@ -3,6 +3,11 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 # Fixture files must never be group-writable, regardless of runner defaults.
 umask 077
+mode=${1:-native-copy}
+case "$mode" in
+  native-copy|desktop) ;;
+  *) echo 'Expected native-copy or desktop' >&2; exit 2 ;;
+esac
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64)
     triple=x86_64-unknown-linux-gnu
@@ -31,4 +36,7 @@ if ! rustup run "$toolchain" rustc --version; then
   rustup toolchain install "$toolchain" --profile minimal
 fi
 rustup run "$toolchain" rustc --version --verbose
-rustup run "$toolchain" cargo test --locked -p pira-core -p pira-cli -- --test-threads=1
+case "$mode" in
+  native-copy) rustup run "$toolchain" cargo test --locked -p pira-core -p pira-cli -- --test-threads=1 ;;
+  desktop) rustup run "$toolchain" cargo build --locked -p pira-desktop ;;
+esac

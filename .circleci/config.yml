@@ -32,7 +32,7 @@ jobs:
             set -euo pipefail
             umask 077
             export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
-            cargo build --locked -p pira-desktop
+            bash scripts/ci/circle-rust.sh desktop
       - run:
           name: Exercise Explorer, Properties, Verify and Cut
           command: |
@@ -70,7 +70,7 @@ jobs:
       - run:
           name: Run native Linux core and CLI fixtures
           no_output_timeout: 8m
-          command: bash scripts/ci/circle-native-copy.sh
+          command: bash scripts/ci/circle-rust.sh native-copy
   native-copy-macos:
     macos:
       xcode: "26.2.0"
@@ -80,7 +80,7 @@ jobs:
       - run:
           name: Run native macOS core and CLI fixtures
           no_output_timeout: 8m
-          command: bash scripts/ci/circle-native-copy.sh
+          command: bash scripts/ci/circle-rust.sh native-copy
   native-copy-windows:
     machine:
       image: windows-server-2022-gui:current
