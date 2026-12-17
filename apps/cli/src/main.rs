@@ -212,6 +212,10 @@ enum Command {
     Copy {
         source: PathBuf,
         destination: PathBuf,
+        /// Linux only: allow a verified logical copy that may share physical extents.
+        #[cfg(target_os = "linux")]
+        #[arg(long)]
+        allow_shared_extents: bool,
     },
     /// Review a batch of local regular files; only an exact approved review copies them.
     CopyFiles {
@@ -456,8 +460,18 @@ fn run_transfer(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Copy {
             source,
             destination,
+            #[cfg(target_os = "linux")]
+            allow_shared_extents,
         } => {
-            serde_json::json!({"copied_bytes":transfer::verified_copy(&source,&destination,&cancel)?,"verified":true})
+            #[cfg(target_os = "linux")]
+            let copied = if allow_shared_extents {
+                transfer::verified_copy_allow_sharing(&source, &destination, &cancel)?
+            } else {
+                transfer::verified_copy(&source, &destination, &cancel)?
+            };
+            #[cfg(not(target_os = "linux"))]
+            let copied = transfer::verified_copy(&source, &destination, &cancel)?;
+            serde_json::json!({"copied_bytes":copied,"verified":true})
         }
         Command::CopyFiles {
             destination_directory,

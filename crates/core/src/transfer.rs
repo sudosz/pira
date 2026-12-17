@@ -18,10 +18,53 @@ pub(crate) fn is_move_receipt_component(name: &std::ffi::OsStr) -> bool {
     name.eq_ignore_ascii_case(MOVE_RECEIPT_DIR)
 }
 
+#[cfg(target_os = "linux")]
+#[path = "transfer_linux_range.rs"]
+mod transfer_linux_range;
+
+#[derive(Clone, Copy)]
+enum CopyStrategy {
+    Buffered,
+    #[cfg(target_os = "linux")]
+    AllowSharedExtents,
+}
+
 /// Copy a regular file to a new path; never overwrite or delete the source.
 /// Intended for explicitly chosen local destinations, not untrusted directory trees.
 pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> io::Result<u64> {
-    verified_copy_inner(source, destination, cancel, None, |_, _| {})
+    verified_copy_inner(
+        source,
+        destination,
+        cancel,
+        None,
+        CopyStrategy::Buffered,
+        |_, _| {},
+    )
+}
+
+/// Linux-only opt-in: the filesystem may share copy-on-write extents.
+/// This is a verified logical copy, not an independent physical duplicate.
+#[cfg(target_os = "linux")]
+pub fn verified_copy_allow_sharing(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<u64> {
+    let source = selected_path(source, false)?;
+    let destination = std::path::absolute(destination)?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| invalid("select a destination file"))?;
+    let directory = DirectoryStamp::read(parent)?;
+    let stamp = FileStamp::read(&fs::symlink_metadata(&source)?)?;
+    verified_copy_inner(
+        &source,
+        &destination,
+        cancel,
+        Some((&stamp, &directory)),
+        CopyStrategy::AllowSharedExtents,
+        |_, _| {},
+    )
 }
 
 fn verified_copy_inner(
@@ -29,6 +72,7 @@ fn verified_copy_inner(
     destination: &Path,
     cancel: &AtomicBool,
     expected: Option<(&FileStamp, &DirectoryStamp)>,
+    strategy: CopyStrategy,
     mut progress: impl FnMut(CopyPhase, u64),
 ) -> io::Result<u64> {
     let m = fs::symlink_metadata(source)?;
@@ -80,18 +124,39 @@ fn verified_copy_inner(
     let mut buffer = [0u8; 65536];
     let mut copied = 0u64;
     progress(CopyPhase::Copying, 0);
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+    let shared_copy = match strategy {
+        CopyStrategy::Buffered => false,
+        #[cfg(target_os = "linux")]
+        CopyStrategy::AllowSharedExtents => {
+            let staged = transfer_linux_range::try_stage(
+                &input,
+                tmp.as_file_mut(),
+                opened.len(),
+                cancel,
+                |n| progress(CopyPhase::Copying, n),
+            )?;
+            if !staged {
+                progress(CopyPhase::Copying, 0);
+            }
+            staged
         }
-        let n = input.read(&mut buffer)?;
-        if n == 0 {
-            break;
+    };
+    if shared_copy {
+        copied = opened.len();
+    } else {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let n = input.read(&mut buffer)?;
+            if n == 0 {
+                break;
+            }
+            hash.update(&buffer[..n]);
+            sparse_stage.write_chunk(&mut tmp, &buffer[..n])?;
+            copied += n as u64;
+            progress(CopyPhase::Copying, copied);
         }
-        hash.update(&buffer[..n]);
-        sparse_stage.write_chunk(&mut tmp, &buffer[..n])?;
-        copied += n as u64;
-        progress(CopyPhase::Copying, copied);
     }
     let after = input.metadata()?;
     if copied != opened.len()
@@ -104,6 +169,14 @@ fn verified_copy_inner(
     tmp.flush()?;
     tmp.as_file().sync_all()?;
     tmp.seek(SeekFrom::Start(0))?;
+    #[cfg(target_os = "linux")]
+    let expected_hash = if shared_copy {
+        transfer_linux_range::source_digest(&mut input, copied, cancel, &mut buffer)?
+    } else {
+        hash.finalize()
+    };
+    #[cfg(not(target_os = "linux"))]
+    let expected_hash = hash.finalize();
     let mut actual = blake3::Hasher::new();
     let mut verified = 0;
     progress(CopyPhase::Verifying, 0);
@@ -119,7 +192,7 @@ fn verified_copy_inner(
         verified += n as u64;
         progress(CopyPhase::Verifying, verified);
     }
-    if actual.finalize() != hash.finalize() {
+    if verified != copied || actual.finalize() != expected_hash {
         return Err(io::Error::other("copy verification failed"));
     }
     if cancel.load(Ordering::Relaxed) {
@@ -721,6 +794,7 @@ impl CopyJob {
                             &file.destination,
                             cancel,
                             Some((stamp, parent_stamp)),
+                            CopyStrategy::Buffered,
                             &mut emit,
                         ) {
                             Ok(bytes) => (CopyStatus::Copied, None, bytes),
