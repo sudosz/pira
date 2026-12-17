@@ -1301,6 +1301,10 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        Some(flag) if flag == "--transfer" => {
+            crate::view::transfer_window::run(args);
+            return;
+        }
         Some(flag) if flag == "--health" => {
             if args.next().is_some() {
                 eprintln!("Usage: pira-desktop --health");

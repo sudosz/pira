@@ -1,0 +1,766 @@
+//! A separate native window. Shell launches supply a selection, never approval.
+use super::{FullPathTip, NextControl, Palette, PreviousControl, caption, heading, label, panel};
+use crate::{appearance, typography};
+use gpui::{
+    App, AppContext, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, PathPromptOptions,
+    Role, TaskExt, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
+    relative, rgb, size, svg, transparent_black,
+};
+use pira_core::{
+    human_bytes,
+    transfer::{CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus},
+};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+const MAX_FILES: usize = 256;
+
+fn shell_selection(args: impl Iterator<Item = OsString>) -> Result<Vec<PathBuf>, &'static str> {
+    let paths: Vec<_> = args.take(MAX_FILES + 1).map(PathBuf::from).collect();
+    if paths.len() > MAX_FILES {
+        return Err("Select no more than 256 files.");
+    }
+    if paths.iter().any(|path| !path.is_absolute()) {
+        return Err("Supply absolute file paths.");
+    }
+    Ok(paths)
+}
+
+pub(crate) fn run(args: impl Iterator<Item = OsString>) {
+    let files = match shell_selection(args) {
+        Ok(files) => files,
+        Err(error) => {
+            eprintln!("{error} Usage: pira-desktop --transfer [FILE ...]");
+            std::process::exit(2);
+        }
+    };
+    gpui_platform::application()
+        .with_assets(crate::brand::BrandAssets)
+        .run(move |cx: &mut App| {
+            super::bind(cx);
+            let fonts = typography::load(cx);
+            open(files, fonts, cx);
+            cx.activate(true);
+        });
+}
+
+pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
+    let bounds = Bounds::centered(None, size(px(660.), px(580.)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(440.), px(420.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Pira Transfer".into()),
+                appears_transparent: false,
+                traffic_light_position: None,
+            }),
+            app_id: Some("io.github.sudosz.pira".into()),
+            ..Default::default()
+        },
+        move |window, cx| {
+            cx.new(|cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                let weak = cx.entity().downgrade();
+                window.on_window_should_close(cx, move |_, cx| {
+                    weak.update(cx, |this: &mut TransferWindow, cx| {
+                        if this.job.is_some() {
+                            this.cancel(cx);
+                            // Leave the window alive until the in-flight temporary file
+                            // is cleaned up and the actual committed files are reported.
+                            return false;
+                        }
+                        true
+                    })
+                    .unwrap_or(true)
+                });
+                TransferWindow {
+                    files,
+                    directory: None,
+                    reviewed: None,
+                    report: None,
+                    progress: None,
+                    job: None,
+                    picking: false,
+                    reviewing: false,
+                    details: false,
+                    notice: None,
+                    appearance: appearance::load(),
+                    fonts,
+                    focus,
+                }
+            })
+        },
+    )
+    .detach_and_log_err(cx);
+}
+
+struct Running {
+    cancel: AtomicBool,
+    progress: Mutex<Option<CopyProgress>>,
+}
+
+struct TransferWindow {
+    files: Vec<PathBuf>,
+    directory: Option<PathBuf>,
+    reviewed: Option<CopyJob>,
+    report: Option<CopyJobReport>,
+    progress: Option<CopyProgress>,
+    job: Option<Arc<Running>>,
+    picking: bool,
+    reviewing: bool,
+    details: bool,
+    notice: Option<String>,
+    appearance: appearance::Appearance,
+    fonts: bool,
+    focus: FocusHandle,
+}
+
+impl Drop for TransferWindow {
+    fn drop(&mut self) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+impl TransferWindow {
+    fn busy(&self) -> bool {
+        self.picking || self.reviewing || self.job.is_some()
+    }
+
+    fn pick(&mut self, destination: bool, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        self.picking = true;
+        self.notice = None;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: !destination,
+            directories: destination,
+            multiple: !destination,
+            prompt: Some(
+                if destination {
+                    "Choose destination folder"
+                } else {
+                    "Choose files to copy"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = prompt.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.picking = false;
+                match result {
+                    Ok(Ok(Some(paths))) if !paths.is_empty() && paths.len() <= MAX_FILES => {
+                        if destination {
+                            this.directory = paths.into_iter().next();
+                        } else {
+                            this.files = paths;
+                        }
+                        this.reviewed = None;
+                        this.report = None;
+                        this.progress = None;
+                        this.details = false;
+                    }
+                    Ok(Ok(Some(_))) => {
+                        this.notice = Some("Select 1–256 files or one folder.".into())
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => this.notice = Some("The system picker is unavailable.".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn review(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || self.files.is_empty() {
+            return;
+        }
+        let Some(directory) = self.directory.clone() else {
+            return;
+        };
+        let files = self.files.clone();
+        self.reviewed = None;
+        self.report = None;
+        self.progress = None;
+        self.notice = None;
+        self.reviewing = true;
+        let work = cx.background_spawn(async move { CopyJob::review(&files, &directory) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.reviewing = false;
+                match result {
+                    Ok(job) => {
+                        this.reviewed = Some(job);
+                        this.details = true;
+                    }
+                    Err(error) => {
+                        this.notice = Some(format!(
+                            "Nothing copied. Review failed: {}",
+                            typography::path_label(Path::new(&error.to_string()))
+                        ))
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn start(&mut self, cx: &mut Context<Self>) {
+        if self.busy() {
+            return;
+        }
+        let Some(reviewed) = self.reviewed.take() else {
+            return;
+        };
+        let signal = Arc::new(Running {
+            cancel: AtomicBool::new(false),
+            progress: Mutex::new(None),
+        });
+        self.job = Some(signal.clone());
+        self.progress = None;
+        self.notice = None;
+        let runner = signal.clone();
+        let work = cx.background_spawn(async move {
+            reviewed.execute(&runner.cancel, |progress| {
+                if let Ok(mut latest) = runner.progress.lock() {
+                    *latest = Some(progress);
+                }
+            })
+        });
+        cx.spawn(async move |weak, cx| {
+            let report = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.job = None;
+                this.progress = None;
+                this.report = Some(report);
+                this.details = true;
+                cx.notify();
+            });
+        })
+        .detach();
+        // Progress is sampled, not rerendered per I/O chunk. All file operations
+        // stay in the background executor on every platform.
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                let next = signal
+                    .progress
+                    .lock()
+                    .ok()
+                    .and_then(|mut latest| latest.take());
+                if !weak
+                    .update(cx, |this, cx| {
+                        if this
+                            .job
+                            .as_ref()
+                            .is_none_or(|active| !Arc::ptr_eq(active, &signal))
+                        {
+                            return false;
+                        }
+                        if let Some(next) = next {
+                            this.progress = Some(next);
+                            cx.notify();
+                        }
+                        true
+                    })
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.job {
+            job.cancel.store(true, Ordering::Relaxed);
+            cx.notify();
+        }
+    }
+}
+
+fn button(
+    id: &'static str,
+    text: &'static str,
+    p: Palette,
+    primary: bool,
+    handler: impl Fn(&mut TransferWindow, &ClickEvent, &mut Window, &mut Context<TransferWindow>)
+    + 'static,
+    cx: &Context<TransferWindow>,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(text)
+        .tab_index(0)
+        .border_1()
+        .border_color(transparent_black())
+        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+        .cursor_pointer()
+        .rounded(px(7.))
+        .px_3()
+        .py_2()
+        .text_size(px(13.))
+        .font_weight(FontWeight::MEDIUM)
+        .bg(rgb(if primary { p.button } else { p.active }))
+        .text_color(rgb(if primary { p.button_text } else { p.text }))
+        .hover(|style| style.opacity(0.88))
+        .active(|style| style.opacity(0.72))
+        .on_click(cx.listener(handler))
+        .child(text)
+}
+
+fn exact_label(
+    id: impl Into<gpui::ElementId>,
+    value: String,
+    color: u32,
+    p: Palette,
+) -> impl IntoElement {
+    label(value.clone(), color)
+        .text_ellipsis_middle()
+        .id(id)
+        .aria_label(value.clone())
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: value.clone(),
+                palette: p,
+            })
+            .into()
+        })
+}
+
+fn selected_row(name: &'static str, value: String, p: Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(caption(name, p))
+        .child(exact_label(name, value, p.text, p))
+}
+
+fn file_row(
+    index: usize,
+    path: &Path,
+    state: &'static str,
+    detail: Option<String>,
+    p: Palette,
+) -> Div {
+    div()
+        .flex()
+        .items_start()
+        .gap_3()
+        .py_2()
+        .border_t_1()
+        .border_color(rgb(p.border))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(exact_label(
+                    ("transfer-source", index),
+                    typography::path_label(path),
+                    p.text,
+                    p,
+                ))
+                .when_some(detail, |row, detail| {
+                    row.child(exact_label(("transfer-detail", index), detail, p.muted, p))
+                }),
+        )
+        .child(label(state, p.muted).flex_none())
+}
+
+fn status_text(status: &CopyStatus) -> &'static str {
+    match status {
+        CopyStatus::Copied => "Verified",
+        CopyStatus::DestinationExists => "Already exists",
+        CopyStatus::SourceChanged => "Source changed",
+        CopyStatus::Failed => "Failed",
+        CopyStatus::Cancelled => "Cancelled",
+    }
+}
+
+fn progress_text(progress: Option<&CopyProgress>) -> (String, f32) {
+    let Some(progress) = progress else {
+        return ("Starting…".into(), 0.);
+    };
+    let ratio = if progress.total_bytes == 0 {
+        0.
+    } else {
+        (progress.bytes as f64 / progress.total_bytes as f64).clamp(0., 1.) as f32
+    };
+    let phase = match progress.phase {
+        CopyPhase::Copying => "Copying",
+        CopyPhase::Verifying => "Verifying",
+        CopyPhase::Finished => "Processed",
+    };
+    (
+        format!(
+            "{phase} · File {} of {}",
+            progress.index + 1,
+            progress.total
+        ),
+        ratio,
+    )
+}
+
+impl Render for TransferWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
+        let source = match self.files.as_slice() {
+            [] => "No files selected".into(),
+            [file] => typography::path_label(file),
+            files => format!("{} files selected", files.len()),
+        };
+        let destination = self
+            .directory
+            .as_deref()
+            .map_or_else(|| "No destination selected".into(), typography::path_label);
+        let selection = panel(p)
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .child(selected_row("FROM", source, p).flex_1().min_w_0())
+                    .when(!self.busy(), |row| {
+                        row.child(button(
+                            "transfer-pick-files",
+                            "Choose files",
+                            p,
+                            false,
+                            |this, _, _, cx| this.pick(false, cx),
+                            cx,
+                        ))
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .child(selected_row("TO", destination, p).flex_1().min_w_0())
+                    .when(!self.busy(), |row| {
+                        row.child(button(
+                            "transfer-pick-folder",
+                            "Choose folder",
+                            p,
+                            false,
+                            |this, _, _, cx| this.pick(true, cx),
+                            cx,
+                        ))
+                    }),
+            );
+        let running = self.job.as_ref();
+        let cancelling = running.is_some_and(|job| job.cancel.load(Ordering::Relaxed));
+        let mut content = div().flex().flex_col().gap_3().child(selection);
+        if running.is_some() {
+            let (status, ratio) = progress_text(self.progress.as_ref());
+            content = content.child(
+                panel(p)
+                    .child(label(
+                        if cancelling {
+                            "Cancelling…".into()
+                        } else {
+                            status
+                        },
+                        p.text,
+                    ))
+                    .child(
+                        div()
+                            .h(px(5.))
+                            .w_full()
+                            .rounded_full()
+                            .bg(rgb(p.active))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(ratio))
+                                    .rounded_full()
+                                    .bg(rgb(p.button)),
+                            ),
+                    ),
+            );
+        }
+        if let Some(report) = &self.report {
+            let verified = report
+                .files
+                .iter()
+                .filter(|file| file.status == CopyStatus::Copied)
+                .count();
+            content = content.child(panel(p)
+                .child(heading(if report.is_complete() { "Verified copy complete" } else { "Not all files copied" }, p))
+                .child(label(format!("{} of {} verified · {} copied", verified, report.files.len(), human_bytes(report.copied_bytes)), p.muted))
+                .when(!report.is_complete(), |summary| summary.child(label(
+                    "Originals are unchanged. Files already verified remain at the destination.", p.muted,
+                ))));
+        }
+        if let Some(error) = &self.notice {
+            content = content.child(panel(p).child(label(error.clone(), p.text)));
+        }
+        if !self.files.is_empty() && running.is_none() {
+            let paths = if !self.details {
+                Vec::new()
+            } else if let Some(report) = &self.report {
+                report
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, result)| {
+                        file_row(
+                            index,
+                            &result.file.source,
+                            status_text(&result.status),
+                            result
+                                .error
+                                .as_ref()
+                                .map(|error| typography::path_label(Path::new(error))),
+                            p,
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else if let Some(review) = &self.reviewed {
+                review
+                    .review_report()
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, file)| {
+                        file_row(
+                            index,
+                            &file.source,
+                            if file.destination_exists_at_review {
+                                "Will skip"
+                            } else {
+                                "Reviewed"
+                            },
+                            Some(format!(
+                                "{} · {}",
+                                typography::path_label(&file.destination),
+                                human_bytes(file.bytes)
+                            )),
+                            p,
+                        )
+                    })
+                    .collect()
+            } else {
+                self.files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| file_row(index, path, "Selected", None, p))
+                    .collect()
+            };
+            content = content.child(
+                panel(p)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(heading(
+                                if self.report.is_some() {
+                                    "Results"
+                                } else {
+                                    "Files"
+                                },
+                                p,
+                            ))
+                            .child(button(
+                                "transfer-details",
+                                if self.details {
+                                    "Hide details"
+                                } else {
+                                    "Details"
+                                },
+                                p,
+                                false,
+                                |this, _, _, cx| {
+                                    this.details = !this.details;
+                                    cx.notify();
+                                },
+                                cx,
+                            )),
+                    )
+                    .children(paths),
+            );
+        }
+        let footer = if running.is_some() {
+            if cancelling {
+                "Waiting for the current operation to stop."
+            } else {
+                "Copying new files only. No originals are removed."
+            }
+        } else if self.reviewing {
+            "Checking the selection without writing."
+        } else if self.reviewed.is_some() {
+            "Ready to copy. Existing files are not overwritten."
+        } else {
+            "Originals stay untouched."
+        };
+        div()
+            .id("pira-transfer")
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(p.bg))
+            .text_color(rgb(p.text))
+            .font(typography::ui(self.fonts))
+            .track_focus(&self.focus)
+            .key_context("Pira")
+            .tab_group()
+            .tab_stop(false)
+            .on_action(cx.listener(|_, _: &NextControl, window, cx| window.focus_next(cx)))
+            .on_action(cx.listener(|_, _: &PreviousControl, window, cx| window.focus_prev(cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_5()
+                    .py_4()
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .rounded(px(8.))
+                            .bg(rgb(p.button))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                svg()
+                                    .path(crate::brand::MARK)
+                                    .size(px(22.))
+                                    .text_color(rgb(p.button_text)),
+                            ),
+                    )
+                    .child(
+                        div().flex().flex_col().child(caption("PIRA", p)).child(
+                            div()
+                                .text_size(px(23.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Transfer"),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("transfer-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px_5()
+                    .pb_4()
+                    .child(content),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_5()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .child(label(footer, p.muted).flex_1().min_w_0())
+                    .when(running.is_some() && !cancelling, |row| {
+                        row.child(button(
+                            "transfer-cancel",
+                            "Cancel",
+                            p,
+                            false,
+                            |this, _, _, cx| this.cancel(cx),
+                            cx,
+                        ))
+                    })
+                    .when(
+                        !self.busy()
+                            && !self.files.is_empty()
+                            && self.directory.is_some()
+                            && self.reviewed.is_none(),
+                        |row| {
+                            row.child(button(
+                                "transfer-review",
+                                "Review copy",
+                                p,
+                                true,
+                                |this, _, _, cx| this.review(cx),
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(!self.busy() && self.reviewed.is_some(), |row| {
+                        row.child(button(
+                            "transfer-start",
+                            "Copy & verify",
+                            p,
+                            true,
+                            |this, _, _, cx| this.start(cx),
+                            cx,
+                        ))
+                    }),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_selection_does_not_reinterpret_invalid_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let original = OsString::from_vec(b"/inbox/file-\xff".to_vec());
+        let picked = shell_selection([original.clone()].into_iter()).unwrap();
+        assert_eq!(picked[0].as_os_str(), original);
+    }
+
+    #[test]
+    fn shell_selection_preserves_file_arguments_and_never_accepts_options_as_relative_paths() {
+        let file = if cfg!(windows) {
+            r"C:\inbox\گزارش ۱.txt"
+        } else {
+            "/inbox/گزارش ۱.txt"
+        };
+        let second = if cfg!(windows) {
+            r"C:\inbox\--help"
+        } else {
+            "/inbox/--help"
+        };
+        assert_eq!(
+            shell_selection([file.into(), second.into()].into_iter()).unwrap(),
+            vec![PathBuf::from(file), PathBuf::from(second)],
+        );
+        assert!(shell_selection(["--help".into()].into_iter()).is_err());
+        assert!(shell_selection(std::iter::repeat_n(file.into(), MAX_FILES + 1)).is_err());
+        assert!(shell_selection(std::iter::empty()).unwrap().is_empty());
+    }
+}

@@ -9,6 +9,7 @@ mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
 mod smart_panel;
+pub(crate) mod transfer_window;
 #[cfg(windows)]
 pub(crate) mod windows_health;
 
@@ -3204,6 +3205,18 @@ impl Render for Workspace {
                                     .line_height(px(21.)),
                             ),
                     )
+                    .when(self.page == Page::Overview, |header| {
+                        header.child(action(
+                            "open-transfer",
+                            "Transfer…",
+                            p,
+                            false,
+                            |this, _, _, cx| {
+                                transfer_window::open(Vec::new(), this.bundled_fonts, cx)
+                            },
+                            cx,
+                        ))
+                    })
                     .when(
                         !matches!(
                             self.page,
