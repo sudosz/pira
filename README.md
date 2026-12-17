@@ -85,6 +85,18 @@ rechecks the original paths every time; existing destinations are skipped, not
 counted as completed. This restarts reviewed files from the beginning, not at a
 saved byte offset. Plans are not intended for use across platforms or machines.
 
+To compare the contents of two existing regular files without copying:
+
+```sh
+pira verify-files /source/first.txt /destination/first.txt
+```
+
+A match exits successfully; a difference prints `"matches": false` and exits
+with status 1. Invalid inputs or changes detected during reading return an
+error rather than a match. The command checks length and BLAKE3 contents,
+not permissions or physical durability. It does not write file contents;
+the operating system may update access timestamps on read.
+
 ### Move an individual file on Linux
 
 `pira move-file /private/source/file.txt /private/destination` reviews a move

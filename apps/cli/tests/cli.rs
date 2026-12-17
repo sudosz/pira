@@ -1291,3 +1291,30 @@ fn cli_same_filesystem_move_requires_fresh_review_and_refuses_overwrite() {
     assert_eq!((original.dev(), original.ino()), (moved.dev(), moved.ino()));
     assert_eq!(fs::read(&target).unwrap(), b"edited source");
 }
+
+#[test]
+fn cli_verify_files_reports_match_or_difference_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let left = root.join("left");
+    let right = root.join("right");
+    fs::write(&left, b"abc").unwrap();
+    fs::write(&right, b"abc").unwrap();
+    let args = ["verify-files", path(&left), path(&right)];
+    let good = json(run(&args));
+    assert_eq!(
+        good,
+        serde_json::json!({"matches": true, "left_bytes": 3, "right_bytes": 3})
+    );
+
+    fs::write(&right, b"xyz").unwrap();
+    let different = run(&args);
+    assert_eq!(different.status.code(), Some(1));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&different.stdout).unwrap(),
+        serde_json::json!({"matches": false, "left_bytes": 3, "right_bytes": 3})
+    );
+    assert_eq!(fs::read(&left).unwrap(), b"abc");
+    assert_eq!(fs::read(&right).unwrap(), b"xyz");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}

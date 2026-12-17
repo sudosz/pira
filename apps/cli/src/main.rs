@@ -239,6 +239,8 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Compare two existing regular files by content without copying or writing.
+    VerifyFiles { left: PathBuf, right: PathBuf },
     /// Compare directory inventories without writing either side.
     Compare { left: PathBuf, right: PathBuf },
     /// Preview or copy missing top-level local files (Linux only).
@@ -740,6 +742,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .collect();
                 serde_json::json!({"files": files, "approval": review.approval})
             }
+        }
+        Command::VerifyFiles { left, right } => {
+            let report = transfer::verify_files(&left, &right, &cancel)?;
+            complete = report.matches;
+            serde_json::to_value(report)?
         }
         Command::Compare { left, right } => {
             serde_json::to_value(compare::compare(&left, &right, &cancel)?)?

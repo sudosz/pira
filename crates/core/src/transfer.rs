@@ -155,6 +155,10 @@ fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
     File::open(path)
 }
 
+#[path = "transfer_verify.rs"]
+mod transfer_verify;
+pub use transfer_verify::{VerifyReport, verify_files};
+
 #[path = "transfer_selection.rs"]
 mod transfer_selection;
 pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
