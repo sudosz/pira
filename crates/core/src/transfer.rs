@@ -1,6 +1,6 @@
 use serde::Serialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
@@ -292,6 +292,8 @@ pub struct CopyFile {
 #[derive(Debug, Serialize)]
 pub struct CopyReview {
     pub files: Vec<CopyFile>,
+    #[serde(skip)]
+    pub folders: Vec<SelectionEntry>,
     pub approval: String,
 }
 
@@ -330,8 +332,17 @@ pub struct CopyFileResult {
     pub error: Option<String>,
 }
 
+#[derive(Debug)]
+pub struct CopyFolderResult {
+    pub folder: SelectionEntry,
+    pub status: CopyStatus,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct CopyJobReport {
+    #[serde(skip)]
+    pub folders: Vec<CopyFolderResult>,
     pub files: Vec<CopyFileResult>,
     pub copied_bytes: u64,
 }
@@ -341,6 +352,10 @@ impl CopyJobReport {
         self.files
             .iter()
             .all(|row| row.status == CopyStatus::Copied)
+            && self
+                .folders
+                .iter()
+                .all(|row| row.status == CopyStatus::Copied)
     }
 }
 
@@ -351,6 +366,7 @@ impl CopyJobReport {
 pub struct CopyJob {
     review: CopyReview,
     stamps: Vec<FileStamp>,
+    folder_stamps: Vec<DirectoryStamp>,
     directory: PathBuf,
     directory_stamp: DirectoryStamp,
 }
@@ -423,8 +439,77 @@ impl CopyJob {
         }
         let approval = hash.finalize().to_hex().to_string();
         Ok(Self {
-            review: CopyReview { files, approval },
+            review: CopyReview {
+                files,
+                folders: Vec::new(),
+                approval,
+            },
             stamps,
+            folder_stamps: Vec::new(),
+            directory,
+            directory_stamp,
+        })
+    }
+
+    /// Review a mixed selection for the interactive transfer window.
+    /// Existing destination folders are never merged. Only the files and
+    /// folders seen during this review can be created by execution.
+    pub fn review_mixed(sources: &[PathBuf], destination: &Path) -> io::Result<Self> {
+        let directory = selected_path(destination, false)?;
+        let directory_stamp = DirectoryStamp::read(&directory)?;
+        let entries = review_selection(sources, &directory)?;
+        let mut files = Vec::new();
+        let mut stamps = Vec::new();
+        let mut folders = Vec::new();
+        let mut folder_stamps = Vec::new();
+        let mut occupied = HashSet::new();
+        for entry in entries {
+            let parent = entry
+                .destination
+                .parent()
+                .ok_or_else(|| invalid("missing destination parent"))?;
+            let exists = if occupied.contains(parent) {
+                true
+            } else {
+                match fs::symlink_metadata(&entry.destination) {
+                    Ok(_) => true,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error),
+                }
+            };
+            validate_no_links(&entry.source)?;
+            match entry.kind {
+                SelectionKind::Folder => {
+                    folder_stamps.push(DirectoryStamp::read(&entry.source)?);
+                    if exists {
+                        occupied.insert(entry.destination.clone());
+                    }
+                    folders.push(entry);
+                }
+                SelectionKind::File(bytes) => {
+                    let metadata = fs::symlink_metadata(&entry.source)?;
+                    if !metadata.is_file() || is_link(&metadata) || metadata.len() != bytes {
+                        return Err(invalid("source changed during review; review again"));
+                    }
+                    stamps.push(FileStamp::read(&metadata)?);
+                    files.push(CopyFile {
+                        source: entry.source,
+                        destination: entry.destination,
+                        bytes,
+                        destination_exists_at_review: exists,
+                    });
+                }
+            }
+        }
+        Ok(Self {
+            review: CopyReview {
+                files,
+                folders,
+                // No external approval can invoke this interactive execution path.
+                approval: String::new(),
+            },
+            stamps,
+            folder_stamps,
             directory,
             directory_stamp,
         })
@@ -446,10 +531,58 @@ impl CopyJob {
         let total = self.file_count();
         let mut report = CopyJobReport {
             files: Vec::with_capacity(total),
+            folders: Vec::with_capacity(self.review.folders.len()),
             copied_bytes: 0,
         };
+        let cancelled = || cancel.load(Ordering::Relaxed);
+        // A child may only use the chosen original destination, or a parent
+        // exclusively created by this execution. Never merge an existing tree.
+        let mut ready = HashMap::new();
+        for (folder, source_stamp) in self.review.folders.iter().zip(&self.folder_stamps) {
+            let result = if cancelled() {
+                Err((CopyStatus::Cancelled, None))
+            } else if let Err(error) = source_stamp.validate(&folder.source) {
+                Err((CopyStatus::SourceChanged, Some(error.to_string())))
+            } else {
+                let make = || {
+                    self.directory_stamp.validate(&self.directory)?;
+                    let (parent, stamp) = self.reviewed_parent(&folder.destination, &ready)?;
+                    stamp.validate(parent)?;
+                    if cancelled() {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    let mut builder = fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt;
+                        builder.mode(0o700);
+                    }
+                    builder.create(&folder.destination)?;
+                    DirectoryStamp::read(&folder.destination)
+                };
+                make().map_err(|error| {
+                    let status = match error.kind() {
+                        io::ErrorKind::AlreadyExists => CopyStatus::DestinationExists,
+                        io::ErrorKind::Interrupted if cancelled() => CopyStatus::Cancelled,
+                        _ => CopyStatus::Failed,
+                    };
+                    (status, Some(error.to_string()))
+                })
+            };
+            let (status, error) = match result {
+                Ok(stamp) => {
+                    ready.insert(folder.destination.clone(), stamp);
+                    (CopyStatus::Copied, None)
+                }
+                Err(error) => error,
+            };
+            report.folders.push(CopyFolderResult {
+                folder: folder.clone(),
+                status,
+                error,
+            });
+        }
         for (index, (file, stamp)) in self.review.files.iter().zip(&self.stamps).enumerate() {
-            let cancelled = || cancel.load(Ordering::Relaxed);
             let mut emit = |phase, bytes| {
                 progress(CopyProgress {
                     index,
@@ -463,7 +596,7 @@ impl CopyJob {
                 (CopyStatus::Cancelled, None, 0)
             } else if let Err(error) = self.directory_stamp.validate(&self.directory) {
                 (CopyStatus::Failed, Some(error.to_string()), 0)
-            } else {
+            } else if let Ok((_, parent_stamp)) = self.reviewed_parent(&file.destination, &ready) {
                 let current = validate_no_links(&file.source)
                     .and_then(|()| fs::symlink_metadata(&file.source))
                     .and_then(|metadata| {
@@ -478,7 +611,7 @@ impl CopyJob {
                             &file.source,
                             &file.destination,
                             cancel,
-                            Some((stamp, &self.directory_stamp)),
+                            Some((stamp, parent_stamp)),
                             &mut emit,
                         ) {
                             Ok(bytes) => (CopyStatus::Copied, None, bytes),
@@ -500,6 +633,12 @@ impl CopyJob {
                     ),
                     Err(error) => (CopyStatus::SourceChanged, Some(error.to_string()), 0),
                 }
+            } else {
+                (
+                    CopyStatus::Failed,
+                    Some("parent folder was not created; existing folders are not merged".into()),
+                    0,
+                )
             };
             report.copied_bytes = report.copied_bytes.saturating_add(bytes);
             report.files.push(CopyFileResult {
@@ -510,6 +649,24 @@ impl CopyJob {
             emit(CopyPhase::Finished, bytes);
         }
         report
+    }
+
+    fn reviewed_parent<'a, 'b>(
+        &'a self,
+        target: &'b Path,
+        ready: &'a HashMap<PathBuf, DirectoryStamp>,
+    ) -> io::Result<(&'b Path, &'a DirectoryStamp)> {
+        let parent = target
+            .parent()
+            .ok_or_else(|| invalid("missing destination parent"))?;
+        let stamp = if parent == self.directory {
+            &self.directory_stamp
+        } else {
+            ready.get(parent).ok_or_else(|| {
+                invalid("parent folder was not created; existing folders are not merged")
+            })?
+        };
+        Ok((parent, stamp))
     }
 }
 
@@ -528,6 +685,51 @@ mod tests {
         fs::write(&sources[0], b"first").unwrap();
         fs::write(&sources[1], b"second").unwrap();
         (temp, sources, to)
+    }
+
+    #[test]
+    fn mixed_copy_keeps_empty_folders_and_refuses_late_folder_collision() {
+        let (_temp, sources, to) = fixture();
+        let tree = sources[0].with_file_name("tree");
+        let clash = sources[0].with_file_name("clash");
+        fs::create_dir_all(tree.join("empty")).unwrap();
+        fs::create_dir_all(clash.join("do-not-create")).unwrap();
+        fs::write(tree.join("nested.txt"), b"nested").unwrap();
+        fs::write(clash.join("same.txt"), b"selected").unwrap();
+        let job =
+            CopyJob::review_mixed(&[tree.clone(), sources[0].clone(), clash.clone()], &to).unwrap();
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        fs::create_dir(to.join("clash")).unwrap();
+        fs::write(to.join("clash/same.txt"), b"existing").unwrap();
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert!(!report.is_complete());
+        assert_eq!(fs::read(to.join("tree/nested.txt")).unwrap(), b"nested");
+        assert!(to.join("tree/empty").is_dir());
+        assert_eq!(fs::read(to.join("اول.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(to.join("clash/same.txt")).unwrap(), b"existing");
+        assert!(!to.join("clash/do-not-create").exists());
+        assert_eq!(fs::read(clash.join("same.txt")).unwrap(), b"selected");
+        assert!(
+            report
+                .folders
+                .iter()
+                .any(|row| row.status == CopyStatus::DestinationExists)
+        );
+    }
+
+    #[test]
+    fn mixed_copy_never_creates_a_folder_on_pre_cancel() {
+        let (_temp, sources, to) = fixture();
+        let empty = sources[0].with_file_name("empty");
+        fs::create_dir(&empty).unwrap();
+        let job = CopyJob::review_mixed(&[empty], &to).unwrap();
+        let report = job.execute(&AtomicBool::new(true), |_| {});
+        assert!(!report.is_complete());
+        assert_eq!(report.folders[0].status, CopyStatus::Cancelled);
+        assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
+        let report = job.execute(&AtomicBool::new(false), |_| {});
+        assert!(report.is_complete());
+        assert!(to.join("empty").is_dir());
     }
 
     #[test]
