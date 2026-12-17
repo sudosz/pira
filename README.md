@@ -67,6 +67,20 @@ directories. It does not recurse, follow symlinks, move source data, or resume
 a partial file across restarts. Metadata and hardware durability are not
 verified by the content hash.
 
+To keep a selection for later, export only its paths to a private file. These
+shell examples require absolute paths and refuse to replace an existing plan:
+
+```sh
+(umask 077; set -C; pira transfer-plan /destination /source/first.txt /other/second.txt > transfer.json)
+pira transfer-review < transfer.json
+pira transfer-review --approve TOKEN_FROM_FRESH_REVIEW < transfer.json
+```
+
+The plan includes exact filenames but no approval, contents or history. Pira
+rechecks the original paths every time; existing destinations are skipped, not
+counted as completed. This restarts reviewed files from the beginning, not at a
+saved byte offset. Plans are not intended for use across platforms or machines.
+
 ### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password

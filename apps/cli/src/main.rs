@@ -673,7 +673,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let bytes = TransferIntent::new(destination_directory, sources)?.encode()?;
             let mut out = std::io::stdout().lock();
             out.write_all(&bytes)?;
-            out.write_all(b"\n")?;
             return Ok(());
         }
         Command::TransferReview { approve } => {
