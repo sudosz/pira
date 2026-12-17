@@ -24,6 +24,10 @@ use std::{
     time::Duration,
 };
 
+#[cfg(target_os = "linux")]
+#[path = "transfer_cut_ui.rs"]
+mod cut_ui;
+
 const MAX_FILES: usize = 256;
 
 fn transfer_path_label(path: &Path) -> String {
@@ -90,6 +94,9 @@ pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
                 let weak = cx.entity().downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |this: &mut TransferWindow, cx| {
+                        if this.cut_busy() {
+                            return false;
+                        }
                         if this.job.is_some() || this.verify_job.is_some() {
                             this.cancel(cx);
                             // Leave the window alive until the in-flight temporary file
@@ -103,6 +110,8 @@ pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
                 TransferWindow {
                     files,
                     verify_mode: false,
+                    #[cfg(target_os = "linux")]
+                    cut: cut_ui::CutPane::default(),
                     verify_paths: [None, None],
                     verify_job: None,
                     verify_report: None,
@@ -165,6 +174,8 @@ fn remove_source(current: &mut Vec<PathBuf>, chosen: &Path) -> bool {
 struct TransferWindow {
     files: Vec<PathBuf>,
     verify_mode: bool,
+    #[cfg(target_os = "linux")]
+    cut: cut_ui::CutPane,
     verify_paths: [Option<PathBuf>; 2],
     verify_job: Option<Arc<AtomicBool>>,
     verify_report: Option<VerifyReport>,
@@ -194,13 +205,43 @@ impl Drop for TransferWindow {
 }
 
 impl TransferWindow {
+    fn cut_busy(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.cut.busy
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
+    fn cut_selected(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.cut.selected
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     fn busy(&self) -> bool {
-        self.picking || self.reviewing || self.job.is_some() || self.verify_job.is_some()
+        self.picking
+            || self.reviewing
+            || self.job.is_some()
+            || self.verify_job.is_some()
+            || self.cut_busy()
     }
 
     fn set_mode(&mut self, verify: bool, cx: &mut Context<Self>) {
-        if !self.busy() && self.verify_mode != verify {
+        if !self.busy() && (self.verify_mode != verify || self.cut_selected()) {
             self.verify_mode = verify;
+            #[cfg(target_os = "linux")]
+            {
+                self.cut.selected = false;
+            }
             self.notice = None;
             cx.notify();
         }
@@ -733,7 +774,13 @@ impl Render for TransferWindow {
         let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
         let running = self.job.as_ref();
         let cancelling = running.is_some_and(|job| job.cancel.load(Ordering::Relaxed));
-        let content = if self.verify_mode {
+        #[cfg(target_os = "linux")]
+        let cut_content = self.cut_selected().then(|| self.cut_panel(p, cx));
+        #[cfg(not(target_os = "linux"))]
+        let cut_content: Option<Div> = None;
+        let content = if let Some(content) = cut_content {
+            content
+        } else if self.verify_mode {
             self.verify_panel(p, cx)
         } else {
             let source = match self.files.as_slice() {
@@ -1039,7 +1086,9 @@ impl Render for TransferWindow {
             .verify_job
             .as_ref()
             .is_some_and(|job| job.load(Ordering::Relaxed));
-        let footer = if self.verify_mode {
+        let footer = if self.cut_selected() {
+            "Local move only. Never overwrites an existing file."
+        } else if self.verify_mode {
             if verify_cancelling {
                 "Stopping comparison…"
             } else if self.verify_job.is_some() {
@@ -1118,7 +1167,7 @@ impl Render for TransferWindow {
                             "transfer-mode-copy",
                             "Copy",
                             p,
-                            !self.verify_mode,
+                            !self.verify_mode && !self.cut_selected(),
                             |this, _, _, cx| this.set_mode(false, cx),
                             cx,
                         ))
@@ -1130,6 +1179,18 @@ impl Render for TransferWindow {
                             |this, _, _, cx| this.set_mode(true, cx),
                             cx,
                         ))
+                        .when(cfg!(target_os = "linux"), |row| {
+                            #[cfg(target_os = "linux")]
+                            let row = row.child(button(
+                                "transfer-mode-cut",
+                                "Cut",
+                                p,
+                                self.cut_selected(),
+                                |this, _, _, cx| this.select_cut(cx),
+                                cx,
+                            ));
+                            row
+                        })
                     }),
             )
             .child(
@@ -1169,6 +1230,7 @@ impl Render for TransferWindow {
                     )
                     .when(
                         !self.verify_mode
+                            && !self.cut_selected()
                             && !self.busy()
                             && !self.files.is_empty()
                             && self.directory.is_some()
@@ -1185,7 +1247,10 @@ impl Render for TransferWindow {
                         },
                     )
                     .when(
-                        !self.verify_mode && !self.busy() && self.reviewed.is_some(),
+                        !self.verify_mode
+                            && !self.cut_selected()
+                            && !self.busy()
+                            && self.reviewed.is_some(),
                         |row| {
                             row.child(button(
                                 "transfer-start",

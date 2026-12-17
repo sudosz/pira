@@ -112,8 +112,15 @@ the operating system may update access timestamps on read.
 without changing either folder. Review the paths, then repeat with
 `--approve TOKEN` to perform one atomic no-overwrite rename. Both folders must
 be private to your account and on the same supported local filesystem. Pira
-does not fall back to copying and deleting the original. This is a CLI-only
-operation, not desktop Cut or a batch move.
+does not fall back to copying and deleting the original. This command is not
+a batch move.
+
+On Linux, **Transfer → Cut** offers the receipt-backed version for a single
+file. Select a file and destination, review the exact paths, then choose
+**Move file**. To put the file back, use **Review undo** and confirm the
+reverse paths. This mode is not available on Windows or macOS and does not
+move folders or copy across filesystems. The receipt persists on disk;
+use the CLI receipt command if you close the transfer window.
 
 For a recoverable move of one owned regular file up to 16 MiB with no extra
 links, add `--with-receipt` to both the review and the approved move. Pira
