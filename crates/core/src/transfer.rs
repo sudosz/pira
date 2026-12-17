@@ -165,6 +165,9 @@ pub use transfer_selection::{SelectionEntry, SelectionKind, review_selection};
 #[path = "transfer_move.rs"]
 mod transfer_move;
 pub use transfer_move::move_file;
+#[path = "transfer_plan_file.rs"]
+mod transfer_plan_file;
+pub use transfer_plan_file::{read_transfer_plan_file, write_transfer_plan_file};
 
 /// Maximum number of explicit regular files in a copy job.
 pub const MAX_COPY_FILES: usize = 256;
