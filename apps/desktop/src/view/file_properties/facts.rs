@@ -31,31 +31,26 @@ fn timestamp(time: std::io::Result<SystemTime>) -> Option<u64> {
 }
 
 fn local_absolute(path: &Path) -> bool {
-    if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
-        return false;
-    }
+    let valid = path.is_absolute() && !path.components().any(|p| matches!(p, Component::ParentDir));
     #[cfg(windows)]
-    {
+    let valid = {
         use std::path::Prefix;
-        matches!(path.components().next(),
+        valid
+            && matches!(path.components().next(),
             Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)))
-    }
-    #[cfg(not(windows))]
-    true
+    };
+    valid
 }
 
 fn is_link(info: &Metadata) -> bool {
-    if info.file_type().is_symlink() {
-        return true;
-    }
+    let is_link = info.file_type().is_symlink();
     #[cfg(windows)]
-    {
+    let is_link = {
         use std::os::windows::fs::MetadataExt as _;
         // Also reject junctions/reparse objects that are not symlinks.
-        info.file_attributes() & 0x400 != 0
-    }
-    #[cfg(not(windows))]
-    false
+        is_link || info.file_attributes() & 0x400 != 0
+    };
+    is_link
 }
 
 fn direct_metadata(path: &Path, folder: bool) -> Option<Metadata> {
