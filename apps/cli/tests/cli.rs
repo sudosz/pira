@@ -1247,7 +1247,8 @@ fn cli_reopens_transfer_plan_with_fresh_approval_and_no_overwrite() {
 #[test]
 fn cli_same_filesystem_move_requires_fresh_review_and_refuses_overwrite() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    let area = tempfile::tempdir().unwrap();
+    // CLI deliberately refuses tmpfs; use the checkout filesystem for this fixture.
+    let area = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
     let base = area.path().canonicalize().unwrap();
     let from = base.join("from");
     let to = base.join("to");
@@ -1260,6 +1261,10 @@ fn cli_same_filesystem_move_requires_fresh_review_and_refuses_overwrite() {
     fs::write(&source, b"original").unwrap();
     let review = || json(run(&["move-file", path(&source), path(&to)]));
     let apply = |token| run(&["move-file", path(&source), path(&to), "--approve", token]);
+    let link = from.join("linked.txt");
+    std::os::unix::fs::symlink(&source, &link).unwrap();
+    assert!(!run(&["move-file", path(&link), path(&to)]).status.success());
+    assert!(!to.join("linked.txt").exists());
     let old = review();
     assert_eq!(old["state"], "review");
     let old_token = old["approval"].as_str().unwrap();
