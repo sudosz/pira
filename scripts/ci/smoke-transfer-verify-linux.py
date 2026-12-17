@@ -243,11 +243,42 @@ class Screen:
                 choices.append((y + h // 2, x + w // 2))
         return sorted(choices)
 
-    def want(self, phrase, *, duplicates=1, occurrence=0, click=False, primary_footer=False):
+    def copy_mode_boxes(self):
+        # A short, low-contrast label can disappear in sparse full-frame OCR.
+        # Isolate the first mode-control area at the native window's 1x scale;
+        # the click still comes from OCR's measured word box, not this crop.
+        left, top, width, height = 14, 72, 72, 54
+        scale, border = 5, 18
+        crop = self.image.with_name("copy-mode-ocr.png")
+        run("convert", str(self.image), "-crop", f"{width}x{height}+{left}+{top}",
+            "+repage", "-background", "white", "-alpha", "remove", "-alpha", "off",
+            "-colorspace", "Gray", "-normalize", "-resize", f"{scale * 100}%",
+            "-bordercolor", "white", "-border", str(border), str(crop))
+        for segmentation in (7, 8):
+            result = run(
+                "tesseract", str(crop), "stdout", "--psm", str(segmentation), "tsv",
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            rows = [row for row in csv.DictReader(io.StringIO(result.stdout), delimiter="\t")
+                    if row["text"] and row["text"].strip()]
+            self.last_text.append("Copy mode crop: " + " ".join(row["text"] for row in rows))
+            if len(rows) != 1 or normalize(rows[0]["text"]) != "copy":
+                continue
+            word = rows[0]
+            x = int(word["left"]) + int(word["width"]) // 2 - border
+            y = int(word["top"]) + int(word["height"]) // 2 - border
+            if 0 <= x < width * scale and 0 <= y < height * scale:
+                return [(top + y // scale, left + x // scale)]
+        return []
+
+    def want(self, phrase, *, duplicates=1, occurrence=0, click=False,
+             primary_footer=False, copy_mode=False):
         def locate():
             boxes = self.boxes(phrase)
             if not boxes and primary_footer:
                 boxes = self.inverted_footer_boxes(phrase)
+            if copy_mode and len(boxes) != duplicates:
+                boxes = self.copy_mode_boxes()
             return boxes[occurrence] if len(boxes) == duplicates else None
 
         try:
@@ -317,7 +348,7 @@ def exercise(binary, root, screenshots):
                 screen.want("Files differ")
                 if screenshots:
                     shutil.copyfile(screen.image, screenshots / "verify-differ.png")
-                screen.want("Copy", click=True)
+                screen.want("Copy", click=True, copy_mode=True)
                 screen.want("Add folders")
                 chosen = [tuple(json.loads(row)) for row in (root / "picks.jsonl").read_text().splitlines()]
                 if chosen != PICKS:
