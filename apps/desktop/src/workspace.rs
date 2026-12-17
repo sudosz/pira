@@ -1301,6 +1301,15 @@ pub fn run() {
     }
     let mut args = std::env::args_os().skip(1);
     let launch = match args.next() {
+        #[cfg(windows)]
+        Some(flag) if flag == "--transfer-explorer-file" => {
+            let Some(path) = crate::windows_explorer::one_explorer_file(args) else {
+                eprintln!("Pira Transfer requires a single existing Explorer file on a drive-letter path without reparse points.");
+                std::process::exit(2);
+            };
+            crate::view::transfer_window::run(std::iter::once(path.into_os_string()));
+            return;
+        }
         Some(flag) if flag == "--transfer" => {
             crate::view::transfer_window::run(args);
             return;

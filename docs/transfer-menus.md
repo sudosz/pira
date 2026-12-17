@@ -67,3 +67,37 @@ dialog to opt out. See [Thunar's custom action documentation](https://docs.xfce.
 In each case the review window and its own validation determine which of the
 selected items can be copied; menu visibility does not promise that every item
 type is supported.
+
+## Windows Explorer (experimental, one file)
+
+On Windows 11, this classic per-user action is under **Show more options**.
+It opens Transfer with **one file** selected; it does not choose a destination,
+copy immediately, or replace Windows Copy/Paste. The initial action does not
+cover folders, selections with more than one file, or the modern first-level
+menu. Pira refuses non-drive-letter paths, reparse points, and missing files
+before opening this review. Drive-letter mappings are not independently
+classified as local or remote.
+
+With Python on Windows, use a trusted Pira build that includes
+`--transfer-explorer-file`, extracted to a stable directory you control.
+From the repository root, generate a new **unregistered** file:
+
+```powershell
+python packaging/windows/export-transfer-menu.py --exe "$HOME\Apps\Pira\pira-desktop.exe" --output Pira-Explorer.reg
+```
+
+The exporter refuses an existing output file or an already registered Pira
+verb. Nothing is registered unless you inspect the output and choose to import
+it; the only target key is
+`HKCU\Software\Classes\*\shell\io.github.sudosz.pira.transfer`. Do not
+import it if that exact key already exists. From an unelevated terminal
+use `reg import .\Pira-Explorer.reg` only if you want to opt in.
+To opt out, remove **only that exact key** in your own Registry Editor or run
+`reg delete "HKCU\Software\Classes\*\shell\io.github.sudosz.pira.transfer"`
+without `/f` and confirm the prompt. No administrator access, application
+package, clipboard takeover, or default verb change is needed.
+
+The verifier checks native Windows argument parsing and rejection by the
+packaged executable without registering the verb. It does not open Explorer.
+See [Microsoft's selection model](https://learn.microsoft.com/windows/win32/shell/how-to-employ-the-verb-selection-model)
+and [static verb guidance](https://learn.microsoft.com/windows/win32/shell/context-menu-handlers).

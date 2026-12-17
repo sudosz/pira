@@ -24,6 +24,8 @@ mod space_history;
 mod table_order;
 mod typography;
 mod view;
+#[cfg(windows)]
+mod windows_explorer;
 mod workspace;
 fn main() {
     workspace::run();

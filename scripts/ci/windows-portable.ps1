@@ -190,6 +190,8 @@ try {
             @($scan.files).Count -ne 1 -or $scan.files[0].category -cne 'document' -or
             (Get-FileHash -LiteralPath $sample).Hash -cne $before) { throw 'Unexpected scan, or the synthetic fixture changed' }
         Test-DesktopEntrypoint (Join-Path $extract 'pira-desktop.exe') $fixture
+        Invoke-Checked python @('-B', (Join-Path $PSScriptRoot 'test-windows-transfer-menu.py'),
+            (Join-Path $extract 'pira-desktop.exe'))
         Write-Output 'Packaged CLI ran and packaged desktop reached its argument parser; no GUI or installer was tested.'
     }
 } finally {
