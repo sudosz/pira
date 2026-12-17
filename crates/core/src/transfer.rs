@@ -7,6 +7,9 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::SystemTime,
 };
+#[path = "transfer_sparse.rs"]
+mod transfer_sparse;
+
 /// Reserved for durable single-file Move recovery records.
 pub const MOVE_RECEIPT_DIR: &str = ".pira-transfer-move";
 
@@ -72,6 +75,7 @@ fn verified_copy_inner(
         directory.validate(parent)?;
     }
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut sparse_stage = transfer_sparse::SparseStage::from_source(&opened);
     let mut hash = blake3::Hasher::new();
     let mut buffer = [0u8; 65536];
     let mut copied = 0u64;
@@ -85,7 +89,7 @@ fn verified_copy_inner(
             break;
         }
         hash.update(&buffer[..n]);
-        tmp.write_all(&buffer[..n])?;
+        sparse_stage.write_chunk(&mut tmp, &buffer[..n])?;
         copied += n as u64;
         progress(CopyPhase::Copying, copied);
     }
@@ -96,6 +100,7 @@ fn verified_copy_inner(
     {
         return Err(io::Error::other("source changed during copy"));
     }
+    sparse_stage.finish(tmp.as_file(), copied)?;
     tmp.flush()?;
     tmp.as_file().sync_all()?;
     tmp.seek(SeekFrom::Start(0))?;
