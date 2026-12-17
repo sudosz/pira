@@ -1201,12 +1201,13 @@ fn cli_reopens_transfer_plan_with_fresh_approval_and_no_overwrite() {
     let root = area.path().canonicalize().unwrap();
     let to = root.join("to");
     fs::create_dir(&to).unwrap();
-    #[cfg(unix)]
+    // APFS requires UTF-8 filenames. Keep the raw-byte disk fixture on Linux.
+    #[cfg(target_os = "linux")]
     let name = {
         use std::os::unix::ffi::OsStringExt;
         std::ffi::OsString::from_vec(b"raw-\xff.txt".to_vec())
     };
-    #[cfg(not(unix))]
+    #[cfg(not(target_os = "linux"))]
     let name = std::ffi::OsString::from("گزارش.txt");
     let source = root.join(&name);
     let exported = Command::new(env!("CARGO_BIN_EXE_pira"))
