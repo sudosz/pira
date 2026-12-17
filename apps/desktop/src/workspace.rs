@@ -220,6 +220,14 @@ pub struct Workspace {
     pub overview_trash_cancel_focus: FocusHandle,
     #[cfg(target_os = "linux")]
     pub overview_trash_confirm_focus: FocusHandle,
+    #[cfg(target_os = "linux")]
+    pub overview_delete: crate::view::overview_delete::OverviewDelete,
+    #[cfg(target_os = "linux")]
+    pub overview_delete_input: Entity<SearchInput>,
+    #[cfg(target_os = "linux")]
+    pub overview_delete_cancel_focus: FocusHandle,
+    #[cfg(target_os = "linux")]
+    pub overview_delete_action_focus: FocusHandle,
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
@@ -289,6 +297,12 @@ impl Workspace {
         let dark = appearance.theme_mode.is_dark(system_appearance);
         let file_query = cx.new(|cx| SearchInput::new(dark, cx));
         #[cfg(target_os = "linux")]
+        let overview_delete_input =
+            cx.new(|cx| SearchInput::with_path_placeholder(dark, "Exact confirmation text", cx));
+        #[cfg(target_os = "linux")]
+        cx.observe(&overview_delete_input, |_, _, cx| cx.notify())
+            .detach();
+        #[cfg(target_os = "linux")]
         let smart_input =
             cx.new(|cx| SearchInput::with_path_placeholder(dark, "/dev/sda or /dev/nvme0", cx));
         let cargo_name = cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. pira.d", cx));
@@ -343,6 +357,14 @@ impl Workspace {
             overview_trash_cancel_focus: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             overview_trash_confirm_focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            overview_delete: Default::default(),
+            #[cfg(target_os = "linux")]
+            overview_delete_input,
+            #[cfg(target_os = "linux")]
+            overview_delete_cancel_focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            overview_delete_action_focus: cx.focus_handle(),
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
@@ -786,7 +808,10 @@ impl Workspace {
         self.largest_file_menu = None;
         self.overview_scan_details = false;
         #[cfg(target_os = "linux")]
-        self.overview_trash.reset_for_scan();
+        {
+            self.overview_trash.reset_for_scan();
+            self.overview_delete.reset_for_scan();
+        }
         self.health_result = None;
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);
@@ -1316,6 +1341,8 @@ impl Workspace {
             &self.organizer.actions.receipt_input,
             #[cfg(target_os = "linux")]
             &self.manual_hold.receipt_input,
+            #[cfg(target_os = "linux")]
+            &self.overview_delete_input,
         ] {
             input.update(cx, |field, cx| {
                 field.dark = dark;

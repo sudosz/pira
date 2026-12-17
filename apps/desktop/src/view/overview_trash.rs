@@ -77,6 +77,7 @@ pub(super) fn stage(
         || this.picker_open
         || this.cancel.is_some()
         || this.overview_trash.open()
+        || this.overview_delete.open()
         || !this
             .largest_file_menu
             .as_ref()
@@ -242,7 +243,7 @@ pub(super) fn dialog(
         )
 }
 
-fn dialog_button(
+pub(super) fn dialog_button(
     id: &'static str,
     text: &'static str,
     p: Palette,
@@ -251,6 +252,22 @@ fn dialog_button(
     handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
+    // Reserve the danger accent for the irreversible confirmation, not for opening a review.
+    let irreversible = id == "overview-delete-final";
+    let background = if irreversible {
+        0x9b3932
+    } else if primary {
+        p.button
+    } else {
+        p.active
+    };
+    let foreground = if irreversible {
+        0xffffff
+    } else if primary {
+        p.button_text
+    } else {
+        p.text
+    };
     div()
         .id(id)
         .track_focus(focus)
@@ -263,8 +280,8 @@ fn dialog_button(
         .border_1()
         .border_color(rgb(p.border))
         .text_size(px(13.))
-        .bg(rgb(if primary { p.button } else { p.active }))
-        .text_color(rgb(if primary { p.button_text } else { p.text }))
+        .bg(rgb(background))
+        .text_color(rgb(foreground))
         .focus_visible(move |style| style.border_color(rgb(p.focus)))
         .hover(|style| style.opacity(0.87))
         .cursor_pointer()

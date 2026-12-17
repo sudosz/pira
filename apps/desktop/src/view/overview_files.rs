@@ -168,6 +168,7 @@ fn options(
     #[cfg(target_os = "linux")]
     let menu = {
         let selected = entry.path.clone();
+        let permanent = selected.clone();
         let size = entry.bytes;
         menu.when(this.cancel.is_none() && !this.picker_open, |menu| {
             menu.child(action(
@@ -175,10 +176,35 @@ fn options(
                 "Review move to Trash…",
                 p,
                 false,
-                move |this, _, window, cx| {
-                    super::overview_trash::stage(this, selected.clone(), size, window, cx)
+                move |this, event, window, cx| {
+                    let modifiers = event.modifiers();
+                    if modifiers.shift && modifiers.number_of_modifiers() == 1 {
+                        super::overview_delete::stage_review(
+                            this,
+                            selected.clone(),
+                            size,
+                            window,
+                            cx,
+                        );
+                    } else {
+                        super::overview_trash::stage(this, selected.clone(), size, window, cx);
+                    }
                 },
                 cx,
+            ))
+            .child(action(
+                "largest-file-delete-review",
+                "Delete permanently…",
+                p,
+                false,
+                move |this, _, window, cx| {
+                    super::overview_delete::stage_review(this, permanent.clone(), size, window, cx)
+                },
+                cx,
+            ))
+            .child(label(
+                "Shift+click Trash to review permanent deletion.",
+                p.dim,
             ))
         })
     };

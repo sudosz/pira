@@ -5,6 +5,8 @@ mod duplicate_panel;
 mod health_capacity;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
+#[cfg(target_os = "linux")]
+pub(crate) mod overview_delete;
 mod overview_files;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_trash;
@@ -3969,12 +3971,27 @@ impl Render for Workspace {
             scroll.track_scroll(&self.duplicate_review.scroll)
         });
         #[cfg(target_os = "linux")]
-        let trash_open = self.overview_trash.open();
+        let trash_open = self.overview_trash.open() || self.overview_delete.open();
         #[cfg(not(target_os = "linux"))]
         let trash_open = false;
         let rendered = div()
             .id("pira")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.overview_delete.key(
+                    (
+                        &this.focus,
+                        &this.overview_delete_input,
+                        &this.overview_delete_cancel_focus,
+                        &this.overview_delete_action_focus,
+                    ),
+                    event,
+                    window,
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                    return;
+                }
                 #[cfg(target_os = "linux")]
                 if this.overview_trash.open() {
                     match event.keystroke.key.as_str() {
@@ -4151,9 +4168,13 @@ impl Render for Workspace {
                 ))
             });
         #[cfg(target_os = "linux")]
-        let rendered = rendered.when(trash_open, |root| {
-            root.child(overview_trash::dialog(self, viewport.height, p, cx))
-        });
+        let rendered = rendered
+            .when(self.overview_trash.open(), |root| {
+                root.child(overview_trash::dialog(self, viewport.height, p, cx))
+            })
+            .when(self.overview_delete.open(), |root| {
+                root.child(overview_delete::dialog(self, viewport.height, p, cx))
+            });
         rendered
     }
 }
