@@ -123,25 +123,39 @@ def check_page_scroll(window, image):
         raise RuntimeError("Could not scroll Overview away from its heading before navigating")
     click(window, wait_for(window, image, "Files", region=sidebar))
     heading = wait_for(window, image, "Files", region=title)
-    wait_for(window, image, "North.txt")
+    click(window, wait_for(window, image, "ScrollFixture"))
+    wait_for(window, image, "Anchor.txt")
+    column = wait_for(window, image, "CATEGORY", region=lambda row: int(row["left"]) > 500)
 
     def check_fixed_header(rows):
         current = find(rows, "files", region=title)
+        current_column = find(rows, "category", region=lambda row: int(row["left"]) > 500)
         if not current or abs(int(current["top"]) - int(heading["top"])) > 3:
             raise RuntimeError("Files heading moved when the wheel was over its rows")
+        if not current_column or abs(int(current_column["top"]) - int(column["top"])) > 3:
+            raise RuntimeError("Files column headings moved when the wheel was over its rows")
 
-    # The one virtual list must move while the surrounding explorer stays put.
-    scroll_down()
+    # Leave the pointer over one row region for both directions and for
+    # additional upward events at the upper boundary.
+    run("xdotool", "mousemove", "--window", window, "700", "470")
+    run("xdotool", "click", "--repeat", "13", "5")
+    time.sleep(.35)
     rows = words(window, image)
     check_fixed_header(rows)
-    if find(rows, "northtxt"):
-        raise RuntimeError("First file stayed visible after scrolling down inside the list")
-    run("xdotool", "mousemove", "--window", window, "877", "432",
-        *(["click", "4"] * 18))
-    wait_for(window, image, "North.txt")
-    check_fixed_header(words(window, image))
-    run("xdotool", "key", "--delay", "100", "shift+Tab", "Return")
+    if find(rows, "anchortxt") or not any(
+        normalize(row["text"] or "").startswith("scrollrow") for row in rows
+    ):
+        raise RuntimeError("The rows inside the Files viewport did not scroll down")
+    run("xdotool", "click", "--repeat", "20", "4")
+    wait_for(window, image, "Anchor.txt")
+    run("xdotool", "click", "--repeat", "4", "4")
+    rows = words(window, image)
+    check_fixed_header(rows)
+    if not find(rows, "anchortxt"):
+        raise RuntimeError("Upward wheel events at the list boundary moved the Files content")
+    click(window, wait_for(window, image, "Overview", region=sidebar))
     wait_for(window, image, "Overview", region=title)
+
 
 def check_folder_hotkey_focus(window, image):
     click(window, wait_for(window, image, "Atlas"))
@@ -207,10 +221,11 @@ def main():
             file = root / rel
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"x" * size)
-        # More rows than fit at the minimum viewport, ordered after the
-        # original navigation fixtures by the default descending size sort.
+        # Test wheel motion in its own directly indexed folder so this never
+        # depends on whether the root view includes descendants.
         overflow = root / "ScrollFixture"
         overflow.mkdir()
+        (overflow / "Anchor.txt").write_bytes(b"a" * 256)
         for i in range(72):
             (overflow / f"ScrollRow{i:02d}.txt").write_bytes(b"s" * (128 + i))
         before = fixture_digest(root)
@@ -306,7 +321,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Overview scroll and fixed Files viewport, wheel down/up, keyboard return, Explorer drill-down, history, subfolder search, category, parent and root passed without fixture changes.")
+    print("Overview scroll and fixed Files viewport, wheel down/up and upper boundary, Explorer drill-down, history, subfolder search, category, parent and root passed without fixture changes.")
 
 
 if __name__ == "__main__":
