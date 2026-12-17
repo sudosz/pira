@@ -151,3 +151,27 @@ pub(super) fn icon(page: Page, color: u32) -> impl IntoElement {
     .size(px(16.))
     .flex_none()
 }
+
+/// Quiet, monochrome document glyph for file-list rows.
+pub(super) fn document(color: u32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let mut mark = PathBuilder::stroke(px(1.25));
+            mark.move_to(at(4., 1.75));
+            for (x, y) in [(9.25, 1.75), (12.5, 5.), (12.5, 14.25), (4., 14.25)] {
+                mark.line_to(at(x, y));
+            }
+            mark.close();
+            mark.move_to(at(9.25, 1.75));
+            mark.line_to(at(9.25, 5.));
+            mark.line_to(at(12.5, 5.));
+            if let Ok(path) = mark.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}

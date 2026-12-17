@@ -311,7 +311,7 @@ fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {
     file_row_with_name(path_cell(path, p), kind, bytes, p)
 }
 
-fn explorer_name_cell(path: &Path, p: Palette) -> impl IntoElement {
+fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement {
     let mut hash = DefaultHasher::new();
     path.hash(&mut hash);
     let item = hash.finish() as usize;
@@ -326,7 +326,12 @@ fn explorer_name_cell(path: &Path, p: Palette) -> impl IntoElement {
         .min_w_0()
         .flex()
         .items_center()
-        .gap_3()
+        .gap_2()
+        .child(if folder {
+            sidebar_icon::icon(Page::Files, p.muted).into_any_element()
+        } else {
+            sidebar_icon::document(p.dim).into_any_element()
+        })
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
                 value: full.clone(),
@@ -2660,32 +2665,60 @@ fn step_file_history(
     }
 }
 
+fn explorer_navigation_button(
+    id: &'static str,
+    text: &'static str,
+    enabled: bool,
+    p: Palette,
+    handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let button = div()
+        .id(id)
+        .h(px(34.))
+        .px_2()
+        .flex_none()
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(transparent_black())
+        .child(label(text, p.text));
+    if enabled {
+        button
+            .role(gpui::Role::Button)
+            .tab_index(0)
+            .focus_visible(move |s| s.border_color(rgb(p.focus)))
+            .hover(move |s| s.bg(rgb(p.active)))
+            .cursor_pointer()
+            .on_click(cx.listener(handler))
+    } else {
+        button.opacity(0.46)
+    }
+}
+
 fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     div()
         .flex()
         .flex_wrap()
         .items_center()
-        .gap_2()
-        .when(this.folder_trail.can_step(FolderStep::Back), |row| {
-            row.child(action(
-                "files-folder-back",
-                "Back",
-                p,
-                false,
-                |this, _, window, cx| step_file_history(this, FolderStep::Back, window, cx),
-                cx,
-            ))
-        })
-        .when(this.folder_trail.can_step(FolderStep::Forward), |row| {
-            row.child(action(
-                "files-folder-forward",
-                "Forward",
-                p,
-                false,
-                |this, _, window, cx| step_file_history(this, FolderStep::Forward, window, cx),
-                cx,
-            ))
-        })
+        .gap_1()
+        .child(explorer_navigation_button(
+            "files-folder-back",
+            "Back",
+            this.folder_trail.can_step(FolderStep::Back),
+            p,
+            |this, _, window, cx| step_file_history(this, FolderStep::Back, window, cx),
+            cx,
+        ))
+        .child(explorer_navigation_button(
+            "files-folder-forward",
+            "Forward",
+            this.folder_trail.can_step(FolderStep::Forward),
+            p,
+            |this, _, window, cx| step_file_history(this, FolderStep::Forward, window, cx),
+            cx,
+        ))
 }
 
 fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -2693,31 +2726,33 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
     let current = path.map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
     let current = typography::path_label(&current);
     folder_toolbar(this, p, cx)
-        .when(path.and_then(Path::parent).is_some(), |bar| {
-            bar.child(action(
-                "files-folder-up",
-                "↑ Up",
-                p,
-                false,
-                |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.files_folder_up(cx);
-                },
-                cx,
-            ))
-        })
+        .child(explorer_navigation_button(
+            "files-folder-up",
+            "↑ Up",
+            path.and_then(Path::parent).is_some(),
+            p,
+            |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.files_folder_up(cx);
+            },
+            cx,
+        ))
         .child(
             div()
                 .id("files-address")
                 .role(gpui::Role::Group)
                 .aria_label(format!("Indexed location: {current}"))
-                .min_w(px(130.))
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w(px(110.))
                 .flex_1()
                 .border_1()
                 .border_color(rgb(p.border))
                 .rounded(px(6.))
-                .px_3()
-                .py_2()
+                .px_2()
+                .bg(rgb(p.panel))
                 .tooltip({
                     let current = current.clone();
                     move |_, cx| {
@@ -2728,16 +2763,17 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
                         .into()
                     }
                 })
-                .child(label(current, p.text).truncate()),
+                .child(sidebar_icon::icon(Page::Files, p.muted))
+                .child(label(current, p.text).min_w_0().truncate()),
         )
         .when(
             path.is_some_and(|path| !path.as_os_str().is_empty()),
             |bar| {
-                bar.child(action(
+                bar.child(explorer_navigation_button(
                     "files-folder-root",
                     "Root",
+                    true,
                     p,
-                    false,
                     |this, _, window, cx| {
                         window.focus(&this.focus, cx);
                         this.set_files_folder(Some(Default::default()), cx);
@@ -2746,7 +2782,7 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
                 ))
             },
         )
-        .child(action(
+        .child(explorer_navigation_button(
             if path.is_some() {
                 "all-scanned-files"
             } else {
@@ -2757,8 +2793,8 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
             } else {
                 "Folders"
             },
+            true,
             p,
-            false,
             |this, _, window, cx| {
                 window.focus(&this.focus, cx);
                 this.set_files_folder(this.folder_path.is_none().then(Default::default), cx);
@@ -2782,7 +2818,7 @@ fn indexed_folder_row(
 ) -> impl IntoElement {
     let name = path.file_name().map_or(path, Path::new);
     let target = path.to_owned();
-    file_row(name, "Folder".into(), bytes, p)
+    file_row_with_name(explorer_name_cell(name, true, p), "Folder".into(), bytes, p)
         .id(("indexed-folder", index))
         .role(gpui::Role::Button)
         .aria_label(format!("Open folder {}", typography::path_label(name)))
@@ -3616,7 +3652,9 @@ impl Render for Workspace {
                         .map_or(0, |folder| folder.children.len());
                     let rows = folders.saturating_add(count);
                     body = body.child(
-                        panel(p)
+                        div()
+                            .flex()
+                            .flex_col()
                             .flex_1()
                             .min_h_0()
                             .gap_2()
@@ -3701,12 +3739,14 @@ impl Render for Workspace {
                                                         Some(file_row_with_name(
                                                             explorer_name_cell(
                                                                 e.path.strip_prefix(&s.root).unwrap_or(&e.path),
+                                                                false,
                                                                 p,
                                                             ),
                                                             table_order::category_label(e.category).to_owned(),
                                                             e.bytes,
                                                             p,
                                                         )
+                                                        .hover(move |row| row.bg(rgb(p.active)))
                                                         .child(file_details_button(
                                                             e,
                                                             this.file_inspection.as_ref().is_some_and(|d| d.item.path() == e.path),

@@ -137,6 +137,7 @@ pub(super) fn folder_button(
         },
         cx,
     )
+    .when(page == Page::Files, |button| button.h(px(34.)))
     .track_focus(&this.folder_properties_focus)
     .aria_label(if text == "Properties" {
         "Folder properties"
