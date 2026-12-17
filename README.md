@@ -85,7 +85,11 @@ rechecks the original paths every time; existing destinations are skipped, not
 counted as completed. This restarts reviewed files from the beginning, not at a
 saved byte offset. Plans are not intended for use across platforms or machines.
 
-To compare the contents of two existing regular files without copying:
+In the Transfer window, choose **Verify only** to compare two existing files
+without copying. Choose each file separately, then select **Verify files**.
+This is a content check, not a copy or a move.
+
+The same read-only check is available in the CLI:
 
 ```sh
 pira verify-files /source/first.txt /destination/first.txt

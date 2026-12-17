@@ -8,7 +8,9 @@ use gpui::{
 };
 use pira_core::{
     human_bytes,
-    transfer::{CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus},
+    transfer::{
+        CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus, VerifyReport, verify_files,
+    },
 };
 use std::{
     ffi::OsString,
@@ -86,7 +88,7 @@ pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
                 let weak = cx.entity().downgrade();
                 window.on_window_should_close(cx, move |_, cx| {
                     weak.update(cx, |this: &mut TransferWindow, cx| {
-                        if this.job.is_some() {
+                        if this.job.is_some() || this.verify_job.is_some() {
                             this.cancel(cx);
                             // Leave the window alive until the in-flight temporary file
                             // is cleaned up and the actual committed files are reported.
@@ -98,6 +100,10 @@ pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
                 });
                 TransferWindow {
                     files,
+                    verify_mode: false,
+                    verify_paths: [None, None],
+                    verify_job: None,
+                    verify_report: None,
                     directory: None,
                     reviewed: None,
                     report: None,
@@ -156,6 +162,10 @@ fn remove_source(current: &mut Vec<PathBuf>, chosen: &Path) -> bool {
 
 struct TransferWindow {
     files: Vec<PathBuf>,
+    verify_mode: bool,
+    verify_paths: [Option<PathBuf>; 2],
+    verify_job: Option<Arc<AtomicBool>>,
+    verify_report: Option<VerifyReport>,
     directory: Option<PathBuf>,
     reviewed: Option<CopyJob>,
     report: Option<CopyJobReport>,
@@ -175,12 +185,149 @@ impl Drop for TransferWindow {
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::Relaxed);
         }
+        if let Some(job) = &self.verify_job {
+            job.store(true, Ordering::Relaxed);
+        }
     }
 }
 
 impl TransferWindow {
     fn busy(&self) -> bool {
-        self.picking || self.reviewing || self.job.is_some()
+        self.picking || self.reviewing || self.job.is_some() || self.verify_job.is_some()
+    }
+
+    fn set_mode(&mut self, verify: bool, cx: &mut Context<Self>) {
+        if !self.busy() && self.verify_mode != verify {
+            self.verify_mode = verify;
+            self.notice = None;
+            cx.notify();
+        }
+    }
+
+    fn pick_verify_file(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.busy() || !self.verify_mode || index >= self.verify_paths.len() {
+            return;
+        }
+        self.picking = true;
+        self.notice = None;
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if index == 0 {
+                    "Choose the first file"
+                } else {
+                    "Choose the second file"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = prompt.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.picking = false;
+                match result {
+                    Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                        this.verify_paths[index] = paths.into_iter().next();
+                        this.verify_report = None;
+                    }
+                    Ok(Ok(Some(_))) => this.notice = Some("Choose one existing file.".into()),
+                    Ok(Ok(None)) => {}
+                    _ => this.notice = Some("The system picker is unavailable.".into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn run_verify(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || !self.verify_mode {
+            return;
+        }
+        let [Some(left), Some(right)] = self.verify_paths.clone() else {
+            return;
+        };
+        self.notice = None;
+        self.verify_report = None;
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.verify_job = Some(cancel.clone());
+        let work = cx.background_spawn(async move { verify_files(&left, &right, &cancel) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.verify_job = None;
+                match result {
+                    Ok(report) => this.verify_report = Some(report),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                        this.notice = Some("Comparison cancelled. No result recorded.".into());
+                    }
+                    Err(error) => {
+                        this.notice = Some(format!(
+                            "Could not verify: {}",
+                            typography::path_label(Path::new(&error.to_string()))
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn verify_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
+        let mut pair = panel(p);
+        for (index, title) in [(0, "FIRST FILE"), (1, "SECOND FILE")] {
+            let value = self.verify_paths[index]
+                .as_deref()
+                .map_or_else(|| "No file selected".into(), transfer_path_label);
+            pair = pair.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(selected_row(title, value, p).flex_1().min_w_0())
+                    .when(!self.busy(), |row| {
+                        row.child(button(
+                            ("transfer-verify-pick", index),
+                            "Choose file",
+                            p,
+                            false,
+                            move |this, _, _, cx| this.pick_verify_file(index, cx),
+                            cx,
+                        ))
+                    }),
+            );
+        }
+        let mut view = div().flex().flex_col().gap_3().child(pair);
+        if let Some(report) = &self.verify_report {
+            view = view.child(
+                panel(p)
+                    .child(heading(
+                        if report.matches {
+                            "Files match"
+                        } else {
+                            "Files differ"
+                        },
+                        p,
+                    ))
+                    .child(label(
+                        format!(
+                            "First: {} · Second: {}",
+                            human_bytes(report.left_bytes),
+                            human_bytes(report.right_bytes)
+                        ),
+                        p.muted,
+                    )),
+            );
+        }
+        if let Some(error) = &self.notice {
+            view = view.child(panel(p).child(label(error.clone(), p.text)));
+        }
+        view
     }
 
     fn reset_review(&mut self) {
@@ -349,8 +496,11 @@ impl TransferWindow {
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.job {
             job.cancel.store(true, Ordering::Relaxed);
-            cx.notify();
         }
+        if let Some(job) = &self.verify_job {
+            job.store(true, Ordering::Relaxed);
+        }
+        cx.notify();
     }
 }
 
@@ -483,123 +633,126 @@ fn progress_text(progress: Option<&CopyProgress>) -> (String, f32) {
 impl Render for TransferWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
-        let source = match self.files.as_slice() {
-            [] => "Add files or folders to copy".into(),
-            [item] => transfer_path_label(item),
-            items => format!("{} items selected", items.len()),
-        };
-        let destination = self
-            .directory
-            .as_deref()
-            .map_or_else(|| "No destination selected".into(), transfer_path_label);
-        let selection = panel(p)
-            .child(selected_row("SOURCE", source, p))
-            .when(!self.busy(), |selection| {
-                selection.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(button(
-                            "transfer-add-files",
-                            "Add files",
-                            p,
-                            false,
-                            |this, _, _, cx| this.pick(Pick::Files, cx),
-                            cx,
-                        ))
-                        .child(button(
-                            "transfer-add-folders",
-                            "Add folders",
-                            p,
-                            false,
-                            |this, _, _, cx| this.pick(Pick::Folders, cx),
-                            cx,
-                        ))
-                        .when(!self.files.is_empty(), |row| {
-                            row.child(button(
-                                "transfer-clear-sources",
-                                "Clear",
+        let running = self.job.as_ref();
+        let cancelling = running.is_some_and(|job| job.cancel.load(Ordering::Relaxed));
+        let content = if self.verify_mode {
+            self.verify_panel(p, cx)
+        } else {
+            let source = match self.files.as_slice() {
+                [] => "Add files or folders to copy".into(),
+                [item] => transfer_path_label(item),
+                items => format!("{} items selected", items.len()),
+            };
+            let destination = self
+                .directory
+                .as_deref()
+                .map_or_else(|| "No destination selected".into(), transfer_path_label);
+            let selection = panel(p)
+                .child(selected_row("SOURCE", source, p))
+                .when(!self.busy(), |selection| {
+                    selection.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(button(
+                                "transfer-add-files",
+                                "Add files",
                                 p,
                                 false,
-                                |this, _, _, cx| {
-                                    this.files.clear();
-                                    this.notice = None;
-                                    this.reset_review();
-                                    cx.notify();
-                                },
+                                |this, _, _, cx| this.pick(Pick::Files, cx),
+                                cx,
+                            ))
+                            .child(button(
+                                "transfer-add-folders",
+                                "Add folders",
+                                p,
+                                false,
+                                |this, _, _, cx| this.pick(Pick::Folders, cx),
+                                cx,
+                            ))
+                            .when(!self.files.is_empty(), |row| {
+                                row.child(button(
+                                    "transfer-clear-sources",
+                                    "Clear",
+                                    p,
+                                    false,
+                                    |this, _, _, cx| {
+                                        this.files.clear();
+                                        this.notice = None;
+                                        this.reset_review();
+                                        cx.notify();
+                                    },
+                                    cx,
+                                ))
+                            }),
+                    )
+                })
+                .child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .items_center()
+                        .pt_3()
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .child(
+                            selected_row("DESTINATION", destination, p)
+                                .flex_1()
+                                .min_w_0(),
+                        )
+                        .when(!self.busy(), |row| {
+                            row.child(button(
+                                "transfer-pick-destination",
+                                "Choose destination",
+                                p,
+                                false,
+                                |this, _, _, cx| this.pick(Pick::Destination, cx),
                                 cx,
                             ))
                         }),
-                )
-            })
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .pt_3()
-                    .border_t_1()
-                    .border_color(rgb(p.border))
-                    .child(
-                        selected_row("DESTINATION", destination, p)
-                            .flex_1()
-                            .min_w_0(),
-                    )
-                    .when(!self.busy(), |row| {
-                        row.child(button(
-                            "transfer-pick-destination",
-                            "Choose destination",
-                            p,
-                            false,
-                            |this, _, _, cx| this.pick(Pick::Destination, cx),
-                            cx,
+                );
+            let mut content = div().flex().flex_col().gap_3().child(selection);
+            if running.is_some() {
+                let (status, ratio) = progress_text(self.progress.as_ref());
+                content = content.child(
+                    panel(p)
+                        .child(label(
+                            if cancelling {
+                                "Cancelling…".into()
+                            } else {
+                                status
+                            },
+                            p.text,
                         ))
-                    }),
-            );
-        let running = self.job.as_ref();
-        let cancelling = running.is_some_and(|job| job.cancel.load(Ordering::Relaxed));
-        let mut content = div().flex().flex_col().gap_3().child(selection);
-        if running.is_some() {
-            let (status, ratio) = progress_text(self.progress.as_ref());
-            content = content.child(
-                panel(p)
-                    .child(label(
-                        if cancelling {
-                            "Cancelling…".into()
-                        } else {
-                            status
-                        },
-                        p.text,
-                    ))
-                    .child(
-                        div()
-                            .h(px(5.))
-                            .w_full()
-                            .rounded_full()
-                            .bg(rgb(p.active))
-                            .child(
-                                div()
-                                    .h_full()
-                                    .w(relative(ratio))
-                                    .rounded_full()
-                                    .bg(rgb(p.button)),
-                            ),
-                    ),
-            );
-        }
-        if let Some(report) = &self.report {
-            let verified = report
-                .files
-                .iter()
-                .filter(|file| file.status == CopyStatus::Copied)
-                .count();
-            let folders_created = report
-                .folders
-                .iter()
-                .filter(|row| row.status == CopyStatus::Copied)
-                .count();
-            content = content.child(panel(p)
+                        .child(
+                            div()
+                                .h(px(5.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(rgb(p.active))
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(ratio))
+                                        .rounded_full()
+                                        .bg(rgb(p.button)),
+                                ),
+                        ),
+                );
+            }
+            if let Some(report) = &self.report {
+                let verified = report
+                    .files
+                    .iter()
+                    .filter(|file| file.status == CopyStatus::Copied)
+                    .count();
+                let folders_created = report
+                    .folders
+                    .iter()
+                    .filter(|row| row.status == CopyStatus::Copied)
+                    .count();
+                content = content.child(panel(p)
                 .child(heading(if report.is_complete() { "Transfer complete" } else { "Transfer incomplete" }, p))
                 .when(!report.folders.is_empty(), |panel| panel.child(label(
                     format!("{folders_created} of {} folders created", report.folders.len()), p.muted)))
@@ -607,151 +760,165 @@ impl Render for TransferWindow {
                 .when(!report.is_complete(), |summary| summary.child(label(
                     "Originals are unchanged. Files already verified remain at the destination.", p.muted,
                 ))));
-        }
-        if let Some(error) = &self.notice {
-            content = content.child(panel(p).child(label(error.clone(), p.text)));
-        }
-        if !self.files.is_empty() && running.is_none() {
-            let mut paths = if !self.details {
-                Vec::new()
-            } else if let Some(report) = &self.report {
-                report
-                    .files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, result)| {
-                        file_row(
-                            index,
-                            &result.file.source,
-                            status_text(&result.status),
-                            result
-                                .error
-                                .as_ref()
-                                .map(|error| typography::path_label(Path::new(error))),
-                            p,
-                        )
-                    })
-                    .collect::<Vec<_>>()
-            } else if let Some(review) = &self.reviewed {
-                review
-                    .review_report()
-                    .files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, file)| {
-                        file_row(
-                            index,
-                            &file.source,
-                            if file.destination_exists_at_review {
-                                "Will skip"
-                            } else {
-                                "Reviewed"
-                            },
-                            Some(format!(
-                                "{} · {}",
-                                transfer_path_label(&file.destination),
-                                human_bytes(file.bytes)
-                            )),
-                            p,
-                        )
-                    })
-                    .collect()
-            } else {
-                self.files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, path)| {
-                        let path_to_remove = path.clone();
-                        file_row(index, path, "Selected", None, p).when(!self.busy(), |row| {
-                            row.child(button(
-                                ("transfer-remove-source", index),
-                                "Remove",
-                                p,
-                                false,
-                                move |this, _, _, cx| {
-                                    if !this.busy()
-                                        && remove_source(&mut this.files, &path_to_remove)
-                                    {
-                                        this.notice = None;
-                                        this.reset_review();
-                                        this.details = !this.files.is_empty();
-                                        cx.notify();
-                                    }
-                                },
-                                cx,
-                            ))
-                        })
-                    })
-                    .collect()
-            };
-            if self.details {
-                let offset = paths.len();
-                if let Some(report) = &self.report {
-                    paths.extend(report.folders.iter().enumerate().map(|(index, row)| {
-                        file_row(
-                            offset + index,
-                            &row.folder.source,
-                            if row.status == CopyStatus::Copied {
-                                "Folder created"
-                            } else {
-                                status_text(&row.status)
-                            },
-                            row.error
-                                .as_ref()
-                                .map(|error| typography::path_label(Path::new(error))),
-                            p,
-                        )
-                    }));
-                } else if let Some(review) = &self.reviewed {
-                    paths.extend(review.review_report().folders.iter().enumerate().map(
-                        |(index, folder)| {
+            }
+            if let Some(error) = &self.notice {
+                content = content.child(panel(p).child(label(error.clone(), p.text)));
+            }
+            if !self.files.is_empty() && running.is_none() {
+                let mut paths = if !self.details {
+                    Vec::new()
+                } else if let Some(report) = &self.report {
+                    report
+                        .files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, result)| {
                             file_row(
-                                offset + index,
-                                &folder.source,
-                                "Folder",
-                                Some(transfer_path_label(&folder.destination)),
+                                index,
+                                &result.file.source,
+                                status_text(&result.status),
+                                result
+                                    .error
+                                    .as_ref()
+                                    .map(|error| typography::path_label(Path::new(error))),
                                 p,
                             )
-                        },
-                    ));
+                        })
+                        .collect::<Vec<_>>()
+                } else if let Some(review) = &self.reviewed {
+                    review
+                        .review_report()
+                        .files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, file)| {
+                            file_row(
+                                index,
+                                &file.source,
+                                if file.destination_exists_at_review {
+                                    "Will skip"
+                                } else {
+                                    "Reviewed"
+                                },
+                                Some(format!(
+                                    "{} · {}",
+                                    transfer_path_label(&file.destination),
+                                    human_bytes(file.bytes)
+                                )),
+                                p,
+                            )
+                        })
+                        .collect()
+                } else {
+                    self.files
+                        .iter()
+                        .enumerate()
+                        .map(|(index, path)| {
+                            let path_to_remove = path.clone();
+                            file_row(index, path, "Selected", None, p).when(!self.busy(), |row| {
+                                row.child(button(
+                                    ("transfer-remove-source", index),
+                                    "Remove",
+                                    p,
+                                    false,
+                                    move |this, _, _, cx| {
+                                        if !this.busy()
+                                            && remove_source(&mut this.files, &path_to_remove)
+                                        {
+                                            this.notice = None;
+                                            this.reset_review();
+                                            this.details = !this.files.is_empty();
+                                            cx.notify();
+                                        }
+                                    },
+                                    cx,
+                                ))
+                            })
+                        })
+                        .collect()
+                };
+                if self.details {
+                    let offset = paths.len();
+                    if let Some(report) = &self.report {
+                        paths.extend(report.folders.iter().enumerate().map(|(index, row)| {
+                            file_row(
+                                offset + index,
+                                &row.folder.source,
+                                if row.status == CopyStatus::Copied {
+                                    "Folder created"
+                                } else {
+                                    status_text(&row.status)
+                                },
+                                row.error
+                                    .as_ref()
+                                    .map(|error| typography::path_label(Path::new(error))),
+                                p,
+                            )
+                        }));
+                    } else if let Some(review) = &self.reviewed {
+                        paths.extend(review.review_report().folders.iter().enumerate().map(
+                            |(index, folder)| {
+                                file_row(
+                                    offset + index,
+                                    &folder.source,
+                                    "Folder",
+                                    Some(transfer_path_label(&folder.destination)),
+                                    p,
+                                )
+                            },
+                        ));
+                    }
                 }
+                content = content.child(
+                    panel(p)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(heading(
+                                    if self.report.is_some() {
+                                        "Results"
+                                    } else {
+                                        "Selection"
+                                    },
+                                    p,
+                                ))
+                                .child(button(
+                                    "transfer-details",
+                                    if self.details {
+                                        "Hide details"
+                                    } else {
+                                        "Details"
+                                    },
+                                    p,
+                                    false,
+                                    |this, _, _, cx| {
+                                        this.details = !this.details;
+                                        cx.notify();
+                                    },
+                                    cx,
+                                )),
+                        )
+                        .children(paths),
+                );
             }
-            content = content.child(
-                panel(p)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(heading(
-                                if self.report.is_some() {
-                                    "Results"
-                                } else {
-                                    "Selection"
-                                },
-                                p,
-                            ))
-                            .child(button(
-                                "transfer-details",
-                                if self.details {
-                                    "Hide details"
-                                } else {
-                                    "Details"
-                                },
-                                p,
-                                false,
-                                |this, _, _, cx| {
-                                    this.details = !this.details;
-                                    cx.notify();
-                                },
-                                cx,
-                            )),
-                    )
-                    .children(paths),
-            );
-        }
-        let footer = if running.is_some() {
+            content
+        };
+        let verify_cancelling = self
+            .verify_job
+            .as_ref()
+            .is_some_and(|job| job.load(Ordering::Relaxed));
+        let footer = if self.verify_mode {
+            if verify_cancelling {
+                "Stopping comparison…"
+            } else if self.verify_job.is_some() {
+                "Comparing file contents…"
+            } else {
+                "Compare two existing files without copying."
+            }
+        } else if running.is_some() {
             if cancelling {
                 "Waiting for the current operation to stop."
             } else {
@@ -812,6 +979,32 @@ impl Render for TransferWindow {
             )
             .child(
                 div()
+                    .flex_none()
+                    .flex()
+                    .gap_2()
+                    .px_5()
+                    .pb_3()
+                    .when(!self.busy(), |row| {
+                        row.child(button(
+                            "transfer-mode-copy",
+                            "Copy",
+                            p,
+                            !self.verify_mode,
+                            |this, _, _, cx| this.set_mode(false, cx),
+                            cx,
+                        ))
+                        .child(button(
+                            "transfer-mode-verify",
+                            "Verify only",
+                            p,
+                            self.verify_mode,
+                            |this, _, _, cx| this.set_mode(true, cx),
+                            cx,
+                        ))
+                    }),
+            )
+            .child(
+                div()
                     .id("transfer-scroll")
                     .flex_1()
                     .min_h_0()
@@ -831,18 +1024,23 @@ impl Render for TransferWindow {
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .child(label(footer, p.muted).flex_1().min_w_0())
-                    .when(running.is_some() && !cancelling, |row| {
-                        row.child(button(
-                            "transfer-cancel",
-                            "Cancel",
-                            p,
-                            false,
-                            |this, _, _, cx| this.cancel(cx),
-                            cx,
-                        ))
-                    })
                     .when(
-                        !self.busy()
+                        (running.is_some() && !cancelling)
+                            || (self.verify_job.is_some() && !verify_cancelling),
+                        |row| {
+                            row.child(button(
+                                "transfer-cancel",
+                                "Cancel",
+                                p,
+                                false,
+                                |this, _, _, cx| this.cancel(cx),
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(
+                        !self.verify_mode
+                            && !self.busy()
                             && !self.files.is_empty()
                             && self.directory.is_some()
                             && self.reviewed.is_none(),
@@ -857,16 +1055,34 @@ impl Render for TransferWindow {
                             ))
                         },
                     )
-                    .when(!self.busy() && self.reviewed.is_some(), |row| {
-                        row.child(button(
-                            "transfer-start",
-                            "Copy & verify",
-                            p,
-                            true,
-                            |this, _, _, cx| this.start(cx),
-                            cx,
-                        ))
-                    }),
+                    .when(
+                        !self.verify_mode && !self.busy() && self.reviewed.is_some(),
+                        |row| {
+                            row.child(button(
+                                "transfer-start",
+                                "Copy & verify",
+                                p,
+                                true,
+                                |this, _, _, cx| this.start(cx),
+                                cx,
+                            ))
+                        },
+                    )
+                    .when(
+                        self.verify_mode
+                            && !self.busy()
+                            && self.verify_paths.iter().all(Option::is_some),
+                        |row| {
+                            row.child(button(
+                                "transfer-verify-start",
+                                "Verify files",
+                                p,
+                                true,
+                                |this, _, _, cx| this.run_verify(cx),
+                                cx,
+                            ))
+                        },
+                    ),
             )
     }
 }
