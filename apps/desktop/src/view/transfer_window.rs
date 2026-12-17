@@ -145,6 +145,15 @@ fn append_selection(
     Ok(merged)
 }
 
+fn remove_source(current: &mut Vec<PathBuf>, chosen: &Path) -> bool {
+    if let Some(index) = current.iter().position(|path| path == chosen) {
+        current.remove(index);
+        true
+    } else {
+        false
+    }
+}
+
 struct TransferWindow {
     files: Vec<PathBuf>,
     directory: Option<PathBuf>,
@@ -253,6 +262,7 @@ impl TransferWindow {
                         this.details = true;
                     }
                     Err(error) => {
+                        this.details = true;
                         this.notice = Some(format!(
                             "Nothing copied. Review failed: {}",
                             typography::path_label(Path::new(&error.to_string()))
@@ -345,7 +355,7 @@ impl TransferWindow {
 }
 
 fn button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     text: &'static str,
     p: Palette,
     primary: bool,
@@ -650,7 +660,28 @@ impl Render for TransferWindow {
                 self.files
                     .iter()
                     .enumerate()
-                    .map(|(index, path)| file_row(index, path, "Selected", None, p))
+                    .map(|(index, path)| {
+                        let path_to_remove = path.clone();
+                        file_row(index, path, "Selected", None, p).when(!self.busy(), |row| {
+                            row.child(button(
+                                ("transfer-remove-source", index),
+                                "Remove",
+                                p,
+                                false,
+                                move |this, _, _, cx| {
+                                    if !this.busy()
+                                        && remove_source(&mut this.files, &path_to_remove)
+                                    {
+                                        this.notice = None;
+                                        this.reset_review();
+                                        this.details = !this.files.is_empty();
+                                        cx.notify();
+                                    }
+                                },
+                                cx,
+                            ))
+                        })
+                    })
                     .collect()
             };
             if self.details {
@@ -861,6 +892,16 @@ mod tests {
             append_selection(&full, vec![PathBuf::from("0")]).unwrap(),
             full
         );
+    }
+
+    #[test]
+    fn removing_one_source_keeps_other_entries_and_their_order() {
+        let mut sources = ["one", "folder", "folder/child", "two"]
+            .map(PathBuf::from)
+            .to_vec();
+        assert!(remove_source(&mut sources, Path::new("folder")));
+        assert_eq!(sources, ["one", "folder/child", "two"].map(PathBuf::from));
+        assert!(!remove_source(&mut sources, Path::new("folder")));
     }
 
     #[cfg(unix)]
