@@ -43,6 +43,17 @@ Locally run `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `ca
 See [offline signed release verification](release-verification.md) for the release trust contract and synthetic Linux candidate tests. The Linux package producer binds the exact committed Cargo.lock into BUILD-INFO.txt, and its independent consumer checks that binding against the committed lockfile before recording the verified inventory digest for later review. The digest is not signing or provenance attestation; unsigned CI dry runs do not satisfy the release trust contract.
 
 
+### Optional CircleCI desktop smoke
+
+When GitHub-hosted tests aren't being used, run the experimental branch's
+CircleCI pipeline with `run_desktop_smoke_linux=true` and the other manual
+workflow parameters false. Check that the configuration and checkout branches
+both point to the intended experimental revision. The Linux job builds that
+revision and runs the Explorer/Properties, Verify, and Cut/undo fixtures on
+private X11 displays. It reports the three paths separately and keeps only
+synthetic screenshots. This is not a package, upgrade, or Windows/macOS GUI
+check; it does not replace the required release checks.
+
 ### Linux compilation caches
 
 The optimized Linux job restores Cargo's locked download cache from the native

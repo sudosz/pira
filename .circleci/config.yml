@@ -40,13 +40,24 @@ jobs:
             umask 077
             unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
             mkdir -p /tmp/pira-smoke-artifacts
-            xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
+            outcome=0
+            if ! xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
               python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
-                --screenshots /tmp/pira-smoke-artifacts/explorer
-            /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
-              --screenshots /tmp/pira-smoke-artifacts/verify
-            /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
-              --cut --screenshots /tmp/pira-smoke-artifacts/cut
+                --screenshots /tmp/pira-smoke-artifacts/explorer; then
+              echo 'Explorer and Properties did not pass.'
+              outcome=1
+            fi
+            if ! /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+                --screenshots /tmp/pira-smoke-artifacts/verify; then
+              echo 'Transfer Verify did not pass.'
+              outcome=1
+            fi
+            if ! /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+                --cut --screenshots /tmp/pira-smoke-artifacts/cut; then
+              echo 'Transfer Cut and undo did not pass.'
+              outcome=1
+            fi
+            exit "$outcome"
       - store_artifacts:
           path: /tmp/pira-smoke-artifacts
           destination: desktop-smoke
