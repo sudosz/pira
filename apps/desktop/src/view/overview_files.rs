@@ -1,13 +1,10 @@
 use super::{
-    FullPathTip, Palette, action, file_details, file_row, heading, label, panel, scan_coverage,
+    FullPathTip, Palette, action, file_properties, file_row, heading, label, panel, scan_coverage,
     table_header,
 };
 #[cfg(target_os = "linux")]
 use crate::workspace::Page;
-use crate::{
-    table_order, typography,
-    workspace::{FileInspection, Workspace},
-};
+use crate::{table_order, typography, workspace::Workspace};
 use gpui::{Anchor, Context, Div, Edges, Role, anchored, canvas, div, point, prelude::*, px, rgb};
 use pira_core::scan::{Entry, Scan};
 #[cfg(target_os = "linux")]
@@ -15,18 +12,9 @@ use std::path::{Path, PathBuf};
 
 const MENU_SIZE: f32 = 32.;
 
-pub(super) fn largest(
-    this: &Workspace,
-    scan: &Scan,
-    p: Palette,
-    compact: bool,
-    cx: &Context<Workspace>,
-) -> Div {
+pub(super) fn largest(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
     panel(p)
         .child(heading("Largest files", p))
-        .when_some(this.file_inspection.as_ref(), |section, details| {
-            section.child(file_details(this, details, p, compact, cx))
-        })
         .child(table_header(p).child(div().w(px(MENU_SIZE)).flex_none()))
         .children(scan.files.iter().take(5).enumerate().map(|(index, entry)| {
             file_row(
@@ -105,6 +93,7 @@ fn options(
 
     let to_inspect = entry.clone();
     let to_reveal = entry.path.clone();
+    let to_copy = entry.path.clone();
     let menu = div()
         .id("largest-file-actions")
         .block_mouse_except_scroll()
@@ -120,22 +109,32 @@ fn options(
         .shadow_md()
         .child(action(
             "largest-file-inspect",
-            "Inspect",
+            "Properties",
             p,
             false,
             move |this, _, window, cx| {
                 let return_focus = this.largest_file_menu.take().and_then(|(_, focus)| focus);
-                this.file_inspection = Some(FileInspection {
-                    entry: to_inspect.clone(),
-                    return_focus,
-                    copied: false,
-                });
-                this.inspector_epoch = this.inspector_epoch.wrapping_add(1);
-                window.focus(&this.inspector_close_focus, cx);
-                cx.notify();
+                file_properties::open(this, to_inspect.clone(), return_focus, window, cx);
             },
             cx,
         ))
+        .when(file_properties::can_copy(&to_copy), |menu| {
+            menu.child(action(
+                "largest-file-copy-path",
+                "Copy path",
+                p,
+                false,
+                move |this, _, window, cx| {
+                    let previous = this.largest_file_menu.take().and_then(|(_, focus)| focus);
+                    if file_properties::copy_path(&to_copy, cx) {
+                        this.message = "File path copied.".into();
+                    }
+                    window.focus(previous.as_ref().unwrap_or(&this.focus), cx);
+                    cx.notify();
+                },
+                cx,
+            ))
+        })
         .child(action(
             "largest-file-reveal",
             "Show in file manager",

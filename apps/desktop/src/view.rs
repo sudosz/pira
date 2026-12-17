@@ -2,6 +2,7 @@ mod appearance_controls;
 mod cleanup_panel;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
+mod file_properties;
 mod health_capacity;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
@@ -23,7 +24,7 @@ use crate::{
     folders::FolderStep,
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
-    workspace::{FileInspection, Page, Workspace, catalog_clipboard_path},
+    workspace::{Page, Workspace, catalog_clipboard_path},
 };
 use gpui::{
     Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
@@ -359,6 +360,22 @@ fn table_header(p: Palette) -> Div {
         )
 }
 
+fn indexed_modified(secs: Option<u64>) -> String {
+    secs.and_then(|value| i64::try_from(value).ok())
+        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
+        .map_or_else(
+            || "Unavailable".into(),
+            |value| {
+                format!(
+                    "{} {:02}:{:02} UTC",
+                    value.date(),
+                    value.hour(),
+                    value.minute()
+                )
+            },
+        )
+}
+
 fn file_details_button(
     entry: &Entry,
     selected: bool,
@@ -371,6 +388,8 @@ fn file_details_button(
     let entry = entry.clone();
     div()
         .id(("file-details", id))
+        .role(gpui::Role::Button)
+        .aria_label("File properties")
         .tab_index(0)
         .w(px(32.))
         .h(px(30.))
@@ -390,20 +409,13 @@ fn file_details_button(
         .focus_visible(move |s| s.border_color(rgb(p.focus)))
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
-                value: "File details".into(),
+                value: "File properties".into(),
                 palette: p,
             })
             .into()
         })
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.file_inspection = Some(FileInspection {
-                entry: entry.clone(),
-                return_focus: window.focused(cx),
-                copied: false,
-            });
-            this.inspector_epoch = this.inspector_epoch.wrapping_add(1);
-            window.focus(&this.inspector_close_focus, cx);
-            cx.notify();
+            file_properties::open(this, entry.clone(), window.focused(cx), window, cx);
         }))
         .child(
             div()
@@ -2872,128 +2884,6 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
         })
 }
 
-fn close_file_details(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if let Some(details) = this.file_inspection.take() {
-        window.focus(details.return_focus.as_ref().unwrap_or(&this.focus), cx);
-        cx.notify();
-    }
-}
-
-fn indexed_modified(secs: Option<u64>) -> String {
-    secs.and_then(|value| i64::try_from(value).ok())
-        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
-        .map_or_else(
-            || "Unavailable".into(),
-            |value| {
-                format!(
-                    "{} {:02}:{:02} UTC",
-                    value.date(),
-                    value.hour(),
-                    value.minute()
-                )
-            },
-        )
-}
-
-fn file_details(
-    this: &Workspace,
-    details: &FileInspection,
-    p: Palette,
-    compact: bool,
-    cx: &Context<Workspace>,
-) -> impl IntoElement {
-    let entry = &details.entry;
-    let clipboard_path = entry.path.to_str().map(str::to_owned);
-    let metadata = |name, value: String| {
-        div().flex_1().min_w_0().child(label(name, p.dim)).child(
-            label(value, p.text)
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_features(typography::tabular()),
-        )
-    };
-    let close = div()
-        .id("close-file-details")
-        .track_focus(&this.inspector_close_focus)
-        .tab_index(0)
-        .border_1()
-        .border_color(transparent_black())
-        .focus_visible(move |s| s.border_color(rgb(p.focus)))
-        .hover(move |s| s.bg(rgb(p.active)))
-        .cursor_pointer()
-        .rounded(px(6.))
-        .px_3()
-        .py_1()
-        .text_size(px(13.))
-        .on_click(cx.listener(|this, _, window, cx| close_file_details(this, window, cx)))
-        .child("Close");
-    panel(p)
-        .id("file-inspector")
-        .gap_2()
-        .when(compact, |panel| panel.p_2().gap_1())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(reveal(
-                    heading("File details", p),
-                    ("file-inspector-heading", this.inspector_epoch),
-                    this.motion && !cx.reduce_motion(),
-                    150,
-                    4.0,
-                ))
-                .child(close),
-        )
-        .child(label(
-            "From last scan · category based on extension",
-            p.muted,
-        ))
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(path_cell(&entry.path, p))
-                .when_some(clipboard_path, |row, value| {
-                    row.child(action(
-                        "copy-inspected-path",
-                        if details.copied {
-                            "Copied"
-                        } else {
-                            "Copy path"
-                        },
-                        p,
-                        false,
-                        move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                            if let Some(details) = this.file_inspection.as_mut() {
-                                details.copied = true;
-                            }
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                }),
-        )
-        .child(
-            div()
-                .flex()
-                .gap_3()
-                .child(metadata(
-                    "Category",
-                    table_order::category_label(entry.category).to_owned(),
-                ))
-                .child(metadata("Logical size", format!("{} bytes", entry.bytes)))
-                .child(metadata(
-                    "Allocated on disk",
-                    entry
-                        .allocated
-                        .map_or_else(|| "Unavailable".into(), human_bytes),
-                ))
-                .child(metadata("Modified", indexed_modified(entry.modified_secs))),
-        )
-}
-
 fn sort_header<C: Copy + Eq + 'static>(
     columns: [(C, &'static str, Option<f32>); 3],
     id: &'static str,
@@ -3670,7 +3560,7 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
-                    body = body.child(overview_files::largest(self, s, p, compact, cx));
+                    body = body.child(overview_files::largest(self, s, p, cx));
                     body = body.children(overview_files::coverage_footer(self, s, p, cx));
                 } else {
                     body = body.child(empty(
@@ -3683,9 +3573,6 @@ impl Render for Workspace {
                 if let Some(s) = &self.scan {
                     if let Some(warning) = scan_coverage(s, p, false) {
                         body = body.child(warning);
-                    }
-                    if let Some(details) = &self.file_inspection {
-                        body = body.child(file_details(self, details, p, compact, cx));
                     }
                     let count = self.visible_file_count(s);
                     let filtered = self.matched_files.is_some() || self.filter_pending;
@@ -4050,22 +3937,18 @@ impl Render for Workspace {
             }))
             .key_context(if trash_open {
                 "PiraOverviewTrash"
-            } else {
-                match (
-                    self.page == Page::Files && self.scan.is_some(),
-                    self.categories_open,
-                    self.file_inspection.is_some(),
-                ) {
-                    (true, true, true) => "Pira PiraFiles CategoryChooser FileDetails",
-                    (true, true, false) => "Pira PiraFiles CategoryChooser",
-                    (true, false, true) => "Pira PiraFiles FileDetails",
-                    (true, false, false) => "Pira PiraFiles",
-                    _ if self.page == Page::Overview && self.file_inspection.is_some() => {
-                        "Pira PiraOverview FileDetails"
-                    }
-                    _ if self.page == Page::Overview => "Pira PiraOverview",
-                    _ => "Pira",
+            } else if self.file_inspection.is_some() {
+                "Pira FileDetails"
+            } else if self.page == Page::Files && self.scan.is_some() {
+                if self.categories_open {
+                    "Pira PiraFiles CategoryChooser"
+                } else {
+                    "Pira PiraFiles"
                 }
+            } else if self.page == Page::Overview {
+                "Pira PiraOverview"
+            } else {
+                "Pira"
             })
             .on_action(cx.listener(|this, _: &GoToParentChart, window, cx| {
                 crate::folder_rings::drill_up(this, window, cx);
@@ -4088,13 +3971,16 @@ impl Render for Workspace {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseFileDetails, window, cx| {
-                close_file_details(this, window, cx)
+                file_properties::close(this, window, cx)
             }))
             .track_focus(&self.focus)
             .tab_group()
             .tab_stop(false)
             .on_action(cx.listener(|this, _: &NextControl, window, cx| {
-                if this.add_server_open() {
+                if this.file_inspection.is_some() {
+                    cx.stop_propagation();
+                    file_properties::cycle_focus(this, false, window, cx);
+                } else if this.add_server_open() {
                     cx.stop_propagation();
                     this.focus_add_server_control(false, window, cx);
                 } else {
@@ -4102,7 +3988,10 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
-                if this.add_server_open() {
+                if this.file_inspection.is_some() {
+                    cx.stop_propagation();
+                    file_properties::cycle_focus(this, true, window, cx);
+                } else if this.add_server_open() {
                     cx.stop_propagation();
                     this.focus_add_server_control(true, window, cx);
                 } else {
@@ -4159,6 +4048,15 @@ impl Render for Workspace {
                             )),
                     ),
             )
+            .when_some(self.file_inspection.as_ref(), |root, details| {
+                root.child(file_properties::dialog(
+                    self,
+                    details,
+                    viewport.height,
+                    p,
+                    cx,
+                ))
+            })
             .when(self.add_server_open(), |root| {
                 root.child(remote_panel::add_server_dialog(
                     self,
@@ -4176,18 +4074,5 @@ impl Render for Workspace {
                 root.child(overview_delete::dialog(self, viewport.height, p, cx))
             });
         rendered
-    }
-}
-
-#[cfg(test)]
-mod file_detail_tests {
-    use super::indexed_modified;
-
-    #[test]
-    fn indexed_modification_is_utc_or_unavailable() {
-        assert_eq!(indexed_modified(Some(0)), "1970-01-01 00:00 UTC");
-        assert_eq!(indexed_modified(Some(1712345678)), "2024-04-05 19:34 UTC");
-        assert_eq!(indexed_modified(Some(u64::MAX)), "Unavailable");
-        assert_eq!(indexed_modified(None), "Unavailable");
     }
 }

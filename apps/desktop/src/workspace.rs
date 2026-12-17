@@ -76,10 +76,17 @@ impl Page {
         }
     }
 }
+pub enum FilePreview {
+    Idle,
+    Loading,
+    Finished(Result<pira_core::file_preview::TextPreview, pira_core::file_preview::Unavailable>),
+}
+
 pub struct FileInspection {
     pub entry: Entry,
     pub return_focus: Option<FocusHandle>,
     pub copied: bool,
+    pub preview: FilePreview,
 }
 
 #[derive(Clone)]
@@ -229,6 +236,8 @@ pub struct Workspace {
     #[cfg(target_os = "linux")]
     pub overview_delete_action_focus: FocusHandle,
     pub inspector_close_focus: FocusHandle,
+    pub inspector_copy_focus: FocusHandle,
+    pub inspector_preview_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
     pub remote: crate::remote_browser::RemoteBrowser,
@@ -366,6 +375,8 @@ impl Workspace {
             #[cfg(target_os = "linux")]
             overview_delete_action_focus: cx.focus_handle(),
             inspector_close_focus: cx.focus_handle(),
+            inspector_copy_focus: cx.focus_handle(),
+            inspector_preview_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
             remote: crate::remote_browser::RemoteBrowser::new(dark, cx),
