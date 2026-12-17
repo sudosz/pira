@@ -59,7 +59,13 @@ check the exact path, type the displayed phrase and confirm. It never becomes
 a fallback for an unsupported Trash move. Pira checks a private, recoverable
 staging location before final removal; this is permanent file removal, not
 secure wiping. If Pira reports uncertainty, inspect the provided recovery
-location rather than retrying. Rescan to refresh the Overview after a move.
+location rather than retrying. On Linux, run
+`pira inspect-permanent-delete /absolute/path/to/intent.json` with that exact
+journal to check whether the staged name is present and whether the original
+name is occupied. A matching device, inode and size do not prove the bytes
+are unchanged; a missing payload does not prove it was erased. Inspection
+does not restore files or resume deletion. Rescan to refresh the Overview
+after a move.
 
 ### Copy selected files without overwriting
 
@@ -422,7 +428,7 @@ limits as Organizer apply; hidden folders, `target` directories and Python
 bytecode are excluded. The file moves into the private journal on the same
 filesystem, reclaiming **0 bytes**. Inspect the saved receipt to see its actual
 state and the held path. Restoration requires a fresh review and never replaces
-another item. Pira performs no purge or permanent deletion.
+another item. The hold workflow never purges or permanently deletes files.
 
 On Linux desktop, **Cleanup → Hold a file** opens the same one-file workflow,
 separate from read-only suggestions. Copy the receipt ID during review. Later,

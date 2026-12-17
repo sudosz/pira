@@ -1,3 +1,4 @@
+pub(crate) mod inspect;
 use super::{Dir, Stamp, absolute, invalid};
 use crate::permanent_delete::{EraseOutcome, RestoreOutcome, Review, StageOutcome, Staged};
 use rustix::fs::{

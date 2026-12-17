@@ -127,3 +127,37 @@ pub fn restore(staged: &Staged) -> io::Result<RestoreOutcome> {
         unsupported()
     }
 }
+
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayloadState {
+    /// Device, inode and size match. Does not verify payload bytes.
+    RecordedMetadataMatches,
+    /// The name is occupied, but the payload could not be matched.
+    Unverified,
+    /// No payload appeared at inspection. This does not prove erasure.
+    Missing,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct Inspection {
+    pub journal: PathBuf,
+    pub original_path: PathBuf,
+    pub payload_path: PathBuf,
+    pub logical_bytes: u64,
+    pub payload_state: PayloadState,
+    pub original_name_occupied: bool,
+    pub erase_request_present: bool,
+    pub can_resume_erasure: bool,
+}
+
+/// Inspect one explicit recovery journal. Does not authorize or change any file.
+pub fn inspect(journal: &Path) -> io::Result<Inspection> {
+    #[cfg(target_os = "linux")]
+    return crate::home_trash::linux::permanent::inspect::inspect(journal);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = journal;
+        unsupported()
+    }
+}

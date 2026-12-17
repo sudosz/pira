@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, health_status, history, organize, packages, plan, providers, python_cache,
-    remote,
+    compare, duplicate, health_status, history, organize, packages, permanent_delete, plan,
+    providers, python_cache, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -122,6 +122,8 @@ enum Command {
     },
     /// Inspect one Cargo quarantine receipt without moving anything (Linux).
     InspectCargoQuarantine { project: PathBuf, receipt: String },
+    /// Inspect one Permanent Delete recovery journal; no writes or erasure (Linux).
+    InspectPermanentDelete { journal: PathBuf },
     /// Restore one quarantined Cargo file without replacing a newer file (Linux).
     RestoreCargo { project: PathBuf, receipt: String },
     /// Inspect one timestamp-based CPython cache and its companion source, without changing either (Linux).
@@ -710,6 +712,9 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => cargo_cleanup::quarantine(&project, &name, approve.as_deref())?,
         Command::InspectCargoQuarantine { project, receipt } => {
             cargo_cleanup::inspect(&project, &receipt)?
+        }
+        Command::InspectPermanentDelete { journal } => {
+            serde_json::to_value(permanent_delete::inspect(&journal)?)?
         }
         Command::RestoreCargo { project, receipt } => cargo_cleanup::restore(&project, &receipt)?,
         Command::ReviewPythonCache {

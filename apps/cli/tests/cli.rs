@@ -1587,3 +1587,63 @@ printf '%s\n' '[{"Path":"sample.bin","Name":"sample.bin","IsDir":false,"Size":37
     );
     assert!(!marker.exists());
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_inspects_a_staged_permanent_delete_without_changing_payload_or_journal() {
+    use pira_core::permanent_delete as erase;
+    use serde_json::Value;
+    let fixture = tempfile::tempdir_in(std::env::current_dir().unwrap()).unwrap();
+    let original = fixture.path().join("reviewed.txt");
+    fs::write(&original, b"fixture only").unwrap();
+    let review = erase::review(&original).unwrap();
+    let erase::StageOutcome::Staged(staged) = erase::stage(
+        &review,
+        review.typed_filename(),
+        review.confirmation_token(),
+    )
+    .unwrap() else {
+        panic!("expected verified stage")
+    };
+    let journal = staged.journal();
+    let current_journal = fs::read(journal).unwrap();
+    let inspect = || json(run(&["inspect-permanent-delete", path(journal)]));
+    let report = inspect();
+    assert_eq!(report["original_path"], path(&original));
+    assert_eq!(report["payload_state"], "recorded_metadata_matches");
+    assert_eq!(report["logical_bytes"], 12);
+    assert_eq!(report["original_name_occupied"], false);
+    assert_eq!(report["can_resume_erasure"], false);
+    assert_eq!(report["erase_request_present"], false);
+    let payload = Path::new(report["payload_path"].as_str().unwrap());
+    assert_eq!(fs::read(payload).unwrap(), b"fixture only");
+    assert_eq!(fs::read(journal).unwrap(), current_journal);
+
+    let parked = payload.with_file_name("preserved-fixture-payload");
+    fs::rename(payload, &parked).unwrap();
+    assert_eq!(inspect()["payload_state"], "missing");
+    assert_eq!(fs::read(&parked).unwrap(), b"fixture only");
+    std::os::unix::fs::symlink(&parked, payload).unwrap();
+    assert_eq!(inspect()["payload_state"], "unverified");
+    fs::remove_file(payload).unwrap();
+    fs::rename(parked, payload).unwrap();
+    fs::write(&original, b"new occupant").unwrap();
+    assert_eq!(inspect()["original_name_occupied"], true);
+    assert_eq!(fs::read(&original).unwrap(), b"new occupant");
+
+    let mut invalid: Value = serde_json::from_slice(&current_journal).unwrap();
+    invalid["original_path"] = "/outside/a-file.json".into();
+    fs::write(journal, serde_json::to_vec(&invalid).unwrap()).unwrap();
+    assert!(
+        !run(&["inspect-permanent-delete", path(journal)])
+            .status
+            .success()
+    );
+    fs::write(journal, vec![b' '; 8193]).unwrap();
+    assert!(
+        !run(&["inspect-permanent-delete", path(journal)])
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(payload).unwrap(), b"fixture only");
+}
