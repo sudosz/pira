@@ -308,6 +308,50 @@ fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
 }
 
 fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {
+    file_row_with_name(path_cell(path, p), kind, bytes, p)
+}
+
+fn explorer_name_cell(path: &Path, p: Palette) -> impl IntoElement {
+    let mut hash = DefaultHasher::new();
+    path.hash(&mut hash);
+    let item = hash.finish() as usize;
+    let full = typography::path_label(path);
+    let name = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    div()
+        .id(("explorer-name", item))
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap_3()
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: full.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .child(
+            label(name, p.text)
+                .text_size(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .min_w_0()
+                .when(parent.is_some(), |name| name.max_w(relative(0.70)))
+                .truncate(),
+        )
+        .when_some(parent, |cell, path| {
+            cell.child(
+                label(typography::path_label(path), p.dim)
+                    .min_w_0()
+                    .truncate(),
+            )
+        })
+}
+
+fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palette) -> Div {
     div()
         .w_full()
         .flex()
@@ -316,7 +360,7 @@ fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {
         .h(px(38.))
         .border_b_1()
         .border_color(rgb(p.border))
-        .child(path_cell(path, p))
+        .child(name)
         .child(
             div()
                 .w(px(105.))
@@ -3654,8 +3698,11 @@ impl Render for Workspace {
                                                         }
                                                         let e = this.visible_file_index(row - folders)
                                                             .and_then(|index| s.files.get(index))?;
-                                                        Some(file_row(
-                                                            e.path.strip_prefix(&s.root).unwrap_or(&e.path),
+                                                        Some(file_row_with_name(
+                                                            explorer_name_cell(
+                                                                e.path.strip_prefix(&s.root).unwrap_or(&e.path),
+                                                                p,
+                                                            ),
                                                             table_order::category_label(e.category).to_owned(),
                                                             e.bytes,
                                                             p,
