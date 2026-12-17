@@ -36,7 +36,7 @@ pub enum Outcome {
 }
 
 #[cfg(target_os = "linux")]
-mod linux;
+pub(crate) mod linux;
 
 pub fn review(path: &Path) -> io::Result<Review> {
     #[cfg(target_os = "linux")]

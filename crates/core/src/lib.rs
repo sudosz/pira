@@ -14,6 +14,7 @@ pub mod home_trash;
 pub mod macos_health;
 pub mod organize;
 pub mod packages;
+pub mod permanent_delete;
 pub mod plan;
 pub mod providers;
 pub mod python_cache;

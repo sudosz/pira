@@ -1,3 +1,4 @@
+pub(crate) mod permanent;
 use super::{Outcome, Review};
 use rustix::fs::{
     AtFlags, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags, flock, fstatfs, openat2,
@@ -47,7 +48,7 @@ fn euid() -> u32 {
     rustix::process::geteuid().as_raw()
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Stamp {
     dev: u64,
     ino: u64,
