@@ -200,6 +200,11 @@ a newer snapshot can be incomplete. Keep a known-good backup until you verify
 that the newer one restores everything you need. Run the preview when the
 repository is idle so its view is current.
 
+For a layered policy, add `--keep-daily 7 --keep-weekly 4 --keep-monthly 12`.
+The preview keeps the newest snapshots required by any selected rule. It only
+counts calendar periods with snapshots, using restic's calendar rules; a snapshot
+is not marked for removal just because it falls outside the daily window.
+
 In **Backups**, select **Schedule preview** and enter a time, fixed UTC offset,
 and weekdays to see seven future runs in both local time and UTC. This does not
 require a repository and does not start a backup or configure a timer. For the

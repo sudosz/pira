@@ -406,6 +406,15 @@ enum BackupAction {
         /// Keep the newest N snapshots in each host and source-path group.
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         keep_last: u16,
+        /// Also keep the newest snapshot in each of N days with snapshots.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        keep_daily: Option<u16>,
+        /// Also keep the newest snapshot in each of N weeks with snapshots.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        keep_weekly: Option<u16>,
+        /// Also keep the newest snapshot in each of N months with snapshots.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        keep_monthly: Option<u16>,
     },
     Check,
     Restore {
@@ -908,11 +917,17 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 BackupAction::Init => backup::Operation::Init,
                 BackupAction::Create { source } => backup::Operation::Create(source),
                 BackupAction::List => backup::Operation::List,
-                BackupAction::RetentionPreview { keep_last } => {
-                    backup::Operation::RetentionPreview {
-                        keep_last: *keep_last,
-                    }
-                }
+                BackupAction::RetentionPreview {
+                    keep_last,
+                    keep_daily,
+                    keep_weekly,
+                    keep_monthly,
+                } => backup::Operation::RetentionPolicyPreview(backup::RetentionPolicy {
+                    keep_last: *keep_last,
+                    keep_daily: *keep_daily,
+                    keep_weekly: *keep_weekly,
+                    keep_monthly: *keep_monthly,
+                }),
                 BackupAction::Check => backup::Operation::Check,
                 BackupAction::Restore {
                     snapshot,

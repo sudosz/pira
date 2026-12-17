@@ -21,11 +21,31 @@ pub enum Operation<'a> {
     RetentionPreview {
         keep_last: u16,
     },
+    RetentionPolicyPreview(RetentionPolicy),
     Check,
     Restore {
         snapshot: &'a str,
         destination: &'a Path,
     },
+}
+
+/// Keep the newest snapshots plus the newest snapshot in selected calendar periods.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RetentionPolicy {
+    pub keep_last: u16,
+    pub keep_daily: Option<u16>,
+    pub keep_weekly: Option<u16>,
+    pub keep_monthly: Option<u16>,
+}
+
+impl RetentionPolicy {
+    fn periods(self) -> [(&'static str, Option<u16>); 3] {
+        [
+            ("--keep-daily", self.keep_daily),
+            ("--keep-weekly", self.keep_weekly),
+            ("--keep-monthly", self.keep_monthly),
+        ]
+    }
 }
 
 /// A failed operation that may have left real data behind. Neither case is success.
@@ -218,7 +238,14 @@ fn preview_output(mut command: Command, limit: Duration) -> io::Result<Vec<u8>> 
     result
 }
 
-fn retention_report(bytes: &[u8], keep_last: u16) -> io::Result<Value> {
+fn retention_report(bytes: &[u8], policy: RetentionPolicy) -> io::Result<Value> {
+    let minimum = usize::from(policy.keep_last);
+    let maximum = minimum
+        + policy
+            .periods()
+            .into_iter()
+            .filter_map(|(_, count)| count.map(usize::from))
+            .sum::<usize>();
     fn malformed() -> io::Error {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -277,19 +304,55 @@ fn retention_report(bytes: &[u8], keep_last: u16) -> io::Result<Value> {
         };
         let keep = ids("keep")?;
         let candidates = ids("remove")?;
-        if keep.is_empty() || (!candidates.is_empty() && keep.len() != usize::from(keep_last)) {
+        if keep.is_empty()
+            || keep.len() > maximum
+            || (!candidates.is_empty() && keep.len() < minimum)
+        {
             return Err(malformed());
         }
         groups
             .push(json!({ "host": host, "paths": paths, "keep": keep, "candidates": candidates }));
     }
-    Ok(json!({
+    let mut report = json!({
         "mode": "retention-preview",
-        "keep_last": keep_last,
+        "keep_last": policy.keep_last,
         "group_by": ["host", "paths"],
         "recoverability_verification": "not_performed",
         "groups": groups
-    }))
+    });
+    for (flag, count) in policy.periods() {
+        if let Some(count) = count {
+            report[flag.trim_start_matches('-').replace('-', "_")] = json!(count);
+        }
+    }
+    Ok(report)
+}
+
+fn preview_retention(mut command: Command, policy: RetentionPolicy) -> io::Result<Value> {
+    if policy.keep_last == 0
+        || policy
+            .periods()
+            .into_iter()
+            .any(|(_, count)| count == Some(0))
+    {
+        return Err(invalid("retention rules must keep at least one snapshot"));
+    }
+    command
+        .args([
+            "--no-lock",
+            "forget",
+            "--dry-run",
+            "--group-by",
+            "host,paths",
+            "--keep-last",
+        ])
+        .arg(policy.keep_last.to_string());
+    for (flag, count) in policy.periods() {
+        if let Some(count) = count {
+            command.arg(flag).arg(count.to_string());
+        }
+    }
+    retention_report(&preview_output(command, Duration::from_secs(30))?, policy)
 }
 
 pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
@@ -320,25 +383,16 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
             command.arg("snapshots");
         }
         Operation::RetentionPreview { keep_last } => {
-            if keep_last == 0 {
-                return Err(invalid(
-                    "retention preview requires at least one kept snapshot",
-                ));
-            }
-            command
-                .args([
-                    "--no-lock",
-                    "forget",
-                    "--dry-run",
-                    "--group-by",
-                    "host,paths",
-                    "--keep-last",
-                ])
-                .arg(keep_last.to_string());
-            return retention_report(
-                &preview_output(command, Duration::from_secs(30))?,
-                keep_last,
+            return preview_retention(
+                command,
+                RetentionPolicy {
+                    keep_last,
+                    ..Default::default()
+                },
             );
+        }
+        Operation::RetentionPolicyPreview(policy) => {
+            return preview_retention(command, policy);
         }
         Operation::Check => {
             command.args(["check", "--read-data"]);
@@ -414,6 +468,13 @@ mod tests {
 mod retention_tests {
     use super::*;
 
+    fn keep(keep_last: u16) -> RetentionPolicy {
+        RetentionPolicy {
+            keep_last,
+            ..Default::default()
+        }
+    }
+
     #[test]
     fn retention_requires_exact_disjoint_ids_and_a_kept_snapshot() {
         let kept = "a".repeat(64);
@@ -425,7 +486,7 @@ mod retention_tests {
         };
         let encode = |value| serde_json::to_vec(&value).unwrap();
         let valid = encode(fixture(json!([{"id": old}])));
-        let result = retention_report(&valid, 1).unwrap();
+        let result = retention_report(&valid, keep(1)).unwrap();
         assert_eq!(result["groups"][0]["keep"], json!([kept]));
         assert_eq!(result["groups"][0]["candidates"], json!([old]));
         for invalid in [
@@ -437,14 +498,14 @@ mod retention_tests {
             b"not json".to_vec(),
         ] {
             assert_eq!(
-                retention_report(&invalid, 1).unwrap_err().kind(),
+                retention_report(&invalid, keep(1)).unwrap_err().kind(),
                 io::ErrorKind::InvalidData
             );
         }
-        assert!(retention_report(&valid, 2).is_err());
-        assert_eq!(retention_report(b"", 1).unwrap()["groups"], json!([]));
+        assert!(retention_report(&valid, keep(2)).is_err());
+        assert_eq!(retention_report(b"", keep(1)).unwrap()["groups"], json!([]));
         assert_eq!(
-            retention_report(&encode(fixture(Value::Null)), 3).unwrap()["groups"][0]["candidates"],
+            retention_report(&encode(fixture(Value::Null)), keep(3)).unwrap()["groups"][0]["candidates"],
             json!([])
         );
     }

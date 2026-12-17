@@ -378,6 +378,144 @@ fn cli_snapshot_rejects_non_utf8_output_without_creating_a_file() {
 
 #[test]
 #[ignore = "requires a restic executable on PATH"]
+fn cli_restic_round_trip_layered_retention_is_read_only() {
+    use serde_json::Value;
+
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("source");
+    let repo = area.path().join("repo");
+    let password = area.path().join("password");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&repo).unwrap();
+    fs::write(&password, b"fixture-only passphrase").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let backup = |action: &[&str]| {
+        let mut args = vec![
+            "backup",
+            "--repository",
+            path(&repo),
+            "--password-file",
+            path(&password),
+        ];
+        args.extend_from_slice(action);
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .args(args)
+            .env("TZ", "UTC")
+            .output()
+            .unwrap()
+    };
+    json(backup(&["init"]));
+
+    // Distinct fixtures for month, week, day, and multiple snapshots on the last day.
+    let times = [
+        "2024-01-03 12:00:00",
+        "2024-02-07 12:00:00",
+        "2024-04-01 12:00:00",
+        "2024-04-08 12:00:00",
+        "2024-04-09 10:00:00",
+        "2024-04-09 12:00:00",
+    ];
+    for time in times {
+        fs::write(source.join("content"), time).unwrap();
+        let mut command = Command::new("restic");
+        for (key, _) in std::env::vars_os() {
+            if key
+                .to_string_lossy()
+                .to_ascii_uppercase()
+                .starts_with("RESTIC_")
+            {
+                command.env_remove(key);
+            }
+        }
+        let result = command
+            .env("TZ", "UTC")
+            .args([
+                "--no-cache",
+                "--repo",
+                path(&repo),
+                "--password-file",
+                path(&password),
+                "backup",
+                "--host",
+                "fixture",
+                "--time",
+                time,
+                "--",
+                path(&source),
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+    let before = json(backup(&["list"]));
+    let snapshots = before.as_array().unwrap();
+    assert_eq!(snapshots.len(), times.len());
+    let id = |index: usize| {
+        let prefix = times[index].replace(' ', "T");
+        snapshots
+            .iter()
+            .find(|row| row["time"].as_str().unwrap().starts_with(&prefix))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+
+    let latest = json(backup(&["retention-preview", "--keep-last", "1"]));
+    assert_eq!(latest["groups"][0]["keep"], serde_json::json!([id(5)]));
+    assert_eq!(
+        latest["groups"][0]["candidates"].as_array().unwrap().len(),
+        5
+    );
+    assert!(latest.get("keep_daily").is_none());
+    let layered = json(backup(&[
+        "retention-preview",
+        "--keep-last",
+        "1",
+        "--keep-daily",
+        "2",
+        "--keep-weekly",
+        "2",
+        "--keep-monthly",
+        "3",
+    ]));
+    assert_eq!(layered["keep_daily"], 2);
+    assert_eq!(layered["keep_weekly"], 2);
+    assert_eq!(layered["keep_monthly"], 3);
+    assert_eq!(layered["recoverability_verification"], "not_performed");
+    let groups = layered["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let mut kept = groups[0]["keep"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .unwrap();
+    let mut expected = [id(0), id(1), id(2), id(3), id(5)];
+    kept.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(kept, expected);
+    assert_eq!(groups[0]["candidates"], serde_json::json!([id(4)]));
+    assert_eq!(json(backup(&["list"])), before);
+    assert!(fs::read_dir(repo.join("locks")).unwrap().next().is_none());
+
+    for flag in ["--keep-daily", "--keep-weekly", "--keep-monthly"] {
+        let invalid = backup(&["retention-preview", "--keep-last", "1", flag, "0"]);
+        assert!(!invalid.status.success());
+        assert!(invalid.stdout.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires a restic executable on PATH"]
 fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     let area = tempfile::tempdir().unwrap();
     let source = area.path().join("source");
