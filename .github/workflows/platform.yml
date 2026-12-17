@@ -92,7 +92,9 @@ jobs:
         run: |
           bash scripts/ci/linux-deps.sh explorer
           result="$RUNNER_TEMP/pira-explorer-smoke.log"
-          if xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop 2>&1 | tee "$result"; then
+          mkdir -p -- "$RUNNER_TEMP/pira-gui-evidence"
+          if xvfb-run -a -s '-screen 0 1280x960x24' python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
+            --screenshots "$RUNNER_TEMP/pira-gui-evidence/explorer" 2>&1 | tee "$result"; then
             echo 'Interactive Explorer smoke: passed' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'Interactive Explorer smoke: failed (see the named step)' >> "$GITHUB_STEP_SUMMARY"
@@ -127,7 +129,9 @@ jobs:
              ! /usr/bin/python3 -c 'from gi.repository import Gio, GLib'; then
             bash scripts/ci/linux-deps.sh transfer-verify
           fi
-          /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop
+          mkdir -p -- "$RUNNER_TEMP/pira-gui-evidence"
+          /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+            --screenshots "$RUNNER_TEMP/pira-gui-evidence/transfer"
       - name: Record actual Transfer Verify-only smoke result
         if: ${{ always() && steps.transfer_verify_smoke.outcome != 'skipped' && steps.transfer_verify_smoke.outcome != '' }}
         env:
@@ -139,6 +143,17 @@ jobs:
             echo 'Interactive Transfer Verify-only smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
             printf '::warning title=Transfer Verify-only smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
           fi
+      - name: Keep synthetic GUI fixture screenshots
+        if: ${{ always() && runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pira-linux-fixture-screens-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/pira-gui-evidence/explorer/*.png
+            ${{ runner.temp }}/pira-gui-evidence/transfer/*.png
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'
         env:
