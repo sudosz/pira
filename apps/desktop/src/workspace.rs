@@ -4,6 +4,7 @@ use crate::{
     file_filter,
     folders::{FolderStep, FolderTrail, Folders},
     search_input::SearchInput,
+    view::file_properties::FileInspection,
 };
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
@@ -15,7 +16,7 @@ use pira_core::{
     catalog,
     classify::Category,
     compare, duplicate, health, plan, providers,
-    scan::{Entry, Scan, ScanOptions},
+    scan::{Scan, ScanOptions},
 };
 use std::{
     path::{Path, PathBuf},
@@ -76,19 +77,6 @@ impl Page {
         }
     }
 }
-pub enum FilePreview {
-    Idle,
-    Loading,
-    Finished(Result<pira_core::file_preview::TextPreview, pira_core::file_preview::Unavailable>),
-}
-
-pub struct FileInspection {
-    pub entry: Entry,
-    pub return_focus: Option<FocusHandle>,
-    pub copied: bool,
-    pub preview: FilePreview,
-}
-
 #[derive(Clone)]
 pub enum RecoveryAction {
     Review(String),
@@ -238,6 +226,8 @@ pub struct Workspace {
     pub inspector_close_focus: FocusHandle,
     pub inspector_copy_focus: FocusHandle,
     pub inspector_preview_focus: FocusHandle,
+    pub inspector_tab_focus: [FocusHandle; 2],
+    pub folder_properties_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
     pub remote: crate::remote_browser::RemoteBrowser,
@@ -377,6 +367,8 @@ impl Workspace {
             inspector_close_focus: cx.focus_handle(),
             inspector_copy_focus: cx.focus_handle(),
             inspector_preview_focus: cx.focus_handle(),
+            inspector_tab_focus: [cx.focus_handle(), cx.focus_handle()],
+            folder_properties_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
             remote: crate::remote_browser::RemoteBrowser::new(dark, cx),

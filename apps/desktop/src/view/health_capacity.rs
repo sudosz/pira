@@ -12,7 +12,7 @@ fn usage(sample: &Capacity) -> Option<f32> {
     (sample.total_bytes > 0).then(|| used(sample) as f32 / sample.total_bytes as f32)
 }
 
-fn space_summary(sample: &Capacity, p: Palette) -> Div {
+pub(super) fn space_summary(sample: &Capacity, p: Palette) -> Div {
     let mut row = div().flex().flex_col().gap_2().child(
         div()
             .flex()

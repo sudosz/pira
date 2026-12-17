@@ -2,7 +2,7 @@ mod appearance_controls;
 mod cleanup_panel;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
-mod file_properties;
+pub(crate) mod file_properties;
 mod health_capacity;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
@@ -620,6 +620,7 @@ fn chart_breadcrumbs(
             .active(|style| style.opacity(0.72))
             .child(label("View files here", p.button_text).font_weight(FontWeight::SEMIBOLD)),
         )
+        .child(file_properties::folder_button(this, scope, p, cx))
 }
 
 // The chart deliberately summarizes small/zero-byte branches. Keep those
@@ -2645,17 +2646,19 @@ fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
 
 fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let Some(path) = &this.folder_path else {
-        return folder_toolbar(this, p, cx).child(action(
-            "browse-folders",
-            "Browse folders",
-            p,
-            false,
-            |this, _, window, cx| {
-                window.focus(&this.focus, cx);
-                this.set_files_folder(Some(Default::default()), cx);
-            },
-            cx,
-        ));
+        return folder_toolbar(this, p, cx)
+            .child(action(
+                "browse-folders",
+                "Browse folders",
+                p,
+                false,
+                |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.set_files_folder(Some(Default::default()), cx);
+                },
+                cx,
+            ))
+            .child(file_properties::folder_button(this, Path::new(""), p, cx));
     };
     let current = if path.as_os_str().is_empty() {
         "Scanned root".into()
@@ -2716,7 +2719,8 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                         cx,
                     ))
                 })
-                .child(label(current, p.text).min_w_0().truncate()),
+                .child(label(current, p.text).min_w_0().truncate())
+                .child(file_properties::folder_button(this, path, p, cx)),
         )
         .when(children > 0, |browser| {
             browser.child(
@@ -3671,7 +3675,7 @@ impl Render for Workspace {
                                                             this.file_inspection
                                                                 .as_ref()
                                                                 .is_some_and(|d| {
-                                                                    d.entry.path == e.path
+                                                                    d.item.path() == e.path
                                                                 }),
                                                             p,
                                                             cx,

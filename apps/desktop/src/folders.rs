@@ -91,6 +91,8 @@ pub struct Folder {
     pub files: Vec<usize>,
     pub direct: SizeSummary,
     pub total: SizeSummary,
+    /// Descendant branches in this index; empty/unseen folders are not included.
+    pub descendants: u64,
     pub largest: Vec<(PathBuf, SizeSummary)>,
 }
 
@@ -158,8 +160,12 @@ impl Folders {
         }
         for path in paths.into_iter().rev() {
             let summary = folders[&path].total;
+            let descendants = folders[&path].descendants;
             if let Some(parent) = path.parent().and_then(|path| folders.get_mut(path)) {
                 parent.total.add(summary);
+                parent.descendants = parent
+                    .descendants
+                    .saturating_add(descendants.saturating_add(1));
                 let position = parent.largest.partition_point(|(other, size)| {
                     size.bytes > summary.bytes || (size.bytes == summary.bytes && other < &path)
                 });
@@ -202,6 +208,27 @@ mod tests {
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn descendant_counts_are_exact_for_indexed_branches_and_skip_empty_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("آزمایش");
+        let b = a.join("B");
+        let c = dir.path().join("C");
+        fs::create_dir_all(&b).unwrap();
+        fs::create_dir(&c).unwrap();
+        fs::create_dir(dir.path().join("empty")).unwrap();
+        fs::write(b.join("one.txt"), "hello").unwrap();
+        fs::write(c.join("two.txt"), "goodbye").unwrap();
+        let scan = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let index = Folders::from_scan(&scan);
+        assert_eq!(index.get(Path::new("")).unwrap().descendants, 3);
+        let a = index.get(Path::new("آزمایش")).unwrap();
+        assert_eq!(a.descendants, 1);
+        assert_eq!(a.total, SizeSummary { files: 1, bytes: 5 });
+        assert_eq!(index.get(Path::new("آزمایش/B")).unwrap().descendants, 0);
+        assert!(index.get(Path::new("empty")).is_none());
+    }
 
     #[test]
     fn file_history_distinguishes_all_files_from_indexed_root() {
