@@ -123,6 +123,7 @@ def check_page_scroll(window, image):
         raise RuntimeError("Could not scroll Overview away from its heading before navigating")
     click(window, wait_for(window, image, "Files", region=sidebar))
     heading = wait_for(window, image, "Files", region=title)
+    click(window, wait_for(window, image, "Folders"))
     click(window, wait_for(window, image, "ScrollFixture"))
     wait_for(window, image, "Anchor.txt")
     column = wait_for(window, image, "CATEGORY", region=lambda row: int(row["left"]) > 500)
@@ -153,6 +154,7 @@ def check_page_scroll(window, image):
     check_fixed_header(rows)
     if not find(rows, "anchortxt"):
         raise RuntimeError("Upward wheel events at the list boundary moved the Files content")
+    click(window, wait_for(window, image, "Root"))
     click(window, wait_for(window, image, "Overview", region=sidebar))
     wait_for(window, image, "Overview", region=title)
 
