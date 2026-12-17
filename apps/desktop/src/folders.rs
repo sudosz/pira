@@ -126,6 +126,24 @@ impl Folders {
     pub fn get(&self, path: &Path) -> Option<&Folder> {
         self.0.get(path)
     }
+
+    /// Visit indexed descendants only; no filesystem enumeration or per-folder
+    /// copies of the aggregate file list are needed.
+    pub fn subtree_file_indices(&self, path: &Path) -> impl Iterator<Item = usize> + '_ {
+        let mut pending: Vec<_> = self.get(path).into_iter().collect();
+        std::iter::from_fn(move || {
+            let folder = pending.pop()?;
+            pending.extend(
+                folder
+                    .children
+                    .iter()
+                    .rev()
+                    .filter_map(|child| self.get(child)),
+            );
+            Some(folder)
+        })
+        .flat_map(|folder| folder.files.iter().copied())
+    }
 }
 
 #[cfg(test)]

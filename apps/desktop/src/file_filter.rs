@@ -55,6 +55,18 @@ pub fn matching_indices(
     query: &str,
     category: Option<Category>,
 ) -> Vec<usize> {
+    match order {
+        Some(indices) => matching_candidates(scan, indices.iter().copied(), query, category),
+        None => matching_candidates(scan, 0..scan.files.len(), query, category),
+    }
+}
+
+pub fn matching_candidates(
+    scan: &Scan,
+    candidates: impl Iterator<Item = usize>,
+    query: &str,
+    category: Option<Category>,
+) -> Vec<usize> {
     let matches = |&index: &usize| {
         let entry = &scan.files[index];
         if category.is_some_and(|kind| entry.category != kind) {
@@ -66,10 +78,7 @@ pub fn matching_indices(
         let path = entry.path.strip_prefix(&scan.root).unwrap_or(&entry.path);
         normalized_query(&path.to_string_lossy()).contains(query)
     };
-    match order {
-        Some(indices) => indices.iter().copied().filter(matches).collect(),
-        None => (0..scan.files.len()).filter(matches).collect(),
-    }
+    candidates.filter(matches).collect()
 }
 
 #[cfg(test)]
@@ -91,6 +100,63 @@ mod tests {
         let invalidated = generation.next();
         assert!(!generation.is_current(clicked_folder));
         assert!(generation.is_current(invalidated));
+    }
+
+    #[test]
+    fn recursive_folder_search_uses_only_indexed_descendants() {
+        use crate::folders::Folders;
+        use std::path::Path;
+
+        let dir = tempfile::tempdir().unwrap();
+        for file in [
+            "work/direct.txt",
+            "work/deep/گزارش.txt",
+            "work/deep/next/Report.txt",
+            "work/deep/next/Report.png",
+            "workbench/Report.txt",
+            "Report.txt",
+        ] {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"file").unwrap();
+        }
+        let scan = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let index = Folders::from_scan(&scan);
+        let work = Path::new("work");
+        let direct = matching_indices(&scan, Some(&index.get(work).unwrap().files), "", None);
+        assert_eq!(direct.len(), 1);
+        assert!(scan.files[direct[0]].path.ends_with("direct.txt"));
+
+        // Removing an indexed file and adding an unindexed one do not cause a rescan.
+        fs::remove_file(dir.path().join("work/deep/next/Report.txt")).unwrap();
+        fs::write(dir.path().join("work/deep/new-report.txt"), b"file").unwrap();
+
+        let all = matching_candidates(&scan, index.subtree_file_indices(work), "", None);
+        assert_eq!(all.len(), 4);
+        let documents = matching_candidates(
+            &scan,
+            index.subtree_file_indices(work),
+            &normalized_query(" REPORT "),
+            Some(Category::Document),
+        );
+        assert_eq!(documents.len(), 1);
+        assert!(
+            scan.files[documents[0]].path.ends_with(
+                Path::new("work")
+                    .join("deep")
+                    .join("next")
+                    .join("Report.txt")
+            )
+        );
+        assert_eq!(
+            matching_candidates(&scan, index.subtree_file_indices(work), "گزارش", None).len(),
+            1
+        );
+        assert_eq!(
+            index.subtree_file_indices(Path::new("")).count(),
+            scan.files.len()
+        );
+        assert_eq!(index.subtree_file_indices(Path::new("missing")).count(), 0);
     }
 
     #[test]

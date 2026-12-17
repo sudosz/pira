@@ -2533,10 +2533,41 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
                 .w_full(),
             )
         })
-        .child(label(
-            "Folders with indexed files · filters apply to this folder’s files",
-            p.muted,
-        ))
+        .child(label("Only folders with indexed files are shown.", p.muted))
+}
+
+fn subfolder_toggle(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
+    let included = this.include_subfolders;
+    div()
+        .id("include-subfolders")
+        .role(gpui::Role::Switch)
+        .aria_label("Include subfolders")
+        .aria_description(
+            "Show indexed files in this folder and its descendants, without scanning.",
+        )
+        .aria_toggled(if included {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
+        .tab_index(0)
+        .h(px(30.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(if included { p.focus } else { p.border }))
+        .when(included, |button| button.bg(rgb(p.active)))
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .cursor_pointer()
+        .text_size(px(12.))
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_file_subfolders(cx)))
+        .child("Include subfolders")
+        .child(label(if included { "On" } else { "Off" }, p.muted))
 }
 
 fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
@@ -2598,6 +2629,9 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
                 })
                 .child(category_toggle),
         )
+        .when(this.folder_path.is_some(), |bar| {
+            bar.child(div().flex().child(subfolder_toggle(this, p, cx)))
+        })
         .when(this.categories_open, |bar| {
             bar.child(
                 div()
@@ -3441,13 +3475,17 @@ impl Render for Workspace {
                     }
                     let count = self.visible_file_count(s);
                     let filtered = self.matched_files.is_some() || self.filter_pending;
-                    let available = self
-                        .files_in_folder()
-                        .map_or(s.files.len(), |f| f.files.len());
+                    let available = self.files_in_folder().map_or(s.files.len(), |folder| {
+                        if self.include_subfolders {
+                            usize::try_from(folder.total.files).unwrap_or(s.files.len())
+                        } else {
+                            folder.files.len()
+                        }
+                    });
                     body = body.child(
                         panel(p)
                             .h(px(if self.folder_path.is_some() {
-                                536.
+                                574.
                             } else {
                                 476.
                             }))
@@ -3489,7 +3527,11 @@ impl Render for Workspace {
                                     if self.filter_pending {
                                         "Preparing results…"
                                     } else if available == 0 && self.folder_path.is_some() {
-                                        "No indexed files directly in this folder."
+                                        if self.include_subfolders {
+                                            "No indexed files in this folder or its subfolders."
+                                        } else {
+                                            "No indexed files directly in this folder."
+                                        }
                                     } else if s.files.is_empty() {
                                         "No files were indexed in this snapshot."
                                     } else {

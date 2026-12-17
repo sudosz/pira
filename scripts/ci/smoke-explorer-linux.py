@@ -162,7 +162,16 @@ def main():
                 click(window, wait_for(window, image, "Atlas", scroll=True))
                 run("xdotool", "mousemove", "--window", window, "1120", "300",
                     "click", "4", "click", "4", "click", "4")
+                wait_for(window, image, "Beacon.txt", absent="North.txt")
+                click(window, wait_for(window, image, "subfolders"))
+                wait_for(window, image, "North.txt", absent="South.txt")
                 wait_for(window, image, "Beacon.txt", absent="South.txt")
+                run("xdotool", "key", "ctrl+f")
+                run("xdotool", "type", "winter")
+                wait_for(window, image, "Winter.png", absent="Beacon.txt")
+                run("xdotool", "key", "ctrl+a", "BackSpace")
+                click(window, wait_for(window, image, "subfolders"))
+                wait_for(window, image, "Beacon.txt", absent="North.txt")
                 click(window, wait_for(window, image, "Boreal"))
                 wait_for(window, image, "North.txt", absent="Beacon.txt")
                 run("xdotool", "key", "ctrl+f")
@@ -195,7 +204,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Compact cross-page scroll, keyboard return, Explorer drill-down, search, category, parent and root passed without fixture changes.")
+    print("Compact cross-page scroll, keyboard return, Explorer drill-down, subfolder search, category, parent and root passed without fixture changes.")
 
 
 if __name__ == "__main__":

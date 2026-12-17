@@ -203,6 +203,7 @@ pub struct Workspace {
     pub scan: Option<Arc<Scan>>,
     pub folders: Option<Arc<Folders>>,
     pub folder_path: Option<PathBuf>,
+    pub include_subfolders: bool,
     pub folder_scroll: UniformListScrollHandle,
     pub file_inspection: Option<FileInspection>,
     pub inspector_close_focus: FocusHandle,
@@ -316,6 +317,7 @@ impl Workspace {
             scan: None,
             folders: None,
             folder_path: None,
+            include_subfolders: false,
             folder_scroll: UniformListScrollHandle::new(),
             file_inspection: None,
             inspector_close_focus: cx.focus_handle(),
@@ -712,6 +714,7 @@ impl Workspace {
             self.folders = None;
             self.ring_navigation.reset();
             self.folder_path = None;
+            self.include_subfolders = false;
             self.file_inspection = None;
             self.cleanup = None;
             self.duplicates = None;
@@ -767,6 +770,7 @@ impl Workspace {
         self.folders = None;
         self.ring_navigation.reset();
         self.folder_path = None;
+        self.include_subfolders = false;
         self.folder_scroll = UniformListScrollHandle::new();
         self.invalidate_file_filter();
         self.matched_files = None;
@@ -1005,6 +1009,9 @@ impl Workspace {
         }
         self.file_inspection = None;
         self.folder_path = path;
+        if self.folder_path.is_none() {
+            self.include_subfolders = false;
+        }
         self.folder_scroll
             .scroll_to_item_strict(0, ScrollStrategy::Top);
         self.filter_files(cx);
@@ -1013,6 +1020,14 @@ impl Workspace {
 
     pub fn files_in_folder(&self) -> Option<&crate::folders::Folder> {
         self.folders.as_ref()?.get(self.folder_path.as_deref()?)
+    }
+
+    pub fn toggle_file_subfolders(&mut self, cx: &mut Context<Self>) {
+        if self.folder_path.is_some() {
+            self.include_subfolders = !self.include_subfolders;
+            self.file_inspection = None;
+            self.filter_files(cx);
+        }
     }
 
     pub fn files_folder_up(&mut self, cx: &mut Context<Self>) {
@@ -1055,6 +1070,7 @@ impl Workspace {
         }
         self.filter_pending = true;
         let folder = self.folder_path.clone().zip(self.folders.clone());
+        let include_subfolders = self.include_subfolders;
         if folder.is_some() {
             self.matched_files = Some(Vec::new());
         }
@@ -1072,8 +1088,16 @@ impl Workspace {
             }
             if let Some((path, folders)) = folder {
                 if let Some(folder) = folders.get(&path) {
-                    let mut matches =
-                        file_filter::matching_indices(&scan, Some(&folder.files), &query, category);
+                    let mut matches = if include_subfolders {
+                        file_filter::matching_candidates(
+                            &scan,
+                            folders.subtree_file_indices(&path),
+                            &query,
+                            category,
+                        )
+                    } else {
+                        file_filter::matching_indices(&scan, Some(&folder.files), &query, category)
+                    };
                     table_order::sort_file_subset(&scan.files, &mut matches, column, direction);
                     return matches;
                 }
