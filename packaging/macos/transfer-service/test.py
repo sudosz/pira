@@ -20,9 +20,12 @@ with tempfile.TemporaryDirectory() as scratch:
     desktop.touch(mode=0o700)
     with (app / "Contents" / "Info.plist").open("xb") as stream:
         plistlib.dump({"CFBundleIdentifier": "io.github.sudosz.pira", "CFBundleExecutable": "pira-desktop"}, stream)
-    assert builder.desktop_path(app) == desktop.resolve()
-    info = plistlib.loads(plistlib.dumps(builder.metadata(desktop)))
-    assert info["PiraDesktopPath"] == str(desktop)
+    # macOS can expose its temporary directory through /var -> /private/var.
+    # The builder records the canonical executable, not the spelling of --app.
+    canonical_desktop = desktop.resolve(strict=True)
+    assert builder.desktop_path(app) == canonical_desktop
+    info = plistlib.loads(plistlib.dumps(builder.metadata(canonical_desktop)))
+    assert info["PiraDesktopPath"] == str(canonical_desktop)
     entry, = info["NSServices"]
     assert entry["NSPortName"] == info["CFBundleIdentifier"]
     assert entry["NSMessage"] == "reviewFiles"
