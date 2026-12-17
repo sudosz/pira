@@ -122,20 +122,33 @@ def check_page_scroll(window, image):
     if find(words(window, image), "overview", region=title):
         raise RuntimeError("Could not scroll Overview away from its heading before navigating")
     click(window, wait_for(window, image, "Files", region=sidebar))
-    wait_for(window, image, "Files", region=title)
+    heading = wait_for(window, image, "Files", region=title)
+    wait_for(window, image, "North.txt")
+
+    def check_fixed_header(rows):
+        current = find(rows, "files", region=title)
+        if not current or abs(int(current["top"]) - int(heading["top"])) > 3:
+            raise RuntimeError("Files heading moved when the wheel was over its rows")
+
+    # The one virtual list must move while the surrounding explorer stays put.
     scroll_down()
-    if find(words(window, image), "files", region=title):
-        raise RuntimeError("Could not scroll Files away from its heading before returning")
+    rows = words(window, image)
+    check_fixed_header(rows)
+    if find(rows, "northtxt"):
+        raise RuntimeError("First file stayed visible after scrolling down inside the list")
+    run("xdotool", "mousemove", "--window", window, "877", "432",
+        *(["click", "4"] * 18))
+    wait_for(window, image, "North.txt")
+    check_fixed_header(words(window, image))
     run("xdotool", "key", "--delay", "100", "shift+Tab", "Return")
     wait_for(window, image, "Overview", region=title)
 
-
 def check_folder_hotkey_focus(window, image):
     click(window, wait_for(window, image, "Atlas"))
-    wait_for(window, image, "Boreal")
-    run("xdotool", "key", "ctrl+f")
-    # Search follows the single Boreal row, Root, then Up in reverse Tab order.
-    run("xdotool", "key", "--delay", "110", "shift+Tab", "shift+Tab", "shift+Tab")
+    click(window, wait_for(window, image, "Boreal"))
+    wait_for(window, image, "North.txt", absent="Beacon.txt")
+    run("xdotool", "key", "alt+Up")
+    wait_for(window, image, "Beacon.txt", absent="North.txt")
     run("xdotool", "key", "alt+Up")
     wait_for(window, image, "South.txt", absent="Beacon.txt")
     run("xdotool", "key", "ctrl+f")
@@ -194,6 +207,12 @@ def main():
             file = root / rel
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"x" * size)
+        # More rows than fit at the minimum viewport, ordered after the
+        # original navigation fixtures by the default descending size sort.
+        overflow = root / "ScrollFixture"
+        overflow.mkdir()
+        for i in range(72):
+            (overflow / f"ScrollRow{i:02d}.txt").write_bytes(b"s" * (128 + i))
         before = fixture_digest(root)
         env = {
             **os.environ,
@@ -287,7 +306,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Compact cross-page scroll, keyboard return, Explorer drill-down, back/forward history, subfolder search, category, parent and root passed without fixture changes.")
+    print("Overview scroll and fixed Files viewport, wheel down/up, keyboard return, Explorer drill-down, history, subfolder search, category, parent and root passed without fixture changes.")
 
 
 if __name__ == "__main__":
