@@ -15,7 +15,7 @@ function Require-Path([string]$base, [string]$relative) {
     }
     return [IO.Path]::Combine($base, $relative.Replace('/', '\'))
 }
-function Protect-Report($report, [string]$path, [string]$modulus) {
+function Protect-Report($report, [string]$path, [string]$modulus, [int]$depth = 5) {
     $csp = [System.Security.Cryptography.RSACryptoServiceProvider]::new(3072)
     try {
         $csp.PersistKeyInCsp = $false
@@ -24,7 +24,7 @@ function Protect-Report($report, [string]$path, [string]$modulus) {
         $parameters.Exponent = [byte[]](1, 0, 1)
         if ($parameters.Modulus.Length -ne 384) { throw 'Report public key has the wrong length.' }
         $csp.ImportParameters($parameters)
-        $inputBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Compress))
+        $inputBytes = [Text.Encoding]::UTF8.GetBytes(($report | ConvertTo-Json -Depth $depth -Compress))
         $encoded = @()
         for ($i = 0; $i -lt $inputBytes.Length; $i += 300) {
             $count = [Math]::Min(300, $inputBytes.Length - $i)
@@ -60,6 +60,37 @@ function Read-PortableWindows($process) {
         }
         return $items
     } catch { return @() }
+}
+# Use the ordinary Decline/Cancel control only for the notice that explicitly
+# allows testing. Do not change settings, licensing checks, or machine identity.
+function Dismiss-TestNotice($process, [string]$expectedText) {
+    if ([string]::IsNullOrWhiteSpace($expectedText) -or $expectedText.Length -gt 200) { return $false }
+    try {
+        Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+        $automation = [System.Windows.Automation.AutomationElement]
+        $scope = [System.Windows.Automation.TreeScope]
+        $root = $automation::RootElement
+        $owned = [System.Windows.Automation.PropertyCondition]::new(
+            $automation::ProcessIdProperty, [int]$process.Id)
+        $dialogs = $root.FindAll($scope::Children, $owned)
+        $matched = @()
+        foreach ($dialog in $dialogs) {
+            $nodes = $dialog.FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)
+            if (@($nodes | Where-Object { $_.Current.Name.StartsWith($expectedText, [StringComparison]::Ordinal) }).Count -eq 1) {
+                $matched += $dialog
+            }
+        }
+        if ($matched.Count -ne 1) { return $false }
+        $controls = $matched[0].FindAll($scope::Children, [System.Windows.Automation.Condition]::TrueCondition)
+        $cancel = @($controls | Where-Object { $_.Current.Name -ceq 'Cancel' -and $_.Current.IsEnabled })
+        if ($cancel.Count -ne 1) { return $false }
+        $invoke = $null
+        if (!$cancel[0].TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$invoke)) {
+            return $false
+        }
+        $invoke.Invoke()
+        return $true
+    } catch { return $false }
 }
 function Start-PortableFixture($path, $workdir, $lab, $source, $destination) {
     if ($source.Contains('"') -or $destination.Contains('"')) { throw 'Unexpected fixture quote.' }
@@ -138,7 +169,19 @@ try {
     # run whose completion is still tied to an open process or dialog.
     $p = Start-PortableFixture $exe (Split-Path -Parent $exe) $base $source $to
     try { $diag.ChildSessionId = $p.SessionId } catch { $diag.ChildSessionId = -1 }
-    if (!$p.WaitForExit(35000)) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $diag.NoticeDeclined = $false
+    $runPaired = [Environment]::GetEnvironmentVariable('RUN_PAIRED', 'Process') -ceq 'true'
+    $notice = if ($runPaired) {
+        'Free version of ' + [IO.Path]::GetFileNameWithoutExtension($exe) +
+            ' can be run on server systems only for testing purposes.'
+    } else { '' }
+    while ($clock.ElapsedMilliseconds -lt 35000 -and !$p.WaitForExit(300)) {
+        if (!$diag.NoticeDeclined -and $notice) {
+            $diag.NoticeDeclined = Dismiss-TestNotice $p $notice
+        }
+    }
+    if (!$p.HasExited) {
         $p.Refresh()
         $diag.ChildAnOpenWindow = ($p.MainWindowHandle -ne [IntPtr]::Zero)
         $candidate = Join-Path $to 'probe.bin'
@@ -168,8 +211,28 @@ try {
     }
     Protect-Report $report (Join-Path $PWD 'benchmark-report.encrypted') $modulus
     Write-Output 'Synthetic portable smoke passed; encrypted evidence stored.'
+    # Do not run the full matrix until the portable program truly copied and
+    # closed. Explicitly enabled in the benchmark project, never from a PR.
+    if ($runPaired) {
+        $stage = 'build-optimized-comparator'
+        & cargo build --locked --release -p pira-cli
+        if ($LASTEXITCODE -ne 0) { throw 'Optimized build failed.' }
+        $piraExe = Join-Path $PWD 'target/release/pira.exe'
+        $plain = Join-Path $base 'private-comparison.json'
+        $stage = 'run-paired-benchmark'
+        & python scripts/benchmark/paired-copy.py --pira $piraExe --comparator $exe --scratch $base --output $plain --comparator-version $report.ComparatorVersion 2>$null
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $plain -PathType Leaf)) {
+            throw 'Paired benchmark failed closed without valid timing.'
+        }
+        $stage = 'encrypt-paired-report'
+        $report.Result = 'paired-benchmark-pass'
+        $report.Comparison = Get-Content -LiteralPath $plain -Raw | ConvertFrom-Json
+        Protect-Report $report (Join-Path $PWD 'benchmark-report.encrypted') $modulus 12
+        Write-Output 'Paired synthetic benchmark passed; encrypted evidence stored.'
+    }
 } catch {
     # Never echo package paths, metadata or competitor results into CI logs.
+    if ($report) { $diag.Smoke = $report.Result }
     $diag.Stage = $stage
     $diag.ErrorKind = $_.Exception.GetType().Name
     try {

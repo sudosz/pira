@@ -3,17 +3,22 @@ parameters:
   run_probe:
     type: boolean
     default: false
+  run_paired:
+    type: boolean
+    default: false
 jobs:
   portable-copy-probe:
     machine:
       image: windows-server-2022-gui:current
       shell: powershell.exe
     resource_class: windows.medium
+    environment:
+      RUN_PAIRED: "<< pipeline.parameters.run_paired >>"
     steps:
       - checkout
       - run:
-          name: Run a single synthetic portable-copy smoke
-          no_output_timeout: 4m
+          name: Run synthetic copy preflight and optional paired benchmark
+          no_output_timeout: 10m
           command: |
             $ErrorActionPreference = 'Stop'
             & .\scripts\benchmark\portable-probe.ps1
