@@ -12,6 +12,78 @@ use std::{
 };
 
 pub const PAGE_SIZE: usize = 8;
+pub const RETENTION_PRESETS: [(u16, &str, &str); 3] = [
+    (1, "backup-retention-1", "Keep latest 1"),
+    (3, "backup-retention-3", "Keep latest 3"),
+    (7, "backup-retention-7", "Keep latest 7"),
+];
+const RETENTION_VISIBLE_GROUPS: usize = 8;
+
+#[derive(Debug)]
+pub struct RetentionPreview {
+    pub keep_last: u16,
+    pub group_count: usize,
+    pub kept: usize,
+    pub candidates: usize,
+    pub groups: Vec<RetentionGroup>,
+}
+
+#[derive(Debug)]
+pub struct RetentionGroup {
+    pub host: String,
+    pub first_path: String,
+    pub path_count: usize,
+    pub kept: usize,
+    pub candidates: usize,
+}
+
+fn retention_preview(value: &Value, keep_last: u16) -> io::Result<RetentionPreview> {
+    fn invalid() -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidData, "Unexpected retention preview")
+    }
+    if value["mode"] != "retention-preview"
+        || value["keep_last"].as_u64() != Some(u64::from(keep_last))
+        || value["recoverability_verification"] != "not_performed"
+        || value["group_by"]
+            .as_array()
+            .is_none_or(|group| group.len() != 2 || group[0] != "host" || group[1] != "paths")
+    {
+        return Err(invalid());
+    }
+    let groups = value["groups"].as_array().ok_or_else(invalid)?;
+    let mut preview = RetentionPreview {
+        keep_last,
+        group_count: groups.len(),
+        kept: 0,
+        candidates: 0,
+        groups: Vec::with_capacity(groups.len().min(RETENTION_VISIBLE_GROUPS)),
+    };
+    for group in groups {
+        let host = group["host"].as_str().ok_or_else(invalid)?;
+        let paths = group["paths"].as_array().ok_or_else(invalid)?;
+        let first_path = paths.first().and_then(Value::as_str).ok_or_else(invalid)?;
+        let kept = group["keep"].as_array().ok_or_else(invalid)?.len();
+        let candidates = group["candidates"].as_array().ok_or_else(invalid)?.len();
+        if kept == 0
+            || kept > usize::from(keep_last)
+            || (candidates > 0 && kept != usize::from(keep_last))
+        {
+            return Err(invalid());
+        }
+        preview.kept += kept;
+        preview.candidates += candidates;
+        if preview.groups.len() < RETENTION_VISIBLE_GROUPS {
+            preview.groups.push(RetentionGroup {
+                host: host.chars().take(256).collect(),
+                first_path: first_path.chars().take(1024).collect(),
+                path_count: paths.len(),
+                kept,
+                candidates,
+            });
+        }
+    }
+    Ok(preview)
+}
 
 #[derive(Debug)]
 pub struct Snapshot {
@@ -110,6 +182,8 @@ pub struct SavedBackup {
     pub target: Entity<SearchInput>,
     pub source: Entity<SearchInput>,
     pub creating: bool,
+    pub retention_open: bool,
+    pub retention: Option<RetentionPreview>,
     create_review: Option<CreateReview>,
     check_review: Option<CheckReview>,
     check_epoch: u64,
@@ -136,6 +210,8 @@ impl SavedBackup {
             target,
             source,
             creating: false,
+            retention_open: false,
+            retention: None,
             create_review: None,
             check_review: None,
             check_epoch: 0,
@@ -165,6 +241,8 @@ impl SavedBackup {
         self.review = None;
         self.create_review = None;
         self.check_review = None;
+        self.retention_open = false;
+        self.retention = None;
     }
     pub fn possible_source(&self, cx: &Context<Workspace>) -> bool {
         source_folder(self.source.read(cx).query()).is_some()
@@ -246,6 +324,7 @@ impl Workspace {
             || self.saved_backup.review.is_some()
             || self.saved_backup.create_review.is_some()
             || self.saved_backup.check_review.is_some()
+            || self.saved_backup.retention_open
             || (location == Location::Source) != self.saved_backup.creating
         {
             return;
@@ -310,6 +389,7 @@ impl Workspace {
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
+            || model.retention_open
         {
             return;
         }
@@ -342,6 +422,76 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn open_backup_retention(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.check_review.is_some()
+            || model.creating
+            || model.retention_open
+            || model.repository.is_none()
+            || model.password.is_none()
+        {
+            return;
+        }
+        model.retention_open = true;
+        model.retention = None;
+        model.notice = None;
+        cx.notify();
+    }
+
+    pub fn run_backup_retention(&mut self, keep_last: u16, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || !model.retention_open
+            || !RETENTION_PRESETS
+                .iter()
+                .any(|(count, _, _)| *count == keep_last)
+        {
+            return;
+        }
+        let (Some(repository), Some(password)) = (model.repository.clone(), model.password.clone())
+        else {
+            return;
+        };
+        model.busy = Some("Reading retention candidates…");
+        model.notice = None;
+        model.retention = None;
+        let work = cx.background_spawn(async move {
+            backup::run(
+                &repository,
+                &password,
+                Operation::RetentionPreview { keep_last },
+            )
+            .and_then(|value| retention_preview(&value, keep_last))
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                model.busy = None;
+                if model.retention_open {
+                    match result {
+                        Ok(preview) => model.retention = Some(preview),
+                        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                            model.notice = Some("Retention preview timed out. No results were recorded. Try again when the repository is idle.");
+                        }
+                        Err(_) => {
+                            model.notice = Some("Could not preview retention. Check the repository, password file and restic installation.");
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn review_backup_check(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
@@ -349,6 +499,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.retention_open
             || model.creating
         {
             return;
@@ -408,6 +559,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.retention_open
             || model.repository.is_none()
             || model.password.is_none()
         {
@@ -488,6 +640,7 @@ impl Workspace {
             || model.busy.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
+            || model.retention_open
             || model.creating
         {
             return;
@@ -613,6 +766,27 @@ mod tests {
         assert!(snapshots(json!([{"id":"latest","time":"2026-02-01T08:00:00Z"}])).is_err());
         assert!(snapshots(json!({"messages":[]})).is_err());
         assert!(snapshots(json!([])).unwrap().is_empty());
+    }
+
+    #[test]
+    fn retention_preview_summarizes_every_group_and_only_displays_bounded_rows() {
+        let group = json!({"host":"workstation","paths":["/fixture/first","/fixture/second"],"keep":["a"],"candidates":["b","c"]});
+        let mut report = json!({"mode":"retention-preview","keep_last":1,"group_by":["host","paths"],"recoverability_verification":"not_performed","groups":vec![group; 10]});
+        let shown = retention_preview(&report, 1).unwrap();
+        assert_eq!(
+            (shown.group_count, shown.kept, shown.candidates),
+            (10, 10, 20)
+        );
+        assert_eq!(shown.groups.len(), 8);
+        assert_eq!(shown.groups[0].path_count, 2);
+        assert!(retention_preview(&report, 3).is_err());
+        report["recoverability_verification"] = json!("passed");
+        assert!(retention_preview(&report, 1).is_err());
+        report["recoverability_verification"] = json!("not_performed");
+        report["groups"][0]["keep"] = json!([]);
+        assert!(retention_preview(&report, 1).is_err());
+        report["groups"] = json!([]);
+        assert_eq!(retention_preview(&report, 1).unwrap().group_count, 0);
     }
 
     #[test]

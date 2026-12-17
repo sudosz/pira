@@ -129,7 +129,10 @@ the current selection and explicitly verify the stored repository data. Restic
 may create a temporary lock. Larger checks may hit the two-minute desktop
 limit; use the CLI for longer checks.
 
-Use `pira backup --repository REPO --password-file FILE retention-preview --keep-last 3`
+In **Backups**, choose **Retention preview** and compare keeping the latest 1, 3,
+or 7 snapshots per host and source-path group. The desktop shows counts and
+a bounded group preview. Use
+`pira backup --repository REPO --password-file FILE retention-preview --keep-last 3`
 to see the exact IDs that would be kept and the older candidates for each host
 and source-path group. It is a read-only preview: Pira does not schedule, forget,
 or prune snapshots. The keep list is based on snapshot order, not recoverability:

@@ -1587,13 +1587,14 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
 }
 
 fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    use crate::saved_backup::{Location, PAGE_SIZE};
+    use crate::saved_backup::{Location, PAGE_SIZE, RETENTION_PRESETS};
     let model = &this.saved_backup;
     let ready = !this.picker_open && model.busy.is_none();
     let editable = ready
         && model.review_target().is_none()
         && model.check_details().is_none()
-        && !model.creating;
+        && !model.creating
+        && !model.retention_open;
     let overview = panel(p)
         .child(heading("Local restic repository", p))
         .child(
@@ -1664,6 +1665,14 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                                 |this, _, _, cx| this.review_backup_check(cx),
                                 cx,
                             ))
+                            .child(action(
+                                "backup-retention-open",
+                                "Retention preview",
+                                p,
+                                false,
+                                |this, _, _, cx| this.open_backup_retention(cx),
+                                cx,
+                            ))
                         },
                     ),
             )
@@ -1671,6 +1680,89 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let mut body = div().flex().flex_col().gap_4().child(overview);
     if let Some(status) = model.busy.or(model.notice) {
         body = body.child(panel(p).child(label(status, p.text)));
+    }
+    if model.retention_open {
+        let preview = model.retention.as_ref();
+        let mut card = panel(p)
+            .child(heading("Retention preview", p))
+            .child(label(
+                "See what keeping the latest snapshots per host and source set would leave behind. This does not change the repository or verify recoverability.",
+                p.muted,
+            ));
+        if ready {
+            let mut controls = div().flex().flex_wrap().gap_2();
+            for (count, id, title) in RETENTION_PRESETS {
+                controls = controls.child(action(
+                    id,
+                    title,
+                    p,
+                    preview.is_some_and(|report| report.keep_last == count),
+                    move |this, _, _, cx| this.run_backup_retention(count, cx),
+                    cx,
+                ));
+            }
+            card = card.child(controls.child(action(
+                "backup-retention-close",
+                "Back to snapshots",
+                p,
+                false,
+                |this, _, _, cx| {
+                    this.saved_backup.dismiss_review();
+                    this.saved_backup.notice = None;
+                    cx.notify();
+                },
+                cx,
+            )));
+        }
+        if let Some(preview) = preview {
+            let summary = if preview.group_count == 0 {
+                "No snapshots found for this preview.".into()
+            } else {
+                format!(
+                    "{} kept · {} older candidates · {} groups",
+                    preview.kept, preview.candidates, preview.group_count
+                )
+            };
+            card = card.child(label(summary, p.text));
+            for group in &preview.groups {
+                let remaining = group.path_count.saturating_sub(1);
+                let mut scope = typography::path_label(Path::new(&group.first_path));
+                if remaining > 0 {
+                    scope.push_str(&format!(" · +{remaining} more paths"));
+                }
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .pt_2()
+                        .child(
+                            label(typography::path_label(Path::new(&group.host)), p.text)
+                                .truncate(),
+                        )
+                        .child(label(scope, p.muted).truncate())
+                        .child(label(
+                            format!("{} kept · {} candidates", group.kept, group.candidates),
+                            p.muted,
+                        )),
+                );
+            }
+            if preview.groups.len() < preview.group_count {
+                card = card.child(label(
+                    format!("Showing the first {} groups.", preview.groups.len()),
+                    p.muted,
+                ));
+            }
+            if preview.group_count > 0 {
+                card = card.child(label(
+                    "Use the CLI retention preview for exact snapshot IDs. A newer snapshot may be incomplete; verify a restore before relying on it.",
+                    p.muted,
+                ));
+            }
+        }
+        return body.child(card);
     }
     if let Some((review_id, repository)) = model.check_details() {
         return body.child(panel(p)
