@@ -116,6 +116,29 @@ jobs:
               fi
             fi
           fi
+      - name: Exercise interactive Transfer Verify-only on Linux (experimental)
+        id: transfer_verify_smoke
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          if ! command -v import >/dev/null || ! command -v convert >/dev/null ||
+             ! command -v tesseract >/dev/null || ! command -v dbus-run-session >/dev/null ||
+             ! /usr/bin/python3 -c 'from gi.repository import Gio, GLib'; then
+            bash scripts/ci/linux-deps.sh transfer-verify
+          fi
+          /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop
+      - name: Record actual Transfer Verify-only smoke result
+        if: ${{ always() && steps.transfer_verify_smoke.outcome != 'skipped' && steps.transfer_verify_smoke.outcome != '' }}
+        env:
+          OUTCOME: ${{ steps.transfer_verify_smoke.outcome }}
+        run: |
+          if [[ "$OUTCOME" == success ]]; then
+            echo 'Interactive Transfer Verify-only smoke: passed (match, same-size difference, unchanged fixture)' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Interactive Transfer Verify-only smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
+            printf '::warning title=Transfer Verify-only smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
+          fi
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'
         env:

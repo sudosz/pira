@@ -13,6 +13,7 @@ case "${1:-native}" in
   platform) packages=("${build[@]}" "${smoke[@]}" mesa-vulkan-drivers restic) ;;
   package) packages=("${build[@]}") ;;
   explorer) packages=(imagemagick tesseract-ocr) ;;
+  transfer-verify) packages=(imagemagick tesseract-ocr dbus-daemon python3-gi) ;;
   consumer)
     dir=${2:?pass the verified artifact directory}
     shopt -s nullglob
@@ -31,7 +32,7 @@ case "${1:-native}" in
     packages=("$depends" "${smoke[@]}")
     if [[ -n $recommends ]]; then packages+=("$recommends"); fi
     ;;
-  *) echo 'Expected native, platform, package, explorer or consumer' >&2; exit 2 ;;
+  *) echo 'Expected native, platform, package, explorer, transfer-verify or consumer' >&2; exit 2 ;;
 esac
 
 apt_options=()
