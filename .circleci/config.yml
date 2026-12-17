@@ -9,7 +9,47 @@ parameters:
   run_native_copy_validation:
     type: boolean
     default: false
+  run_desktop_smoke_linux:
+    type: boolean
+    default: false
 jobs:
+  desktop-smoke-linux:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Install Linux desktop test dependencies
+          command: |
+            bash scripts/ci/linux-deps.sh native
+            bash scripts/ci/linux-deps.sh explorer
+            bash scripts/ci/linux-deps.sh transfer-verify
+      - run:
+          name: Build exact desktop revision
+          no_output_timeout: 12m
+          command: |
+            set -euo pipefail
+            umask 077
+            export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
+            cargo build --locked -p pira-desktop
+      - run:
+          name: Exercise Explorer, Properties, Verify and Cut
+          command: |
+            set -euo pipefail
+            umask 077
+            unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+            mkdir -p /tmp/pira-smoke-artifacts
+            xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
+              python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
+                --screenshots /tmp/pira-smoke-artifacts/explorer
+            /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+              --screenshots /tmp/pira-smoke-artifacts/verify
+            /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+              --cut --screenshots /tmp/pira-smoke-artifacts/cut
+      - store_artifacts:
+          path: /tmp/pira-smoke-artifacts
+          destination: desktop-smoke
   native-copy-linux:
     machine:
       image: ubuntu-2404:2026.05.1
@@ -60,6 +100,15 @@ jobs:
           path: benchmark-report.encrypted
           destination: benchmark-report.encrypted
 workflows:
+  manual-desktop-smoke-linux:
+    when: << pipeline.parameters.run_desktop_smoke_linux >>
+    jobs:
+      - desktop-smoke-linux:
+          filters:
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
   manual-native-copy-validation:
     when: << pipeline.parameters.run_native_copy_validation >>
     jobs:
