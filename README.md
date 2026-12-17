@@ -43,7 +43,13 @@ Pira is an early alpha. The desktop is tested on Linux; check [platform support]
 
 ### Copy selected files without overwriting
 
-Start with a read-only preview for an existing destination directory:
+Open **Transfer…** from Overview or start `pira-desktop --transfer` for a
+separate window. Add local regular files and an existing destination, then
+choose **Review** before **Copy & verify**. Opening the window never starts
+a copy. Optional Linux file-manager actions pass selected paths into that
+same review flow; they do not replace your file manager’s usual Copy/Paste.
+
+In the CLI, start with a read-only preview for an existing destination directory:
 
 ```sh
 pira copy-files /destination /source/first.txt /other/second.txt

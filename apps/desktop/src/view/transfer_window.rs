@@ -22,6 +22,20 @@ use std::{
 
 const MAX_FILES: usize = 256;
 
+fn transfer_path_label(path: &Path) -> String {
+    if path.to_str().is_some() {
+        return typography::path_label(path);
+    }
+    // Display the exact native bytes rather than identical replacement glyphs
+    // for distinct paths. Do not feed this label back into filesystem APIs.
+    let mut label = String::from("Path bytes: ");
+    for byte in path.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write as _;
+        write!(&mut label, "{byte:02x}").expect("write to string");
+    }
+    label
+}
+
 fn shell_selection(args: impl Iterator<Item = OsString>) -> Result<Vec<PathBuf>, &'static str> {
     let paths: Vec<_> = args.take(MAX_FILES + 1).map(PathBuf::from).collect();
     if paths.len() > MAX_FILES {
@@ -381,7 +395,7 @@ fn file_row(
                 .flex_col()
                 .child(exact_label(
                     ("transfer-source", index),
-                    typography::path_label(path),
+                    transfer_path_label(path),
                     p.text,
                     p,
                 ))
@@ -431,13 +445,13 @@ impl Render for TransferWindow {
         let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
         let source = match self.files.as_slice() {
             [] => "No files selected".into(),
-            [file] => typography::path_label(file),
+            [file] => transfer_path_label(file),
             files => format!("{} files selected", files.len()),
         };
         let destination = self
             .directory
             .as_deref()
-            .map_or_else(|| "No destination selected".into(), typography::path_label);
+            .map_or_else(|| "No destination selected".into(), transfer_path_label);
         let selection = panel(p)
             .child(
                 div()
@@ -561,7 +575,7 @@ impl Render for TransferWindow {
                             },
                             Some(format!(
                                 "{} · {}",
-                                typography::path_label(&file.destination),
+                                transfer_path_label(&file.destination),
                                 human_bytes(file.bytes)
                             )),
                             p,
