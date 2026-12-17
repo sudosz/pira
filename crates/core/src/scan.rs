@@ -15,6 +15,10 @@ pub struct Entry {
     pub allocated: Option<u64>,
     pub modified_secs: Option<u64>,
     pub category: Category,
+    /// Read-only preview provenance, present only in a live eligible Linux scan.
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub preview_stamp: Option<std::num::NonZeroU64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -250,6 +254,8 @@ fn scan_bounded(
         let total = result.category_bytes.entry(category).or_insert(0);
         *total = total.saturating_add(bytes);
         result.files.push(Entry {
+            #[cfg(target_os = "linux")]
+            preview_stamp: crate::file_preview::scan_stamp(entry.path(), &meta),
             path: entry.into_path(),
             bytes,
             allocated,

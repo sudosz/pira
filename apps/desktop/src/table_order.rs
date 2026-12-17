@@ -178,6 +178,8 @@ mod tests {
     #[test]
     fn file_sizes_are_numeric_and_ties_use_path() {
         let row = |path: &str, bytes, category| scan::Entry {
+            #[cfg(target_os = "linux")]
+            preview_stamp: None,
             path: path.into(),
             bytes,
             allocated: None,

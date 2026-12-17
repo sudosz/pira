@@ -6,6 +6,7 @@ pub mod catalog;
 pub mod classify;
 pub mod compare;
 pub mod duplicate;
+pub mod file_preview;
 pub mod health;
 pub mod health_status;
 pub mod history;
