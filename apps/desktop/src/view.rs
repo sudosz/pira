@@ -6,6 +6,8 @@ mod health_capacity;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
 mod overview_files;
+#[cfg(target_os = "linux")]
+pub(crate) mod overview_trash;
 mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
@@ -3966,9 +3968,43 @@ impl Render for Workspace {
         let workspace_scroll = workspace_scroll.when(self.page == Page::Duplicates, |scroll| {
             scroll.track_scroll(&self.duplicate_review.scroll)
         });
-        div()
+        #[cfg(target_os = "linux")]
+        let trash_open = self.overview_trash.open();
+        #[cfg(not(target_os = "linux"))]
+        let trash_open = false;
+        let rendered = div()
             .id("pira")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.overview_trash.open() {
+                    match event.keystroke.key.as_str() {
+                        "escape" => {
+                            cx.stop_propagation();
+                            this.overview_trash.dismiss(window, &this.focus, cx);
+                            return;
+                        }
+                        "tab" => {
+                            cx.stop_propagation();
+                            if !this.overview_trash.committing() {
+                                let forward = this.overview_trash_cancel_focus.is_focused(window);
+                                let reverse = !this.overview_trash_confirm_focus.is_focused(window);
+                                let next = if this.overview_trash.ready()
+                                    && if event.keystroke.modifiers.shift {
+                                        reverse
+                                    } else {
+                                        forward
+                                    } {
+                                    &this.overview_trash_confirm_focus
+                                } else {
+                                    &this.overview_trash_cancel_focus
+                                };
+                                window.focus(next, cx);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 if this.add_server_open()
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
@@ -3995,7 +4031,9 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .key_context(
+            .key_context(if trash_open {
+                "PiraOverviewTrash"
+            } else {
                 match (
                     self.page == Page::Files && self.scan.is_some(),
                     self.categories_open,
@@ -4010,8 +4048,8 @@ impl Render for Workspace {
                     }
                     _ if self.page == Page::Overview => "Pira PiraOverview",
                     _ => "Pira",
-                },
-            )
+                }
+            })
             .on_action(cx.listener(|this, _: &GoToParentChart, window, cx| {
                 crate::folder_rings::drill_up(this, window, cx);
             }))
@@ -4111,7 +4149,12 @@ impl Render for Workspace {
                     p,
                     cx,
                 ))
-            })
+            });
+        #[cfg(target_os = "linux")]
+        let rendered = rendered.when(trash_open, |root| {
+            root.child(overview_trash::dialog(self, viewport.height, p, cx))
+        });
+        rendered
     }
 }
 

@@ -214,6 +214,12 @@ pub struct Workspace {
     pub file_inspection: Option<FileInspection>,
     pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
     pub overview_scan_details: bool,
+    #[cfg(target_os = "linux")]
+    pub overview_trash: crate::view::overview_trash::OverviewTrash,
+    #[cfg(target_os = "linux")]
+    pub overview_trash_cancel_focus: FocusHandle,
+    #[cfg(target_os = "linux")]
+    pub overview_trash_confirm_focus: FocusHandle,
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
@@ -331,6 +337,12 @@ impl Workspace {
             file_inspection: None,
             largest_file_menu: None,
             overview_scan_details: false,
+            #[cfg(target_os = "linux")]
+            overview_trash: Default::default(),
+            #[cfg(target_os = "linux")]
+            overview_trash_cancel_focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            overview_trash_confirm_focus: cx.focus_handle(),
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
@@ -773,6 +785,8 @@ impl Workspace {
         self.root = Some(root.clone());
         self.largest_file_menu = None;
         self.overview_scan_details = false;
+        #[cfg(target_os = "linux")]
+        self.overview_trash.reset_for_scan();
         self.health_result = None;
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);

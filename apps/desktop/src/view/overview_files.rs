@@ -165,7 +165,23 @@ fn options(
             .child(label("Hold is not Trash and frees no space.", p.muted))
         })
     };
-    let menu = menu.child(label("Move to Trash unavailable.", p.muted));
+    #[cfg(target_os = "linux")]
+    let menu = {
+        let selected = entry.path.clone();
+        let size = entry.bytes;
+        menu.when(this.cancel.is_none() && !this.picker_open, |menu| {
+            menu.child(action(
+                "largest-file-trash-review",
+                "Review move to Trash…",
+                p,
+                false,
+                move |this, _, window, cx| {
+                    super::overview_trash::stage(this, selected.clone(), size, window, cx)
+                },
+                cx,
+            ))
+        })
+    };
     let close = cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
         if this.largest_file_menu.take().is_some() {
             cx.notify();
