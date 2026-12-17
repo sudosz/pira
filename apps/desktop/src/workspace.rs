@@ -212,6 +212,8 @@ pub struct Workspace {
     pub include_subfolders: bool,
     pub folder_scroll: UniformListScrollHandle,
     pub file_inspection: Option<FileInspection>,
+    pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
+    pub overview_scan_details: bool,
     pub inspector_close_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
@@ -327,6 +329,8 @@ impl Workspace {
             include_subfolders: false,
             folder_scroll: UniformListScrollHandle::new(),
             file_inspection: None,
+            largest_file_menu: None,
+            overview_scan_details: false,
             inspector_close_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
@@ -767,6 +771,8 @@ impl Workspace {
             return;
         }
         self.root = Some(root.clone());
+        self.largest_file_menu = None;
+        self.overview_scan_details = false;
         self.health_result = None;
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);

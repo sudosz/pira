@@ -5,6 +5,7 @@ mod duplicate_panel;
 mod health_capacity;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
+mod overview_files;
 mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
@@ -3392,6 +3393,7 @@ impl Render for Workspace {
                                 if this.page == Page::Duplicates {
                                     this.duplicate_review.reset();
                                 }
+                                this.largest_file_menu = None;
                                 this.page = page;
                                 #[cfg(target_os = "linux")]
                                 if page == Page::Health {
@@ -3585,9 +3587,6 @@ impl Render for Workspace {
         match self.page {
             Page::Overview => {
                 if let Some(s) = &self.scan {
-                    if let Some(warning) = scan_coverage(s, p, false) {
-                        body = body.child(warning);
-                    }
                     let candidates = self
                         .cleanup
                         .as_ref()
@@ -3667,18 +3666,8 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
-                    let mut largest = panel(p)
-                        .child(heading("Largest files", p))
-                        .child(table_header(p));
-                    for e in s.files.iter().take(5) {
-                        largest = largest.child(file_row(
-                            e.path.strip_prefix(&s.root).unwrap_or(&e.path),
-                            format!("{:?}", e.category),
-                            e.bytes,
-                            p,
-                        ));
-                    }
-                    body = body.child(largest);
+                    body = body.child(overview_files::largest(self, s, p, compact, cx));
+                    body = body.children(overview_files::coverage_footer(self, s, p, cx));
                 } else {
                     body = body.child(empty(
                         "Select a local folder to see its storage breakdown.",
@@ -3990,6 +3979,16 @@ impl Render for Workspace {
                 if this.page == Page::Overview
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
+                    && let Some((_, previous)) = this.largest_file_menu.take()
+                {
+                    cx.stop_propagation();
+                    window.focus(previous.as_ref().unwrap_or(&this.focus), cx);
+                    cx.notify();
+                    return;
+                }
+                if this.page == Page::Overview
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
                     && this.ring_navigation.dismiss_tip()
                 {
                     cx.stop_propagation();
@@ -4006,6 +4005,9 @@ impl Render for Workspace {
                     (true, true, false) => "Pira PiraFiles CategoryChooser",
                     (true, false, true) => "Pira PiraFiles FileDetails",
                     (true, false, false) => "Pira PiraFiles",
+                    _ if self.page == Page::Overview && self.file_inspection.is_some() => {
+                        "Pira PiraOverview FileDetails"
+                    }
                     _ if self.page == Page::Overview => "Pira PiraOverview",
                     _ => "Pira",
                 },
