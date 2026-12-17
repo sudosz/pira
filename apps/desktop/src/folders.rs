@@ -1,11 +1,62 @@
 use pira_core::scan::Scan;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
 };
 
 pub const TOP_FOLDERS: usize = 6;
 const CHART_PAGE_SIZE: usize = 12;
+const MAX_FOLDER_HISTORY: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderStep {
+    Back,
+    Forward,
+}
+
+/// Navigation history for one snapshot. None means the unscoped All files
+/// view; an empty path is instead the indexed root's direct-file view.
+#[derive(Default)]
+pub struct FolderTrail {
+    earlier: VecDeque<Option<PathBuf>>,
+    later: Vec<Option<PathBuf>>,
+}
+
+impl FolderTrail {
+    pub fn visit(&mut self, previous: Option<PathBuf>) {
+        if self.earlier.len() == MAX_FOLDER_HISTORY {
+            self.earlier.pop_front();
+        }
+        self.earlier.push_back(previous);
+        self.later.clear();
+    }
+
+    pub fn can_step(&self, step: FolderStep) -> bool {
+        match step {
+            FolderStep::Back => !self.earlier.is_empty(),
+            FolderStep::Forward => !self.later.is_empty(),
+        }
+    }
+
+    pub fn step(
+        &mut self,
+        direction: FolderStep,
+        current: Option<PathBuf>,
+    ) -> Option<Option<PathBuf>> {
+        match direction {
+            FolderStep::Back => {
+                let path = self.earlier.pop_back()?;
+                self.later.push(current);
+                Some(path)
+            }
+            FolderStep::Forward => {
+                let path = self.later.pop()?;
+                self.earlier.push_back(current);
+                Some(path)
+            }
+        }
+    }
+}
 
 pub(crate) fn chart_folder_page(
     count: usize,
@@ -151,6 +202,60 @@ mod tests {
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn file_history_distinguishes_all_files_from_indexed_root() {
+        let mut trail = FolderTrail::default();
+        let root = Some(PathBuf::new());
+        let first = Some(PathBuf::from("گزارش‌ها"));
+        let second = Some(PathBuf::from("گزارش‌ها").join("next"));
+        assert!(!trail.can_step(FolderStep::Back));
+
+        trail.visit(None);
+        trail.visit(root.clone());
+        trail.visit(first.clone());
+        assert_eq!(
+            trail.step(FolderStep::Back, second.clone()),
+            Some(first.clone())
+        );
+        assert_eq!(
+            trail.step(FolderStep::Back, first.clone()),
+            Some(root.clone())
+        );
+        assert_eq!(trail.step(FolderStep::Back, root.clone()), Some(None));
+        assert_eq!(trail.step(FolderStep::Back, None), None);
+        assert_eq!(trail.step(FolderStep::Forward, None), Some(root.clone()));
+        assert_eq!(trail.step(FolderStep::Forward, root), Some(first.clone()));
+        assert!(trail.can_step(FolderStep::Forward));
+
+        trail.visit(first);
+        assert!(!trail.can_step(FolderStep::Forward));
+        assert_eq!(trail.step(FolderStep::Forward, second), None);
+    }
+
+    #[test]
+    fn folder_history_evicts_oldest_scope_and_stays_bounded_when_stepping() {
+        let mut trail = FolderTrail::default();
+        for n in 0..64 {
+            trail.visit(Some(PathBuf::from(n.to_string())));
+        }
+        let mut current = Some(PathBuf::from("current"));
+        for n in (32..64).rev() {
+            current = trail.step(FolderStep::Back, current).unwrap();
+            assert_eq!(current, Some(PathBuf::from(n.to_string())));
+        }
+        assert!(!trail.can_step(FolderStep::Back));
+        for n in 33..64 {
+            current = trail.step(FolderStep::Forward, current).unwrap();
+            assert_eq!(current, Some(PathBuf::from(n.to_string())));
+        }
+        assert_eq!(
+            trail.step(FolderStep::Forward, current),
+            Some(Some(PathBuf::from("current")))
+        );
+        assert!(!trail.can_step(FolderStep::Forward));
+        assert_eq!(trail.earlier.len(), MAX_FOLDER_HISTORY);
+    }
 
     #[test]
     fn chart_pages_are_bounded_complete_and_stable() {

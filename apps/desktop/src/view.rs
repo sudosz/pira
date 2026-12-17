@@ -15,6 +15,7 @@ pub(crate) mod windows_health;
 
 use crate::{
     file_filter::CATEGORIES,
+    folders::FolderStep,
     table_order::{self, CompareColumn, Direction, FileColumn, TableOrder},
     typography,
     workspace::{FileInspection, Page, Workspace, catalog_clipboard_path},
@@ -41,6 +42,8 @@ gpui::actions!(
         CloseFileDetails,
         FocusFileSearch,
         GoToParentFolder,
+        GoBackInFiles,
+        GoForwardInFiles,
         GoToParentChart,
         CloseCategoryChooser
     ]
@@ -57,8 +60,16 @@ pub fn bind(cx: &mut App) {
     } else {
         "alt-up"
     };
+    let (back, forward) = if cfg!(target_os = "macos") {
+        ("cmd-[", "cmd-]")
+    } else {
+        ("alt-left", "alt-right")
+    };
+    let browsing = Some("PiraFiles && !CategoryChooser && !FileDetails");
     cx.bind_keys([
         KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
+        KeyBinding::new(back, GoBackInFiles, browsing),
+        KeyBinding::new(forward, GoForwardInFiles, browsing),
         KeyBinding::new(
             parent,
             GoToParentFolder,
@@ -2492,9 +2503,53 @@ fn scan_coverage(scan: &Scan, p: Palette, show_complete: bool) -> Option<Div> {
     Some(block)
 }
 
+fn step_file_history(
+    this: &mut Workspace,
+    direction: FolderStep,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if this.folder_trail.can_step(direction) {
+        // The focused folder row or disappearing nav button may be replaced.
+        // Search is stable and must remain editable across a history step.
+        if !this.file_query.read(cx).focus_handle(cx).is_focused(window) {
+            window.focus(&this.focus, cx);
+        }
+        this.step_files_folder(direction, cx);
+    }
+}
+
+fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .when(this.folder_trail.can_step(FolderStep::Back), |row| {
+            row.child(action(
+                "files-folder-back",
+                "Back",
+                p,
+                false,
+                |this, _, window, cx| step_file_history(this, FolderStep::Back, window, cx),
+                cx,
+            ))
+        })
+        .when(this.folder_trail.can_step(FolderStep::Forward), |row| {
+            row.child(action(
+                "files-folder-forward",
+                "Forward",
+                p,
+                false,
+                |this, _, window, cx| step_file_history(this, FolderStep::Forward, window, cx),
+                cx,
+            ))
+        })
+}
+
 fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let Some(path) = &this.folder_path else {
-        return div().child(action(
+        return folder_toolbar(this, p, cx).child(action(
             "browse-folders",
             "Browse folders",
             p,
@@ -2529,11 +2584,7 @@ fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
         .flex_col()
         .gap_2()
         .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
+            folder_toolbar(this, p, cx)
                 .child(action(
                     "all-scanned-files",
                     "All files",
@@ -3889,6 +3940,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GoToParentFolder, _, cx| {
                 this.files_folder_up(cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoBackInFiles, window, cx| {
+                step_file_history(this, FolderStep::Back, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &GoForwardInFiles, window, cx| {
+                step_file_history(this, FolderStep::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseCategoryChooser, window, cx| {
                 this.categories_open = false;

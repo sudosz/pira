@@ -1,5 +1,10 @@
 use crate::table_order::{self, CompareColumn, Direction, FileColumn, TableOrder};
-use crate::{appearance::ThemeMode, file_filter, folders::Folders, search_input::SearchInput};
+use crate::{
+    appearance::ThemeMode,
+    file_filter,
+    folders::{FolderStep, FolderTrail, Folders},
+    search_input::SearchInput,
+};
 use gpui::{
     App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
     TitlebarOptions, UniformListScrollHandle, Window, WindowAppearance, WindowBounds,
@@ -203,6 +208,7 @@ pub struct Workspace {
     pub scan: Option<Arc<Scan>>,
     pub folders: Option<Arc<Folders>>,
     pub folder_path: Option<PathBuf>,
+    pub folder_trail: FolderTrail,
     pub include_subfolders: bool,
     pub folder_scroll: UniformListScrollHandle,
     pub file_inspection: Option<FileInspection>,
@@ -317,6 +323,7 @@ impl Workspace {
             scan: None,
             folders: None,
             folder_path: None,
+            folder_trail: FolderTrail::default(),
             include_subfolders: false,
             folder_scroll: UniformListScrollHandle::new(),
             file_inspection: None,
@@ -714,6 +721,7 @@ impl Workspace {
             self.folders = None;
             self.ring_navigation.reset();
             self.folder_path = None;
+            self.folder_trail = FolderTrail::default();
             self.include_subfolders = false;
             self.file_inspection = None;
             self.cleanup = None;
@@ -770,6 +778,7 @@ impl Workspace {
         self.folders = None;
         self.ring_navigation.reset();
         self.folder_path = None;
+        self.folder_trail = FolderTrail::default();
         self.include_subfolders = false;
         self.folder_scroll = UniformListScrollHandle::new();
         self.invalidate_file_filter();
@@ -1007,6 +1016,17 @@ impl Workspace {
         {
             return;
         }
+        self.folder_trail.visit(self.folder_path.clone());
+        self.apply_files_folder(path, cx);
+    }
+
+    pub fn step_files_folder(&mut self, direction: FolderStep, cx: &mut Context<Self>) {
+        if let Some(path) = self.folder_trail.step(direction, self.folder_path.clone()) {
+            self.apply_files_folder(path, cx);
+        }
+    }
+
+    fn apply_files_folder(&mut self, path: Option<PathBuf>, cx: &mut Context<Self>) {
         self.file_inspection = None;
         self.folder_path = path;
         if self.folder_path.is_none() {
