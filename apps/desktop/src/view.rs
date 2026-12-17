@@ -2644,139 +2644,121 @@ fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
         })
 }
 
-fn folder_browser(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    let Some(path) = &this.folder_path else {
-        return folder_toolbar(this, p, cx)
-            .child(action(
-                "browse-folders",
-                "Browse folders",
-                p,
-                false,
-                |this, _, window, cx| {
-                    window.focus(&this.focus, cx);
-                    this.set_files_folder(Some(Default::default()), cx);
-                },
-                cx,
-            ))
-            .child(file_properties::folder_button(this, Path::new(""), p, cx));
-    };
-    let current = if path.as_os_str().is_empty() {
-        "Scanned root".into()
-    } else {
-        typography::path_label(path)
-    };
-    let children = this
-        .files_in_folder()
-        .map_or(0, |folder| folder.children.len());
-    div()
+fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
+    let path = this.folder_path.as_deref();
+    let current = path.map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
+    let current = typography::path_label(&current);
+    folder_toolbar(this, p, cx)
         .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {
-            // Scope buttons/rows can disappear after moving to their parent.
-            // Only intercept the shortcut in this subtree: search and other
-            // stable controls handle it at the workspace without losing focus.
             if this.folder_path.as_deref().and_then(Path::parent).is_some() {
                 window.focus(&this.focus, cx);
                 this.files_folder_up(cx);
             }
             cx.stop_propagation();
         }))
-        .flex()
-        .flex_col()
-        .gap_2()
+        .when(path.and_then(Path::parent).is_some(), |bar| {
+            bar.child(action(
+                "files-folder-up",
+                "↑ Up",
+                p,
+                false,
+                |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    this.files_folder_up(cx);
+                },
+                cx,
+            ))
+        })
         .child(
-            folder_toolbar(this, p, cx)
-                .child(action(
-                    "all-scanned-files",
-                    "All files",
+            div()
+                .id("files-address")
+                .role(gpui::Role::Group)
+                .aria_label(format!("Indexed location: {current}"))
+                .min_w(px(130.))
+                .flex_1()
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(6.))
+                .px_3()
+                .py_2()
+                .tooltip({
+                    let current = current.clone();
+                    move |_, cx| {
+                        cx.new(|_| FullPathTip {
+                            value: current.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    }
+                })
+                .child(label(current, p.text).truncate()),
+        )
+        .when(
+            path.is_some_and(|path| !path.as_os_str().is_empty()),
+            |bar| {
+                bar.child(action(
+                    "files-folder-root",
+                    "Root",
                     p,
                     false,
                     |this, _, window, cx| {
                         window.focus(&this.focus, cx);
-                        this.set_files_folder(None, cx);
+                        this.set_files_folder(Some(Default::default()), cx);
                     },
                     cx,
                 ))
-                .when(!path.as_os_str().is_empty(), |row| {
-                    row.child(action(
-                        "files-folder-up",
-                        "Up",
-                        p,
-                        false,
-                        |this, _, window, cx| {
-                            window.focus(&this.focus, cx);
-                            this.files_folder_up(cx);
-                        },
-                        cx,
-                    ))
-                    .child(action(
-                        "files-folder-root",
-                        "Root",
-                        p,
-                        false,
-                        |this, _, window, cx| {
-                            window.focus(&this.focus, cx);
-                            this.set_files_folder(Some(Default::default()), cx);
-                        },
-                        cx,
-                    ))
-                })
-                .child(label(current, p.text).min_w_0().truncate())
-                .child(file_properties::folder_button(this, path, p, cx)),
+            },
         )
-        .when(children > 0, |browser| {
-            browser.child(
-                uniform_list(
-                    "indexed-folders",
-                    children,
-                    cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
-                        let Some(folder) = this.files_in_folder() else {
-                            return Vec::new();
-                        };
-                        range
-                            .filter_map(|i| folder.children.get(i).map(|path| (i, path)))
-                            .map(|(i, path)| {
-                                let title = typography::path_label(
-                                    path.file_name().map(Path::new).unwrap_or(path),
-                                );
-                                let data = this.folders.as_ref().and_then(|index| index.get(path));
-                                let target = path.clone();
-                                div()
-                                    .id(("indexed-folder", i))
-                                    .tab_index(0)
-                                    .h(px(30.))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_2()
-                                    .border_1()
-                                    .rounded(px(6.))
-                                    .border_color(transparent_black())
-                                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(rgb(p.active)))
-                                    .child(label("Folder", p.muted))
-                                    .child(label(title, p.text).flex_1().min_w_0().truncate())
-                                    .when_some(data, |row, folder| {
-                                        row.child(
-                                            label(human_bytes(folder.total.bytes), p.muted)
-                                                .flex_none(),
-                                        )
-                                    })
-                                    .child(label("›", p.muted))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        // The row is removed when opening its child scope.
-                                        window.focus(&this.focus, cx);
-                                        this.set_files_folder(Some(target.clone()), cx);
-                                    }))
-                            })
-                            .collect::<Vec<_>>()
-                    }),
-                )
-                .track_scroll(&this.folder_scroll)
-                .h(px((children.min(4) * 30) as f32))
-                .w_full(),
-            )
-        })
-        .child(label("Only folders with indexed files are shown.", p.muted))
+        .child(action(
+            if path.is_some() {
+                "all-scanned-files"
+            } else {
+                "browse-folders"
+            },
+            if path.is_some() {
+                "All files"
+            } else {
+                "Folders"
+            },
+            p,
+            false,
+            |this, _, window, cx| {
+                window.focus(&this.focus, cx);
+                this.set_files_folder(this.folder_path.is_none().then(Default::default), cx);
+            },
+            cx,
+        ))
+        .child(file_properties::folder_button(
+            this,
+            path.unwrap_or_else(|| Path::new("")),
+            p,
+            cx,
+        ))
+}
+
+fn indexed_folder_row(
+    path: &Path,
+    bytes: u64,
+    index: usize,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let name = path.file_name().map_or(path, Path::new);
+    let target = path.to_owned();
+    file_row(name, "Folder".into(), bytes, p)
+        .id(("indexed-folder", index))
+        .role(gpui::Role::Button)
+        .aria_label(format!("Open folder {}", typography::path_label(name)))
+        .tab_index(0)
+        .border_color(rgb(p.border))
+        .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
+        .cursor_pointer()
+        .hover(move |style| style.bg(rgb(p.active)))
+        .child(div().w(px(32.)).flex_none().child(label("›", p.muted)))
+        .on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus, cx);
+            this.set_files_folder(Some(target.clone()), cx);
+        }))
 }
 
 fn subfolder_toggle(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
@@ -3316,6 +3298,7 @@ impl Render for Workspace {
             p,
             cx,
         ));
+        let files_page = self.page == Page::Files;
         let mut body = div()
             .flex_1()
             .min_w_0()
@@ -3323,6 +3306,7 @@ impl Render for Workspace {
             .flex_col()
             .gap_4()
             .p(px(if compact { 20. } else { 28. }))
+            .when(files_page, |body| body.min_h_0().size_full().gap_3().p_4())
             .child(
                 div()
                     .flex()
@@ -3335,14 +3319,16 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(caption(
-                                if self.page == Page::Remote {
-                                    "SFTP / WORKSPACE"
-                                } else {
-                                    "LOCAL STORAGE / WORKSPACE"
-                                },
-                                p,
-                            ))
+                            .when(!files_page, |header| {
+                                header.child(caption(
+                                    if self.page == Page::Remote {
+                                        "SFTP / WORKSPACE"
+                                    } else {
+                                        "LOCAL STORAGE / WORKSPACE"
+                                    },
+                                    p,
+                                ))
+                            })
                             .child(reveal(
                                 div()
                                     .text_size(px(if compact { 29. } else { 36. }))
@@ -3354,11 +3340,13 @@ impl Render for Workspace {
                                 210,
                                 7.0,
                             ))
-                            .child(
-                                label(self.page.description(), p.muted)
-                                    .text_size(px(14.))
-                                    .line_height(px(21.)),
-                            ),
+                            .when(!files_page || self.scan.is_none(), |header| {
+                                header.child(
+                                    label(self.page.description(), p.muted)
+                                        .text_size(px(14.))
+                                        .line_height(px(21.)),
+                                )
+                            }),
                     )
                     .when(self.page == Page::Overview, |header| {
                         header.child(action(
@@ -3446,6 +3434,7 @@ impl Render for Workspace {
                         | Page::Organizer
                         | Page::History
                         | Page::Health
+                        | Page::Files
                 ),
                 |layout| {
                     layout.child(
@@ -3575,9 +3564,7 @@ impl Render for Workspace {
             }
             Page::Files => {
                 if let Some(s) = &self.scan {
-                    if let Some(warning) = scan_coverage(s, p, false) {
-                        body = body.child(warning);
-                    }
+                    let partial = s.cancelled || s.truncated || s.error_count > 0;
                     let count = self.visible_file_count(s);
                     let filtered = self.matched_files.is_some() || self.filter_pending;
                     let available = self.files_in_folder().map_or(s.files.len(), |folder| {
@@ -3587,24 +3574,36 @@ impl Render for Workspace {
                             folder.files.len()
                         }
                     });
+                    let folders = self
+                        .files_in_folder()
+                        .map_or(0, |folder| folder.children.len());
+                    let rows = folders.saturating_add(count);
                     body = body.child(
                         panel(p)
-                            .h(px(if self.folder_path.is_some() {
-                                574.
-                            } else {
-                                476.
-                            }))
-                            .child(heading(
-                                if filtered {
-                                    format!("{count} of {available} files")
-                                } else {
-                                    format!("{} files", s.files.len())
-                                },
-                                p,
-                            ))
-                            .child(folder_browser(self, p, cx))
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(folder_browser(self, s, p, cx))
                             .child(files_toolbar(self, p, cx))
-                            .when(self.filter_pending, |panel| {
+                            .child(label(
+                                match (folders, filtered) {
+                                    (0, false) => format!("{count} files"),
+                                    (0, true) => format!("{count} of {available} files"),
+                                    (_, false) => format!("{folders} folders · {count} files"),
+                                    (_, true) => format!("{folders} folders · {count} of {available} files"),
+                                },
+                                p.dim,
+                            ))
+                            .when(partial, |panel| {
+                                panel.child(label(
+                                    "Partial scan · Some items weren’t indexed. See Overview for details.",
+                                    p.muted,
+                                ))
+                            })
+                            .when(self.file_order.pending, |panel| {
+                                panel.child(label("Sorting…", p.dim))
+                            })
+                            .when(self.filter_pending && count != 0, |panel| {
                                 panel.child(label("Updating file results…", p.dim))
                             })
                             .when(!s.files.is_empty(), |panel| {
@@ -3624,9 +3623,6 @@ impl Render for Workspace {
                                     .child(div().w(px(32.)).flex_none()),
                                 )
                             })
-                            .when(self.file_order.pending, |panel| {
-                                panel.child(label("Sorting…", p.dim))
-                            })
                             .when(count == 0, |panel| {
                                 panel.child(label(
                                     if self.filter_pending {
@@ -3645,41 +3641,39 @@ impl Render for Workspace {
                                     p.muted,
                                 ))
                             })
-                            .when(count != 0, |panel| {
+                            .when(rows != 0, |panel| {
                                 panel.child(
                                     uniform_list(
                                         "files",
-                                        count,
+                                        rows,
                                         cx.processor(
                                             move |this, range: std::ops::Range<usize>, _, cx| {
                                                 let Some(s) = &this.scan else {
                                                     return Vec::new();
                                                 };
+                                                let folder = this.files_in_folder();
                                                 range
-                                                    .filter_map(|i| {
-                                                        this.visible_file_index(i)
-                                                            .and_then(|index| s.files.get(index))
-                                                    })
-                                                    .map(|e| {
-                                                        file_row(
-                                                            e.path
-                                                                .strip_prefix(&s.root)
-                                                                .unwrap_or(&e.path),
-                                                            table_order::category_label(e.category)
-                                                                .to_owned(),
+                                                    .filter_map(|row| {
+                                                        if row < folders {
+                                                            let path = folder?.children.get(row)?;
+                                                            let info = this.folders.as_ref()?.get(path)?;
+                                                            return Some(indexed_folder_row(path, info.total.bytes, row, p, cx).into_any_element());
+                                                        }
+                                                        let e = this.visible_file_index(row - folders)
+                                                            .and_then(|index| s.files.get(index))?;
+                                                        Some(file_row(
+                                                            e.path.strip_prefix(&s.root).unwrap_or(&e.path),
+                                                            table_order::category_label(e.category).to_owned(),
                                                             e.bytes,
                                                             p,
                                                         )
                                                         .child(file_details_button(
                                                             e,
-                                                            this.file_inspection
-                                                                .as_ref()
-                                                                .is_some_and(|d| {
-                                                                    d.item.path() == e.path
-                                                                }),
+                                                            this.file_inspection.as_ref().is_some_and(|d| d.item.path() == e.path),
                                                             p,
                                                             cx,
                                                         ))
+                                                        .into_any_element())
                                                     })
                                                     .collect::<Vec<_>>()
                                             },
@@ -3687,6 +3681,7 @@ impl Render for Workspace {
                                     )
                                     .track_scroll(&self.files_scroll)
                                     .flex_1()
+                                    .min_h_0()
                                     .w_full(),
                                 )
                             }),
@@ -3856,7 +3851,8 @@ impl Render for Workspace {
             .id(("workspace-scroll", self.page as usize))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll();
+            .when(files_page, |workspace| workspace.overflow_hidden())
+            .when(!files_page, |workspace| workspace.overflow_y_scroll());
         #[cfg(target_os = "linux")]
         let workspace_scroll = workspace_scroll.when(self.page == Page::Duplicates, |scroll| {
             scroll.track_scroll(&self.duplicate_review.scroll)

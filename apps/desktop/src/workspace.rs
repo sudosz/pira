@@ -205,7 +205,6 @@ pub struct Workspace {
     pub folder_path: Option<PathBuf>,
     pub folder_trail: FolderTrail,
     pub include_subfolders: bool,
-    pub folder_scroll: UniformListScrollHandle,
     pub file_inspection: Option<FileInspection>,
     pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
     pub overview_scan_details: bool,
@@ -346,7 +345,6 @@ impl Workspace {
             folder_path: None,
             folder_trail: FolderTrail::default(),
             include_subfolders: false,
-            folder_scroll: UniformListScrollHandle::new(),
             file_inspection: None,
             largest_file_menu: None,
             overview_scan_details: false,
@@ -774,7 +772,6 @@ impl Workspace {
             self.matched_files = None;
             self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
             self.files_scroll = UniformListScrollHandle::new();
-            self.folder_scroll = UniformListScrollHandle::new();
         }
         if compare {
             self.comparison = None;
@@ -828,7 +825,6 @@ impl Workspace {
         self.folder_path = None;
         self.folder_trail = FolderTrail::default();
         self.include_subfolders = false;
-        self.folder_scroll = UniformListScrollHandle::new();
         self.invalidate_file_filter();
         self.matched_files = None;
         self.file_order = TableOrder::new(FileColumn::Size, Direction::Descending);
@@ -1080,7 +1076,7 @@ impl Workspace {
         if self.folder_path.is_none() {
             self.include_subfolders = false;
         }
-        self.folder_scroll
+        self.files_scroll
             .scroll_to_item_strict(0, ScrollStrategy::Top);
         self.filter_files(cx);
         cx.notify();
