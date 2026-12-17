@@ -116,6 +116,8 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Inspect one Cargo quarantine receipt without moving anything (Linux).
+    InspectCargoQuarantine { project: PathBuf, receipt: String },
     /// Restore one quarantined Cargo file without replacing a newer file (Linux).
     RestoreCargo { project: PathBuf, receipt: String },
     /// Inspect one timestamp-based CPython cache and its companion source, without changing either (Linux).
@@ -463,6 +465,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name,
             approve,
         } => cargo_cleanup::quarantine(&project, &name, approve.as_deref())?,
+        Command::InspectCargoQuarantine { project, receipt } => {
+            cargo_cleanup::inspect(&project, &receipt)?
+        }
         Command::RestoreCargo { project, receipt } => cargo_cleanup::restore(&project, &receipt)?,
         Command::ReviewPythonCache {
             project,

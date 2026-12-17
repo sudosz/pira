@@ -18,6 +18,22 @@ pub fn quarantine(root: &Path, name: &str, approval: Option<&str>) -> io::Result
         ))
     }
 }
+/// Inspect the same validated receipt used by restore, without moving either file.
+pub fn inspect(root: &Path, receipt: &str) -> io::Result<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::inspect(root, receipt)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, receipt);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Cargo quarantine currently requires Linux",
+        ))
+    }
+}
+
 pub fn restore(root: &Path, receipt: &str) -> io::Result<Value> {
     #[cfg(target_os = "linux")]
     {
@@ -295,7 +311,7 @@ mod linux {
             json!({"mode":"quarantined", "receipt":id, "reclaimed_bytes":0, "permanent_deletion":false}),
         )
     }
-    pub(super) fn restore(root: &Path, receipt: &str) -> io::Result<Value> {
+    fn open_receipt(root: &Path, receipt: &str) -> io::Result<(Profile, File, Plan)> {
         if receipt.len() != 64
             || !receipt
                 .bytes()
@@ -318,6 +334,58 @@ mod linux {
         {
             return Err(invalid("receipt is not valid for this profile"));
         }
+        Ok((profile, slot, plan))
+    }
+
+    enum EntryState {
+        Missing,
+        ReviewedFile,
+        Other,
+    }
+
+    fn entry_state(dir: &File, name: &str, expected: &Identity) -> io::Result<EntryState> {
+        match metadata(dir, name) {
+            Ok(meta) => Ok(if expected.same_payload(&Identity::from(meta)) {
+                EntryState::ReviewedFile
+            } else {
+                EntryState::Other
+            }),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(EntryState::Missing),
+            // Some kinds of conflicting entries (e.g. links) deliberately fail
+            // validation. Only a genuine missing entry is safe to describe as absent.
+            Err(error)
+                if error.kind() == io::ErrorKind::InvalidInput
+                    || error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) =>
+            {
+                Ok(EntryState::Other)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn inspect(root: &Path, receipt: &str) -> io::Result<Value> {
+        use EntryState::{Missing, Other, ReviewedFile};
+        let (profile, slot, plan) = open_receipt(root, receipt)?;
+        let original = entry_state(&profile.dir, &plan.name, &plan.identity)?;
+        let payload = entry_state(&slot, PAYLOAD, &plan.identity)?;
+        let state = match (original, payload) {
+            (Missing, ReviewedFile) => "ready_to_restore",
+            (Other | ReviewedFile, ReviewedFile) => "destination_occupied",
+            (ReviewedFile, Missing) => "at_original_path",
+            (_, Missing) => "payload_missing",
+            (_, Other) => "payload_changed",
+        };
+        Ok(json!({
+            "mode": "receipt_review",
+            "receipt": receipt,
+            "path": format!("target/debug/{}", plan.name),
+            "state": state,
+            "permanent_deletion": false
+        }))
+    }
+
+    pub(super) fn restore(root: &Path, receipt: &str) -> io::Result<Value> {
+        let (profile, slot, plan) = open_receipt(root, receipt)?;
         if !plan
             .identity
             .same_payload(&Identity::from(metadata(&slot, PAYLOAD)?))
@@ -342,5 +410,65 @@ mod linux {
                 ))
             })?;
         Ok(json!({"mode":"restored", "path": format!("target/debug/{}",plan.name)}))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::{fs as disk, os::unix::fs::symlink};
+
+        #[test]
+        fn receipt_inspection_does_not_move_files_and_never_advises_overwriting() {
+            let temp = tempfile::tempdir().unwrap();
+            let project = temp.path();
+            let debug = project.join("target/debug");
+            disk::create_dir_all(&debug).unwrap();
+            disk::write(project.join("Cargo.toml"), b"# fixture").unwrap();
+            disk::write(project.join("target/CACHEDIR.TAG"), CACHE_TAG).unwrap();
+            disk::write(debug.join(".cargo-lock"), b"").unwrap();
+            let name = "fixture.d";
+            let original = debug.join(name);
+            disk::write(&original, b"original bytes").unwrap();
+            let preview = quarantine(project, name, None).unwrap();
+            let receipt = preview["approval"].as_str().unwrap();
+            assert!(inspect(project, receipt).is_err());
+            quarantine(project, name, Some(receipt)).unwrap();
+            let held = debug.join(QUARANTINE_DIR).join(receipt).join(PAYLOAD);
+            let review = || {
+                inspect(project, receipt).unwrap()["state"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            };
+            assert_eq!(review(), "ready_to_restore");
+            assert!(!original.exists());
+            assert_eq!(disk::read(&held).unwrap(), b"original bytes");
+
+            let unrelated = project.join("unrelated");
+            disk::write(&unrelated, b"not the reviewed file").unwrap();
+            symlink(&unrelated, &original).unwrap();
+            assert_eq!(review(), "destination_occupied");
+            assert!(restore(project, receipt).is_err());
+            assert_eq!(disk::read(&unrelated).unwrap(), b"not the reviewed file");
+            assert_eq!(disk::read(&held).unwrap(), b"original bytes");
+            disk::remove_file(&original).unwrap();
+            restore(project, receipt).unwrap();
+            assert_eq!(review(), "at_original_path");
+            assert_eq!(disk::read(&original).unwrap(), b"original bytes");
+            assert!(!held.exists());
+
+            let preview = quarantine(project, name, None).unwrap();
+            let another = preview["approval"].as_str().unwrap();
+            quarantine(project, name, Some(another)).unwrap();
+            let held = debug.join(QUARANTINE_DIR).join(another).join(PAYLOAD);
+            disk::write(&held, b"changed byte length").unwrap();
+            assert_eq!(
+                inspect(project, another).unwrap()["state"],
+                "payload_changed"
+            );
+            assert!(restore(project, another).is_err());
+            assert_eq!(disk::read(&held).unwrap(), b"changed byte length");
+            assert!(!original.exists());
+        }
     }
 }
