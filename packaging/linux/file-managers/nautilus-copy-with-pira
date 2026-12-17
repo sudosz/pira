@@ -1,0 +1,22 @@
+#!/bin/sh
+# Nautilus supplies local selections as individual argv entries. Ignore the
+# newline-delimited selection variables and never parse a filename as shell code.
+set -eu
+case ${PWD-} in
+    /*) ;;
+    *) exit 1 ;;
+esac
+[ "$#" -gt 0 ] || exit 0
+remaining=$#
+while [ "$remaining" -gt 0 ]; do
+    item=$1
+    shift
+    case "$item" in
+        '') exit 1 ;;
+        /*) ;;
+        *) item="${PWD%/}/$item" ;;
+    esac
+    set -- "$@" "$item"
+    remaining=$((remaining - 1))
+done
+exec pira-desktop --transfer "$@"

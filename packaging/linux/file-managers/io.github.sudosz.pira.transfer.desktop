@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Service
+Name=Pira Transfer
+MimeType=application/octet-stream;
+Actions=PiraTransfer;
+X-KDE-Protocol=file
+X-KDE-MaxNumberOfUrls=256
+X-KDE-Priority=TopLevel
+
+[Desktop Action PiraTransfer]
+Name=Copy with Pira…
+Name[fa]=کپی با پیرا…
+Icon=io.github.sudosz.pira
+Exec=pira-desktop --transfer %F
