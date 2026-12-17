@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test Pira Transfer Verify-only inside a private Linux X11/D-Bus session."""
+"""Test Pira Transfer in a private Linux X11/D-Bus session."""
 import argparse
 from contextlib import contextmanager
 import csv
@@ -22,6 +22,10 @@ PICKS = [
     ("Choose the first file", "first.txt"),
     ("Choose the second file", "equal.txt"),
     ("Choose the second file", "other.txt"),
+]
+CUT_PICKS = [
+    ("Choose one file to move", "first.txt", False),
+    ("Choose destination folder", "target", True),
 ]
 FIXTURES = {"first.txt": b"alpha", "equal.txt": b"alpha", "other.txt": b"omega"}
 
@@ -60,7 +64,7 @@ def managed_process(command, log):
                     process.wait(timeout=4)
 
 
-def serve_portal(root):
+def serve_portal(root, cut):
     from gi.repository import Gio, GLib
 
     conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -73,16 +77,16 @@ def serve_portal(root):
       </method>
     </interface></node>
     """)
-    picks = iter(PICKS)
+    picks = iter(CUT_PICKS if cut else [(title, path, False) for title, path in PICKS])
 
     def request(connection, sender, _path, _interface, method, parameters, invocation):
         _parent, title, options = parameters.unpack()
         expected = next(picks, None)
         token = options.get("handle_token", "")
         accept = options.get("accept_label")
-        if (method != "OpenFile" or title != "Open File" or expected is None
-                or options.get("directory", False) or options.get("multiple", False)
-                or accept != expected[0] or not re.fullmatch("[A-Za-z0-9_]{1,128}", token)):
+        if (method != "OpenFile" or title not in (("Open File", "Open Folder") if cut else ("Open File",)) or expected is None
+                or bool(options.get("directory", False)) != expected[2]
+                or options.get("multiple", False) or accept != expected[0] or not re.fullmatch("[A-Za-z0-9_]{1,128}", token)):
             print(f"Unexpected FileChooser request: {title!r}, {options!r}", flush=True)
             invocation.return_dbus_error(
                 "org.freedesktop.portal.Error.Failed", "Unexpected fixture picker request"
@@ -99,7 +103,7 @@ def serve_portal(root):
                 GLib.Variant("(ua{sv})", (0, {"uris": GLib.Variant("as", [uri])})),
             )
             with (root / "picks.jsonl").open("a") as out:
-                print(json.dumps(expected), file=out)
+                print(json.dumps(expected if cut else expected[:2]), file=out)
             return GLib.SOURCE_REMOVE
 
         GLib.timeout_add(120, deliver)
@@ -206,7 +210,7 @@ class Screen:
                         break
         return sorted(set(boxes))
 
-    def inverted_footer_boxes(self, phrase):
+    def inverted_footer_boxes(self, phrase, *, main=False):
         # In the light theme the primary button has white text on a dark
         # surface. Sparse full-window OCR can skip the entire dark island.
         # Find actual controls in the footer and require an exact OCR match
@@ -214,7 +218,7 @@ class Screen:
         width, height = map(int, run(
             "identify", "-format", "%w %h", str(self.image), capture_output=True, text=True
         ).stdout.split())
-        x0, y0 = width // 2, max(0, height - 92)
+        x0, y0 = (0, 130) if main else (width // 2, max(0, height - 92))
         span, rise = width - x0, height - y0
         raw = run(
             "convert", str(self.image), "-crop", f"{span}x{rise}+{x0}+{y0}",
@@ -271,14 +275,39 @@ class Screen:
                 return [(top + y // scale, left + x // scale)]
         return []
 
+    def cut_mode_boxes(self):
+        # Preprocess the segmented controls as a row, not a guessed click.
+        left, top, width, height, scale = 12, 72, 280, 54, 4
+        crop = self.image.with_name("cut-mode-ocr.png")
+        run("convert", str(self.image), "-crop", f"{width}x{height}+{left}+{top}",
+            "+repage", "-background", "white", "-alpha", "remove", "-alpha", "off",
+            "-colorspace", "Gray", "-normalize", "-resize", f"{scale * 100}%", str(crop))
+        for segmentation in (7, 11):
+            result = run("tesseract", str(crop), "stdout", "--psm", str(segmentation), "tsv",
+                         capture_output=True, text=True, encoding="utf-8")
+            choices = []
+            for word in csv.DictReader(io.StringIO(result.stdout), delimiter="\t"):
+                if normalize(word["text"]) == "cut":
+                    x = int(word["left"]) + int(word["width"]) // 2
+                    y = int(word["top"]) + int(word["height"]) // 2
+                    if 0 <= x < width * scale and 0 <= y < height * scale:
+                        choices.append((top + y // scale, left + x // scale))
+            if len(choices) == 1:
+                return choices
+        return []
+
     def want(self, phrase, *, duplicates=1, occurrence=0, click=False,
-             primary_footer=False, copy_mode=False):
+             primary_footer=False, copy_mode=False, cut_mode=False, main_control=False):
         def locate():
             boxes = self.boxes(phrase)
             if not boxes and primary_footer:
                 boxes = self.inverted_footer_boxes(phrase)
+            if not boxes and main_control:
+                boxes = self.inverted_footer_boxes(phrase, main=True)
             if copy_mode and len(boxes) != duplicates:
                 boxes = self.copy_mode_boxes()
+            if cut_mode and len(boxes) != duplicates:
+                boxes = self.cut_mode_boxes()
             return boxes[occurrence] if len(boxes) == duplicates else None
 
         try:
@@ -299,14 +328,16 @@ def fixture_state(directory):
     return result
 
 
-def exercise(binary, root, screenshots):
+def exercise(binary, root, screenshots, cut):
     script = Path(__file__).resolve()
     fixtures = root / "fixtures"
-    fixtures.mkdir()
+    fixtures.mkdir(mode=0o700)
+    if cut:
+        (fixtures / "target").mkdir(mode=0o700)
     for name, contents in FIXTURES.items():
         (fixtures / name).write_bytes(contents)
-    before = fixture_state(fixtures)
-    with managed_process([sys.executable, str(script), "--portal", str(root)],
+    before = None if cut else fixture_state(fixtures)
+    with managed_process([sys.executable, str(script), "--portal", str(root), "cut" if cut else "verify"],
                          root / "portal.log") as portal:
         wait_until(lambda: (root / "portal-ready").exists() or portal.poll() is not None,
                    "The test portal did not start")
@@ -329,6 +360,9 @@ def exercise(binary, root, screenshots):
             run("xdotool", "windowfocus", "--sync", window)
             screen = Screen(window, root / "screen.png")
             try:
+                if cut:
+                    exercise_cut(screen, fixtures, root, screenshots)
+                    return
                 screen.want("Verify only", click=True)
                 screen.want("First file")
                 screen.want("Second file")
@@ -359,19 +393,57 @@ def exercise(binary, root, screenshots):
                 if screenshots and screen.image.is_file():
                     # Only the most recent successful capture of the private
                     # synthetic window, never a host desktop or OCR derivative.
-                    shutil.copyfile(screen.image, screenshots / "verify-last.png")
+                    shutil.copyfile(screen.image, screenshots / ("cut-last.png" if cut else "verify-last.png"))
                 raise
     print("Native Verify-only: match and same-size difference, old result cleared, fixture unchanged.")
 
 
+def exercise_cut(screen, fixtures, root, screenshots):
+    original = fixtures / "first.txt"
+    target = fixtures / "target" / "first.txt"
+    inode = original.stat().st_ino
+    screen.want("Cut", click=True, cut_mode=True)
+    screen.want("Move one file")
+    screen.want("Choose file", click=True)
+    screen.want("Choose folder", click=True)
+    screen.want("Review move", click=True, main_control=True)
+    screen.want("Move file", main_control=True)
+    if target.exists() or original.read_bytes() != b"alpha":
+        raise RuntimeError("Review modified the original or destination")
+    screen.want("Move file", click=True, main_control=True)
+    screen.want("File moved")
+    if original.exists() or target.read_bytes() != b"alpha" or target.stat().st_ino != inode:
+        raise RuntimeError("Move did not retain the exact original inode and bytes")
+    if screenshots:
+        shutil.copyfile(screen.image, screenshots / "cut-moved.png")
+    screen.want("Review undo", click=True)
+    screen.want("Restore file", main_control=True)
+    if original.exists() or target.read_bytes() != b"alpha":
+        raise RuntimeError("Review undo restored before approval")
+    screen.want("Restore file", click=True, main_control=True)
+    screen.want("File restored")
+    if target.exists() or original.read_bytes() != b"alpha" or original.stat().st_ino != inode:
+        raise RuntimeError("Explicit undo did not restore the exact original")
+    for name in ("equal.txt", "other.txt"):
+        if (fixtures / name).read_bytes() != FIXTURES[name]:
+            raise RuntimeError("Move or undo modified a separate fixture")
+    chosen = [tuple(json.loads(row)) for row in (root / "picks.jsonl").read_text().splitlines()]
+    if chosen != CUT_PICKS:
+        raise RuntimeError(f"Expected private Cut fixture choices, got {chosen!r}")
+    if screenshots:
+        shutil.copyfile(screen.image, screenshots / "cut-restored.png")
+    print("Native Cut: read-only review, receipt-backed move, explicit undo, same inode and bytes.")
+
+
 def main():
-    if len(sys.argv) == 3 and sys.argv[1] == "--portal":
-        serve_portal(Path(sys.argv[2]))
+    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut"):
+        serve_portal(Path(sys.argv[2]), sys.argv[3] == "cut")
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--screenshots", type=Path, help="Create a new directory for fixture images")
     parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--cut", action="store_true", help="Exercise explicit Cut and undo instead of Verify")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     if args.inside is not None:
@@ -381,7 +453,7 @@ def main():
                 or not re.fullmatch(r":\d+(?:\.\d+)?", os.environ.get("DISPLAY", ""))
                 or not os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
             parser.error("internal runner requires its private X11 and D-Bus session")
-        exercise(binary, root, args.screenshots)
+        exercise(binary, root, args.screenshots, args.cut)
         return
     screenshots = args.screenshots.resolve() if args.screenshots else None
     if screenshots:
@@ -408,6 +480,8 @@ def main():
         ]
         if screenshots:
             command.extend(("--screenshots", str(screenshots)))
+        if args.cut:
+            command.append("--cut")
         with subprocess.Popen(command, env=env, start_new_session=True) as process:
             try:
                 status = process.wait(timeout=115)

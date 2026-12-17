@@ -143,6 +143,26 @@ jobs:
             echo 'Interactive Transfer Verify-only smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
             printf '::warning title=Transfer Verify-only smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
           fi
+      - name: Exercise interactive receipt-backed Cut and undo on Linux (experimental)
+        id: transfer_cut_smoke
+        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        continue-on-error: true
+        timeout-minutes: 4
+        run: |
+          mkdir -p -- "$RUNNER_TEMP/pira-gui-evidence"
+          /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+            --cut --screenshots "$RUNNER_TEMP/pira-gui-evidence/cut"
+      - name: Record actual Transfer Cut smoke result
+        if: ${{ always() && steps.transfer_cut_smoke.outcome != 'skipped' && steps.transfer_cut_smoke.outcome != '' }}
+        env:
+          OUTCOME: ${{ steps.transfer_cut_smoke.outcome }}
+        run: |
+          if [[ "$OUTCOME" == success ]]; then
+            echo 'Interactive Transfer Cut smoke: passed (explicit move and undo, same inode and bytes)' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo 'Interactive Transfer Cut smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
+            printf '::warning title=Transfer Cut smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
+          fi
       - name: Keep synthetic GUI fixture screenshots
         if: ${{ always() && runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare' }}
         continue-on-error: true
@@ -152,6 +172,7 @@ jobs:
           path: |
             ${{ runner.temp }}/pira-gui-evidence/explorer/*.png
             ${{ runner.temp }}/pira-gui-evidence/transfer/*.png
+            ${{ runner.temp }}/pira-gui-evidence/cut/*.png
           if-no-files-found: ignore
           retention-days: 7
       - name: Verify native macOS executable architecture
