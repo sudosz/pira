@@ -33,6 +33,9 @@ pub struct CleanupReview {
     pub plan: CleanupPlan,
     pub groups: [Group; FILTERS.len()],
     pub selected: usize,
+    pub shown_path: Option<usize>,
+    pub copied_path: bool,
+    pub path_epoch: u64,
 }
 
 impl CleanupReview {
@@ -65,12 +68,27 @@ impl CleanupReview {
             plan,
             groups,
             selected: 0,
+            shown_path: None,
+            copied_path: false,
+            path_epoch: 0,
         }
     }
 
     pub fn select(&mut self, index: usize) {
         if self.groups.get(index).is_some_and(|group| group.count > 0) {
+            if self.selected != index {
+                self.shown_path = None;
+                self.copied_path = false;
+            }
             self.selected = index;
+        }
+    }
+
+    pub fn toggle_path(&mut self, index: usize) {
+        if self.groups[self.selected].rows.contains(&index) {
+            self.shown_path = (self.shown_path != Some(index)).then_some(index);
+            self.copied_path = false;
+            self.path_epoch = self.path_epoch.wrapping_add(1);
         }
     }
 }

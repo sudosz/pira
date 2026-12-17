@@ -258,30 +258,21 @@ struct FullPathTip {
 }
 
 impl Render for FullPathTip {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        panel(self.palette)
-            .max_w(px(420.))
-            .text_size(px(13.))
-            .text_color(rgb(self.palette.text))
-            .child(self.value.clone())
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
+        // GPUI measures tooltips at their smallest intrinsic size. A maximum
+        // width alone doesn't give long unbroken paths a wrapping constraint.
+        let width = (window.viewport_size().width - px(24.)).min(px(360.));
+        div()
+            .when(self.value.chars().take(33).count() > 32, |tip| tip.w(width))
+            .px_2()
+            .py_1()
+            .border_1()
+            .border_color(rgb(palette.border))
+            .rounded(px(7.))
+            .bg(rgb(palette.side))
+            .child(label(self.value.clone(), palette.text).whitespace_normal())
     }
-}
-
-fn compact_path(path: &Path) -> String {
-    let value = path.to_string_lossy();
-    if value.chars().count() <= 39 {
-        return typography::path_label(path);
-    }
-    let head = value.chars().take(22).collect::<String>();
-    let tail: String = value
-        .chars()
-        .rev()
-        .take(14)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    typography::path_label(Path::new(&format!("{head}…{tail}")))
 }
 
 fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
@@ -289,6 +280,7 @@ fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
     path.hash(&mut hash);
     let item = hash.finish() as usize;
     let full = typography::path_label(path);
+    let tip = full.clone();
     div()
         .id(("path-cell", item))
         .flex_1()
@@ -299,12 +291,12 @@ fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
         .truncate()
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
-                value: full.clone(),
+                value: tip.clone(),
                 palette: p,
             })
             .into()
         })
-        .child(compact_path(path))
+        .child(full)
 }
 
 fn file_row(path: &Path, kind: String, bytes: u64, p: Palette) -> Div {

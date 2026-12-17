@@ -1,5 +1,8 @@
-use super::{Palette, empty, file_row, heading, label, panel};
-use crate::{cleanup_review::FILTERS, workspace::Workspace};
+use super::{
+    Palette, chart_button, empty, explorer_name_cell, file_properties, file_row_with_name, heading,
+    label, panel, reveal,
+};
+use crate::{cleanup_review::FILTERS, typography, workspace::Workspace};
 use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
 use pira_core::human_bytes;
 
@@ -86,6 +89,31 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     ));
     for &index in &group.rows {
         let c = &plan.candidates[index];
+        let expanded = review.shown_path == Some(index);
+        let relative = c.path.strip_prefix(&plan.root).unwrap_or(&c.path);
+        let toggle = chart_button(
+            ("cleanup-show-path", index),
+            p,
+            move |this, _, _, cx| {
+                if let Some(review) = &mut this.cleanup {
+                    review.toggle_path(index);
+                    cx.notify();
+                }
+            },
+            cx,
+        )
+        .flex_none()
+        .aria_label(if expanded {
+            "Hide full path"
+        } else {
+            "Show full path"
+        })
+        .aria_expanded(expanded)
+        .hover(move |s| s.bg(rgb(p.active)))
+        .child(label(
+            if expanded { "Hide path" } else { "Show path" },
+            p.text,
+        ));
         card = card.child(
             div()
                 .flex()
@@ -94,13 +122,70 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                 .py_2()
                 .border_b_1()
                 .border_color(rgb(p.border))
-                .child(file_row(
-                    c.path.strip_prefix(&plan.root).unwrap_or(&c.path),
-                    "Unverified".into(),
-                    c.logical_bytes,
-                    p,
-                ))
-                .child(label(c.reason, p.dim)),
+                .child(
+                    file_row_with_name(
+                        explorer_name_cell(relative, false, p),
+                        "Unverified".into(),
+                        c.logical_bytes,
+                        p,
+                    )
+                    .border_color(gpui::transparent_black())
+                    .child(toggle),
+                )
+                .child(label(c.reason, p.dim))
+                .when(expanded, |row| {
+                    let path = c.path.clone();
+                    let details = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.bg))
+                        .p_2()
+                        .child(label(typography::path_label(&path), p.text).whitespace_normal())
+                        .when(file_properties::can_copy(&path), |section| {
+                            let copy = chart_button(
+                                ("cleanup-copy-path", index),
+                                p,
+                                move |this, _, _, cx| {
+                                    let current = this.cleanup.as_ref().is_some_and(|review| {
+                                        review.shown_path == Some(index)
+                                            && review
+                                                .plan
+                                                .candidates
+                                                .get(index)
+                                                .is_some_and(|item| item.path == path)
+                                    });
+                                    if current && file_properties::copy_path(&path, cx) {
+                                        if let Some(review) = &mut this.cleanup {
+                                            review.copied_path = true;
+                                        }
+                                        cx.notify();
+                                    }
+                                },
+                                cx,
+                            )
+                            .hover(move |s| s.bg(rgb(p.active)))
+                            .child(label(
+                                if review.copied_path {
+                                    "Copied"
+                                } else {
+                                    "Copy path"
+                                },
+                                p.text,
+                            ));
+                            section.child(div().flex().child(copy))
+                        });
+                    row.child(reveal(
+                        details,
+                        ("cleanup-path-details", review.path_epoch),
+                        this.motion && !cx.reduce_motion(),
+                        120,
+                        0.0,
+                    ))
+                }),
         );
     }
     if group.count > group.rows.len() {
