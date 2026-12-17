@@ -215,7 +215,9 @@ try {
     # closed. Explicitly enabled in the benchmark project, never from a PR.
     if ($runPaired) {
         $stage = 'build-optimized-comparator'
-        & cargo build --locked --release -p pira-cli
+        & ./scripts/ci/circle-native-copy.ps1 -ProvisionOnly
+        $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches[0].Groups[1].Value
+        & rustup run "${channel}-x86_64-pc-windows-msvc" cargo build --locked --release -p pira-cli
         if ($LASTEXITCODE -ne 0) { throw 'Optimized build failed.' }
         $piraExe = Join-Path $PWD 'target/release/pira.exe'
         $plain = Join-Path $base 'private-comparison.json'

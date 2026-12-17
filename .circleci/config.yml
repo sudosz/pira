@@ -6,7 +6,41 @@ parameters:
   run_paired:
     type: boolean
     default: false
+  run_native_copy_validation:
+    type: boolean
+    default: false
 jobs:
+  native-copy-linux:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Run native Linux core and CLI fixtures
+          no_output_timeout: 8m
+          command: bash scripts/ci/circle-native-copy.sh
+  native-copy-macos:
+    macos:
+      xcode: "26.2.0"
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - run:
+          name: Run native macOS core and CLI fixtures
+          no_output_timeout: 8m
+          command: bash scripts/ci/circle-native-copy.sh
+  native-copy-windows:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe
+    resource_class: windows.medium
+    steps:
+      - checkout
+      - run:
+          name: Run native Windows core and CLI fixtures
+          no_output_timeout: 8m
+          command: ./scripts/ci/circle-native-copy.ps1
   portable-copy-probe:
     machine:
       image: windows-server-2022-gui:current
@@ -26,6 +60,19 @@ jobs:
           path: benchmark-report.encrypted
           destination: benchmark-report.encrypted
 workflows:
+  manual-native-copy-validation:
+    when: << pipeline.parameters.run_native_copy_validation >>
+    jobs:
+      - native-copy-linux:
+          filters: &copy_test_filter
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
+      - native-copy-macos:
+          filters: *copy_test_filter
+      - native-copy-windows:
+          filters: *copy_test_filter
   manual-portable-copy-probe:
     when: << pipeline.parameters.run_probe >>
     jobs:
