@@ -385,7 +385,7 @@ pub fn list_devices() -> Result<Vec<ListedDevice>, ProbeError> {
 
 #[cfg(target_os = "linux")]
 pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
-    use std::{fs, io, os::unix::fs::FileTypeExt, process::Command, time::Duration};
+    use std::{fs, io, os::unix::fs::FileTypeExt, time::Duration};
     let kind = device_kind(path)?;
     if kind == DeviceKind::Nvme && !allow_wake {
         return Err(ProbeError::WakeConsentRequired);
@@ -418,12 +418,20 @@ pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
     .into_iter()
     .find(|candidate| Path::new(candidate).is_file())
     .ok_or(ProbeError::ProviderUnavailable)?;
-    let mut command = Command::new(program);
+    let mut command = smart_read_command(program, path, kind);
+    let (output, exit) = capture(&mut command, Duration::from_secs(8))?;
+    parse_json(&output, exit, kind)
+}
+
+#[cfg(target_os = "linux")]
+fn smart_read_command(program: &str, path: &Path, kind: DeviceKind) -> std::process::Command {
+    // This is a closed read-only recipe, not a pass-through to smartctl.
+    // Keep device options typed and reject user-supplied flags at the path boundary.
+    let mut command = std::process::Command::new(program);
     command.args(["-j", "-H", "-A", "-d"]);
     match kind {
         DeviceKind::Sata => {
-            // An explicit SAT type prevents smartctl's autodetection commands.
-            // Fail closed when the SAT bridge cannot report power mode.
+            // Explicit SAT skips autodetection; fail closed when power mode is unknown.
             command.args(["sat", "-n", "standby,3,5"]);
         }
         DeviceKind::Nvme => {
@@ -431,8 +439,7 @@ pub fn read_device(path: &Path, allow_wake: bool) -> Result<Facts, ProbeError> {
         }
     }
     command.arg(path).env("LC_ALL", "C");
-    let (output, exit) = capture(&mut command, Duration::from_secs(8))?;
-    parse_json(&output, exit, kind)
+    command
 }
 
 /// Desktop-only fallback: a permitted kernel sensor gives temperature, not SMART health.
@@ -644,6 +651,41 @@ pub fn read_device(_path: &Path, _allow_wake: bool) -> Result<Facts, ProbeError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn health_command_is_read_only_and_keeps_the_sata_standby_guard() {
+        for (kind, path, expected) in [
+            (
+                DeviceKind::Sata,
+                "/dev/sdz",
+                &[
+                    "-j",
+                    "-H",
+                    "-A",
+                    "-d",
+                    "sat",
+                    "-n",
+                    "standby,3,5",
+                    "/dev/sdz",
+                ][..],
+            ),
+            (
+                DeviceKind::Nvme,
+                "/dev/nvme99999",
+                &["-j", "-H", "-A", "-d", "nvme", "/dev/nvme99999"][..],
+            ),
+        ] {
+            // Inspect arguments only. No program is started and no device is opened.
+            let command = smart_read_command("/nonexistent/pira-test", Path::new(path), kind);
+            assert!(command.get_args().eq(expected.iter().copied()));
+        }
+        assert!(matches!(
+            read_device(Path::new("/dev/nvme99999"), false),
+            Err(ProbeError::WakeConsentRequired)
+        ));
+        assert!(device_kind(Path::new("--test=long")).is_err());
+    }
 
     #[test]
     fn nvme_endurance_is_not_a_health_score_or_a_guess() {

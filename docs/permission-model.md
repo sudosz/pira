@@ -13,6 +13,16 @@ ordinary features usable.
 | Cleanup, package changes, restore | Review the exact targets and effects first. Use the normal trash, package manager or destination picker when possible. A read authorization never authorizes delete, write, or package changes. |
 | Live monitoring | A separate opt-in for one Linux NVMe drive while Health is open. Checks can wake the drive. A persistent background service is not installed. |
 
+## Disk safety boundaries
+
+Health reports what the device or operating system says; it does not run a
+self-test, repair a filesystem, change SMART settings, update firmware, erase
+data, or change power settings. Inventory is metadata-only. A requested
+telemetry read may still wake a device: NVMe requires separate consent, and
+direct SATA checks use a standby guard rather than claiming a hardware-wide
+no-wake guarantee. Live readings are optional, scoped to one device, and stop
+when the Health session ends.
+
 ## Platform design
 
 - **Linux:** Prefer existing OS services with discrete, purpose-specific
