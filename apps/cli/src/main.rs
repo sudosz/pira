@@ -417,9 +417,155 @@ enum RemoteAction {
     },
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let command = Cli::parse().command;
+    match command {
+        Command::Copy { .. }
+        | Command::CopyFiles { .. }
+        | Command::MoveFile { .. }
+        | Command::TransferPlan { .. }
+        | Command::TransferReview { .. }
+        | Command::VerifyFiles { .. } => run_transfer(command),
+        _ => run_other(command),
+    }
+}
+
+// Keep the transfer and general dispatch frames separate. Unoptimized
+// Windows binaries reserve a small main-thread stack, and otherwise every
+// startup reserves scratch space for unrelated command arms.
+#[inline(never)]
+fn run_transfer(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
     let mut complete = true;
-    let value = match Cli::parse().command {
+    let value = match command {
+        Command::Copy {
+            source,
+            destination,
+        } => {
+            serde_json::json!({"copied_bytes":transfer::verified_copy(&source,&destination,&cancel)?,"verified":true})
+        }
+        Command::CopyFiles {
+            destination_directory,
+            sources,
+            approve,
+        } => {
+            let job = transfer::CopyJob::review(&sources, &destination_directory)?;
+            if let Some(approval) = approve {
+                if approval != job.review_report().approval {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "copy approval does not match this review; review the files again",
+                    )
+                    .into());
+                }
+                let report = job.execute(&cancel, |_| {});
+                complete = report.is_complete();
+                serde_json::to_value(report)?
+            } else {
+                serde_json::to_value(job.review_report())?
+            }
+        }
+        Command::MoveFile {
+            source,
+            destination_directory,
+            approve,
+        } => {
+            let result = transfer::move_file(&source, &destination_directory, approve.as_deref())?;
+            if approve.is_some() {
+                complete = result["same_file_identity_confirmed"].as_bool() == Some(true)
+                    && result["both_directories_synced"].as_bool() == Some(true);
+            }
+            result
+        }
+        Command::TransferPlan {
+            destination_directory,
+            sources,
+        } => {
+            let bytes = TransferIntent::new(destination_directory, sources)?.encode()?;
+            let mut out = std::io::stdout().lock();
+            out.write_all(&bytes)?;
+            return Ok(());
+        }
+        Command::TransferReview { approve } => {
+            let intent = TransferIntent::inspect(std::io::stdin().lock())?;
+            let job = transfer::CopyJob::review_native(intent.sources(), intent.destination())?;
+            let review = job.review_report();
+            let rows = |index: usize, row: &transfer::CopyFile| {
+                serde_json::json!({
+                    "index": index,
+                    "source_display": row.source.to_string_lossy(),
+                    "destination_display": row.destination.to_string_lossy(),
+                    "bytes": row.bytes,
+                    "destination_exists_at_review": row.destination_exists_at_review,
+                })
+            };
+            if let Some(approval) = approve {
+                if approval != review.approval {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "copy approval does not match this review; review the files again",
+                    )
+                    .into());
+                }
+                let report = job.execute(&cancel, |_| {});
+                complete = report.is_complete();
+                let files: Vec<_> = report
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| {
+                        serde_json::json!({
+                            "file": rows(index, &row.file),
+                            "status": row.status,
+                            "error": row.error,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({"files": files, "copied_bytes": report.copied_bytes})
+            } else {
+                let files: Vec<_> = review
+                    .files
+                    .iter()
+                    .enumerate()
+                    .map(|(index, row)| rows(index, row))
+                    .collect();
+                serde_json::json!({"files": files, "approval": review.approval})
+            }
+        }
+        Command::VerifyFiles { left, right } => {
+            let report = transfer::verify_files(&left, &right, &cancel)?;
+            complete = report.matches;
+            serde_json::to_value(report)?
+        }
+        _ => unreachable!("non-transfer command routed to transfer"),
+    };
+    finish_report(value, complete)
+}
+
+fn finish_report(
+    value: serde_json::Value,
+    complete: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    serde_json::to_writer_pretty(std::io::stdout().lock(), &value)?;
+    println!();
+    if !complete {
+        return Err(std::io::Error::other("operation stopped; inspect the JSON report").into());
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
+    let cancel = AtomicBool::new(false);
+    let mut complete = true;
+    let value = match command {
+        Command::Copy { .. }
+        | Command::CopyFiles { .. }
+        | Command::MoveFile { .. }
+        | Command::TransferPlan { .. }
+        | Command::TransferReview { .. }
+        | Command::VerifyFiles { .. } => {
+            unreachable!("transfer command routed to general dispatch")
+        }
         Command::HealthStatus { format } => {
             let mut out = std::io::stdout().lock();
             match format {
@@ -649,105 +795,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let b: Snapshot = serde_json::from_reader(fs::File::open(after)?)?;
             serde_json::to_value(snapshot::diff(&a, &b)?)?
         }
-        Command::Copy {
-            source,
-            destination,
-        } => {
-            serde_json::json!({"copied_bytes":transfer::verified_copy(&source,&destination,&cancel)?,"verified":true})
-        }
-        Command::CopyFiles {
-            destination_directory,
-            sources,
-            approve,
-        } => {
-            let job = transfer::CopyJob::review(&sources, &destination_directory)?;
-            if let Some(approval) = approve {
-                if approval != job.review_report().approval {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "copy approval does not match this review; review the files again",
-                    )
-                    .into());
-                }
-                let report = job.execute(&cancel, |_| {});
-                complete = report.is_complete();
-                serde_json::to_value(report)?
-            } else {
-                serde_json::to_value(job.review_report())?
-            }
-        }
-        Command::MoveFile {
-            source,
-            destination_directory,
-            approve,
-        } => {
-            let result = transfer::move_file(&source, &destination_directory, approve.as_deref())?;
-            if approve.is_some() {
-                complete = result["same_file_identity_confirmed"].as_bool() == Some(true)
-                    && result["both_directories_synced"].as_bool() == Some(true);
-            }
-            result
-        }
-        Command::TransferPlan {
-            destination_directory,
-            sources,
-        } => {
-            let bytes = TransferIntent::new(destination_directory, sources)?.encode()?;
-            let mut out = std::io::stdout().lock();
-            out.write_all(&bytes)?;
-            return Ok(());
-        }
-        Command::TransferReview { approve } => {
-            let intent = TransferIntent::inspect(std::io::stdin().lock())?;
-            let job = transfer::CopyJob::review_native(intent.sources(), intent.destination())?;
-            let review = job.review_report();
-            let rows = |index: usize, row: &transfer::CopyFile| {
-                serde_json::json!({
-                    "index": index,
-                    "source_display": row.source.to_string_lossy(),
-                    "destination_display": row.destination.to_string_lossy(),
-                    "bytes": row.bytes,
-                    "destination_exists_at_review": row.destination_exists_at_review,
-                })
-            };
-            if let Some(approval) = approve {
-                if approval != review.approval {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "copy approval does not match this review; review the files again",
-                    )
-                    .into());
-                }
-                let report = job.execute(&cancel, |_| {});
-                complete = report.is_complete();
-                let files: Vec<_> = report
-                    .files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| {
-                        serde_json::json!({
-                            "file": rows(index, &row.file),
-                            "status": row.status,
-                            "error": row.error,
-                        })
-                    })
-                    .collect();
-                serde_json::json!({"files": files, "copied_bytes": report.copied_bytes})
-            } else {
-                let files: Vec<_> = review
-                    .files
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| rows(index, row))
-                    .collect();
-                serde_json::json!({"files": files, "approval": review.approval})
-            }
-        }
-        Command::VerifyFiles { left, right } => {
-            let report = transfer::verify_files(&left, &right, &cancel)?;
-            complete = report.matches;
-            serde_json::to_value(report)?
-        }
         Command::Compare { left, right } => {
             serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
         }
@@ -857,10 +904,5 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Command::Doctor => serde_json::to_value(providers::discover())?,
     };
-    serde_json::to_writer_pretty(std::io::stdout().lock(), &value)?;
-    println!();
-    if !complete {
-        return Err(std::io::Error::other("operation stopped; inspect the JSON report").into());
-    }
-    Ok(())
+    finish_report(value, complete)
 }
