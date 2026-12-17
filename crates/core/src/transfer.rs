@@ -551,13 +551,15 @@ impl CopyJob {
                     if cancelled() {
                         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
                     }
-                    let mut builder = fs::DirBuilder::new();
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::DirBuilderExt;
-                        builder.mode(0o700);
+                        fs::DirBuilder::new()
+                            .mode(0o700)
+                            .create(&folder.destination)?;
                     }
-                    builder.create(&folder.destination)?;
+                    #[cfg(not(unix))]
+                    fs::create_dir(&folder.destination)?;
                     DirectoryStamp::read(&folder.destination)
                 };
                 make().map_err(|error| {

@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(plan[3].kind, SelectionKind::File(1));
         assert_eq!(fs::read_dir(&to).unwrap().count(), 0);
         assert!(review_selection(&[tree.clone(), tree.join("nested.txt")], &to).is_err());
-        assert!(review_selection(&[tree.clone()], &tree.join("empty")).is_err());
+        assert!(review_selection(std::slice::from_ref(&tree), &tree.join("empty")).is_err());
     }
 
     #[test]
