@@ -181,6 +181,34 @@ def check_folder_hotkey_focus(window, image):
     wait_for(window, image, "matches")
 
 
+def check_properties_escape_focus(window, image):
+    def modal_content(row):
+        return 290 < int(row["left"]) < 890 and int(row["top"]) > 160
+
+    def toolbar(row):
+        return int(row["left"]) > 185 and int(row["top"]) < 160
+
+    def motion_switch(row):
+        return int(row["left"]) < 175
+
+    # Exercise the same dismissal and immediate keyboard re-entry with the
+    # normal preference, then after changing the actual Reduce motion switch.
+    # Do not wait for a transition between Escape and the follow-up Return.
+    for reduced in (False, True):
+        if reduced:
+            click(window, wait_for(window, image, "Reduce", region=motion_switch))
+        click(window, wait_for(window, image, "Properties", region=toolbar))
+        wait_for(window, image, "Location", region=modal_content)
+        click(window, wait_for(window, image, "Permissions", region=modal_content))
+        wait_for(window, image, "Owner", absent="Location", region=modal_content)
+        run("xdotool", "key", "--delay", "8", "Escape", "Return")
+        # Returning to the same button must reopen General, not leave the
+        # dismissed dialog on Permissions or send Return to another page.
+        wait_for(window, image, "Location", region=modal_content)
+        run("xdotool", "key", "Escape")
+        wait_for(window, image, "South.txt", absent="Location")
+
+
 def fixture_digest(root):
     return [
         (str(p.relative_to(root)), hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else None)
@@ -307,6 +335,9 @@ def main():
                 click(window, wait_for(window, image, "Root"))
                 wait_for(window, image, "South.txt", absent="Beacon.txt")
                 check_folder_hotkey_focus(window, image)
+                run("xdotool", "key", "ctrl+a", "BackSpace")
+                wait_for(window, image, "South.txt")
+                check_properties_escape_focus(window, image)
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
                 save_frame(image, args.screenshots, "success")
@@ -323,7 +354,7 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Overview scroll and fixed Files viewport, wheel down/up and upper boundary, Explorer drill-down, history, subfolder search, category, parent and root passed without fixture changes.")
+    print("Overview scroll and fixed Files viewport, wheel down/up and upper boundary, Explorer drill-down, history, subfolder search, category, parent, root and Properties keyboard re-entry passed without fixture changes.")
 
 
 if __name__ == "__main__":
