@@ -22,6 +22,7 @@ pub mod smart;
 pub mod snapshot;
 pub mod sync;
 pub mod transfer;
+pub mod transfer_plan;
 #[cfg(any(windows, test))]
 pub mod windows_health;
 
