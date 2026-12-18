@@ -220,13 +220,19 @@ inventory > "$d/inspect-before"
 chosen=/Folder/تمرین.PDF
 inspect_offline "$chosen" --known-hosts "$d/known_hosts" > "$d/inspect-review.json"
 approved_file=$(inspect_approval "$d/inspect-review.json" "$chosen" /Folder/)
+# The approval binds pin bytes, not merely which path was selected.
+cp "$d/known_hosts" "$d/reviewed-pins"
+inspect_offline "$chosen" --known-hosts "$d/reviewed-pins" > "$d/copied-pins-review.json"
+same_pin_token=$(inspect_approval "$d/copied-pins-review.json" "$chosen" /Folder/)
+cat "$d/wrong_hosts" > "$d/reviewed-pins"
 for change in path pin; do
   altered=("$chosen" --known-hosts "$d/known_hosts")
+  stale_token=$approved_file
   case "$change" in
     path) altered[0]=/Folder/Photo.jpg ;;
-    pin) altered[2]="$d/wrong_hosts" ;;
+    pin) altered[2]="$d/reviewed-pins"; stale_token=$same_pin_token ;;
   esac
-  if inspect_offline "${altered[@]}" --approve "$approved_file" > "$d/inspect-stale.json" 2> "$d/inspect-stale.log"; then
+  if inspect_offline "${altered[@]}" --approve "$stale_token" > "$d/inspect-stale.json" 2> "$d/inspect-stale.log"; then
     echo 'Inspect unexpectedly accepted stale approval' >&2
     exit 1
   fi
