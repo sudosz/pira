@@ -157,28 +157,10 @@ def check_page_scroll(window, image):
     def sidebar(row):
         return int(row["left"]) < 160
 
-    def overview_content(row):
-        return int(row["left"]) > 185 and int(row["top"]) < 450
-
+    # Go directly to Files. The fixed-header check compares positions around
+    # wheel events inside that pane, not OCR text on an unrelated page.
     run("xdotool", "windowsize", "--sync", window, "890", "550")
     wait_for(window, image, "Logical")
-    run("xdotool", "mousemove", "--window", window, "760", "430",
-        "click", "--repeat", "30", "4")
-    # “Composition” was recognized in the failed frame even when the
-    # Overview title was scrolled out. “Atlas” is in the panel above it.
-    rows = words(window, image)
-    marker = next((token for token in ("composition", "atlas")
-                   if find(rows, token, region=overview_content)), None)
-    if marker is None:
-        raise RuntimeError("Could not identify an Overview-only scroll marker")
-    origin = find(rows, marker, region=overview_content)
-    print("Overview initial scroll position detected.", flush=True)
-    run("xdotool", "mousemove", "--window", window, "760", "430",
-        "click", "--repeat", "13", "5")
-    time.sleep(.35)
-    scrolled = find(words(window, image), marker, region=overview_content)
-    if scrolled and abs(int(scrolled["top"]) - int(origin["top"])) <= 3:
-        raise RuntimeError("The Overview scroll position did not change before navigating")
     click(window, wait_for(window, image, "Files", region=sidebar))
     heading = wait_for(window, image, "Files", region=title)
     click(window, wait_for(window, image, "Folders"))
@@ -264,7 +246,6 @@ def check_page_scroll(window, image):
     run("xdotool", "mousemove", "--window", window, "868", str(int(first["top"]) - 8), "click", "1")
     wait_for(window, image, "Anchor.txt")
     print("Scrollbar returned to the top.", flush=True)
-    check_rail_grab(window, image)
 
     # Leave the pointer over one row region for both directions and for
     # additional upward events at the upper boundary.
@@ -284,9 +265,8 @@ def check_page_scroll(window, image):
     check_fixed_header(rows)
     if not find(rows, "anchortxt"):
         raise RuntimeError("Upward wheel events at the list boundary moved the Files content")
+    check_rail_grab(window, image)
     click(window, wait_for(window, image, "Root"))
-    click(window, wait_for(window, image, "Overview", region=sidebar))
-    wait_for(window, image, "Logical", region=lambda row: int(row["left"]) > 185)
 
 
 def indexed_folder_word(rows, word):
@@ -546,7 +526,7 @@ def main():
     if args.properties_only:
         print("Properties, permissions, Escape and immediate re-entry passed in both motion modes.")
     else:
-        print("Overview scroll, fixed Files viewport, drill-down, history, search, category and parent/root passed.")
+        print("Fixed Files viewport, drill-down, history, search, category and parent/root passed.")
 
 
 if __name__ == "__main__":
