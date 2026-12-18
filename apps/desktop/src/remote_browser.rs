@@ -9,6 +9,7 @@ use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOption
 use pira_core::remote::{self, PreparedSftp};
 use serde_json::Value;
 use std::{
+    collections::VecDeque,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -138,11 +139,67 @@ pub struct Selection {
     pub connection: Arc<PreparedSftp>,
     pub folder: String,
     pub items: Option<Vec<Item>>,
+    history: NavigationHistory,
+}
+
+const HISTORY_LIMIT: usize = 32;
+
+#[derive(Default)]
+struct NavigationHistory {
+    back: VecDeque<String>,
+    forward: VecDeque<String>,
+}
+
+impl NavigationHistory {
+    fn push(stack: &mut VecDeque<String>, folder: String) {
+        if stack.len() == HISTORY_LIMIT {
+            stack.pop_front();
+        }
+        stack.push_back(folder);
+    }
+
+    fn destination(&self, direction: Browse) -> Option<&str> {
+        match direction {
+            Browse::Back => self.back.back().map(String::as_str),
+            Browse::Forward => self.forward.back().map(String::as_str),
+            _ => None,
+        }
+    }
+
+    fn accept(&mut self, direction: Browse, previous: String) {
+        match direction {
+            Browse::Back => {
+                self.back.pop_back();
+                Self::push(&mut self.forward, previous);
+            }
+            Browse::Forward => {
+                self.forward.pop_back();
+                Self::push(&mut self.back, previous);
+            }
+            Browse::Parent | Browse::Child(_) => {
+                Self::push(&mut self.back, previous);
+                self.forward.clear();
+            }
+            Browse::Current => {}
+        }
+    }
 }
 
 impl Selection {
     pub fn imported(&self) -> bool {
         self.config.is_some()
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.history
+            .destination(Browse::Back)
+            .is_some_and(|path| in_scope(&self.root, path))
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.history
+            .destination(Browse::Forward)
+            .is_some_and(|path| in_scope(&self.root, path))
     }
 
     pub fn can_go_up(&self) -> bool {
@@ -182,6 +239,7 @@ fn prepare_selection(
         bookmark_label: saved.map(|bookmark| bookmark.label),
         connection: Arc::new(connection),
         items: None,
+        history: NavigationHistory::default(),
     })
 }
 
@@ -213,6 +271,7 @@ fn prepare_direct_selection(
         pins,
         connection: Arc::new(connection),
         items: None,
+        history: NavigationHistory::default(),
     })
 }
 
@@ -681,11 +740,17 @@ impl Workspace {
         if !self.remote_ready() {
             return;
         }
-        let Some(review) = &mut self.remote.selection else {
+        let Some(review) = &self.remote.selection else {
             return;
         };
         let folder = match direction {
             Browse::Current => review.folder.clone(),
+            Browse::Back | Browse::Forward => {
+                let Some(path) = review.history.destination(direction) else {
+                    return;
+                };
+                path.to_owned()
+            }
             Browse::Parent if review.can_go_up() => {
                 let (parent, _) = review
                     .folder
@@ -714,14 +779,20 @@ impl Workspace {
             return;
         }
         let connection = review.connection.clone();
-        review.folder.clone_from(&folder);
-        review.items = None;
-        self.remote.page = 0;
+        let requested = folder.clone();
         self.run_remote(
             "Requesting one directory from the reviewed host…",
-            move || listing(connection.browse(&folder).map_err(browse_error)?),
-            |state, items| {
+            move || listing(connection.browse(&requested).map_err(browse_error)?),
+            move |state, items| {
                 if let Some(review) = state.selection.as_mut() {
+                    if review.folder != folder {
+                        let previous = std::mem::replace(&mut review.folder, folder);
+                        review.history.accept(direction, previous);
+                        state.page = 0;
+                    } else {
+                        let pages = items.len().div_ceil(PAGE_SIZE).max(1);
+                        state.page = state.page.min(pages - 1);
+                    }
                     review.items = Some(items);
                 }
             },
@@ -730,8 +801,11 @@ impl Workspace {
     }
 }
 
+#[derive(Clone, Copy)]
 pub enum Browse {
     Current,
+    Back,
+    Forward,
     Parent,
     Child(usize),
 }
@@ -740,6 +814,26 @@ pub enum Browse {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn history_updates_only_on_acceptance_and_is_bounded() {
+        let mut history = NavigationHistory::default();
+        for n in 0..40 {
+            history.accept(Browse::Child(0), format!("/root/{n}"));
+        }
+        assert_eq!(history.back.len(), 32);
+        assert_eq!(history.back.front().map(String::as_str), Some("/root/8"));
+        assert_eq!(history.destination(Browse::Back), Some("/root/39"));
+        // Reading the request destination never consumes it when listing fails.
+        assert_eq!(history.destination(Browse::Back), Some("/root/39"));
+        history.accept(Browse::Back, "/root/40".into());
+        assert_eq!(history.destination(Browse::Forward), Some("/root/40"));
+        history.accept(Browse::Forward, "/root/39".into());
+        assert!(history.destination(Browse::Forward).is_none());
+        history.accept(Browse::Back, "/root/40".into());
+        history.accept(Browse::Parent, "/root/39".into());
+        assert!(history.destination(Browse::Forward).is_none());
+    }
 
     #[test]
     fn navigation_uses_only_exact_single_folder_components() {

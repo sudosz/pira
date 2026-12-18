@@ -464,6 +464,10 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
         .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
             .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and list" }, p, true,
                 |this, _, _, cx| this.browse_remote(Browse::Current, cx), cx))
+            .when(review.can_go_back(), |row| row.child(action("remote-history-back", "Back", p, false,
+                |this, _, _, cx| this.browse_remote(Browse::Back, cx), cx)))
+            .when(review.can_go_forward(), |row| row.child(action("remote-history-forward", "Forward", p, false,
+                |this, _, _, cx| this.browse_remote(Browse::Forward, cx), cx)))
             .when(review.can_go_up(), |row| row.child(action("remote-up", "Parent folder", p, false,
                 |this, _, _, cx| this.browse_remote(Browse::Parent, cx), cx)))
             .child(action("remote-change", "Back to servers", p, false, |this, _, _, cx| {
