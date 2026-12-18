@@ -153,10 +153,132 @@ for unsafe in config known_hosts; do
   chmod 600 "$d/$unsafe"
 done
 test ! -e "$d/spawned"
+# Inspect a real Unicode file using one bounded metadata listing. The shim
+# forwards the original argv only if it requests the exact reviewed parent.
+mkdir "$d/audited"
+cat > "$d/audited/rclone" <<'AUDIT'
+#!/usr/bin/env bash
+set -euo pipefail
+original=("$@")
+pins=no
+links=no
+shell_disabled=no
+hash_disabled=no
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --sftp-known-hosts-file)
+      [[ -f "$2" ]]
+      pins=yes
+      ;;
+    --sftp-skip-links) links=yes ;;
+    --sftp-shell-type=none) shell_disabled=yes ;;
+    --sftp-disable-hashcheck) hash_disabled=yes ;;
+    lsjson)
+      [[ $# -eq 6 && "$2" == --max-depth && "$3" == 1 && "$4" == --no-mimetype &&
+         "$5" == -- && "$6" == "$PIRA_FIXTURE_PARENT" ]]
+      [[ "$pins:$links:$shell_disabled:$hash_disabled" == yes:yes:yes:yes ]]
+      printf 'metadata listing\n' >> "$PIRA_INSPECT_AUDIT"
+      exec "$PIRA_REAL_RCLONE" "${original[@]}"
+      ;;
+  esac
+  shift
+done
+exit 1
+AUDIT
+chmod 700 "$d/audited/rclone"
+real_rclone=$(realpath -- "$(command -v rclone)")
+inspect=("$pira" remote --config "$d/config" inspect-file fixture)
+inspect_offline() {
+  PATH="$d/canary:$PATH" PIRA_PROVIDER_CANARY="$d/inspect-spawned" "${inspect[@]}" "$@"
+}
+inspect_real() {
+  local parent=$1
+  shift
+  PATH="$d/audited:$PATH" PIRA_REAL_RCLONE="$real_rclone" PIRA_INSPECT_AUDIT="$d/inspection-audit" \
+    PIRA_FIXTURE_PARENT="fixture:$parent" "${inspect[@]}" "$@"
+}
+inspect_approval() {
+  python3 - "$1" "$2" "$3" <<'PYTHON'
+import json
+import re
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as result:
+    review = json.load(result)
+assert review["status"] == "review" and review["profile"] == "fixture"
+assert review["path"] == sys.argv[2] and review["list_parent"] == sys.argv[3]
+assert re.fullmatch(r"[0-9a-f]{64}", review["approval"])
+print(review["approval"])
+PYTHON
+}
+inventory() (
+  cd "$d/public"
+  find . -printf '%y\t%P\t%l\n' | LC_ALL=C sort
+  find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+)
+inventory > "$d/inspect-before"
+chosen=/Folder/تمرین.PDF
+inspect_offline "$chosen" --known-hosts "$d/known_hosts" > "$d/inspect-review.json"
+approved_file=$(inspect_approval "$d/inspect-review.json" "$chosen" /Folder/)
+for change in path pin; do
+  altered=("$chosen" --known-hosts "$d/known_hosts")
+  case "$change" in
+    path) altered[0]=/Folder/Photo.jpg ;;
+    pin) altered[2]="$d/wrong_hosts" ;;
+  esac
+  if inspect_offline "${altered[@]}" --approve "$approved_file" > "$d/inspect-stale.json" 2> "$d/inspect-stale.log"; then
+    echo 'Inspect unexpectedly accepted stale approval' >&2
+    exit 1
+  fi
+  test ! -s "$d/inspect-stale.json"
+  grep -q 'review does not match' "$d/inspect-stale.log"
+done
+test ! -e "$d/inspect-spawned"
+inspect_real /Folder/ "$chosen" --known-hosts "$d/known_hosts" --approve "$approved_file" > "$d/inspect-result.json"
+python3 - "$d/inspect-result.json" "$chosen" <<'PYTHON'
+from datetime import datetime
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as result:
+    report = json.load(result)
+assert set(report) == {"path", "logical_bytes", "server_modified", "identity_verified", "content_read"}
+assert report["path"] == sys.argv[2] and report["logical_bytes"] == 4
+assert report["identity_verified"] is False and report["content_read"] is False
+assert datetime.fromisoformat(report["server_modified"].replace("Z", "+00:00")).utcoffset() is not None
+PYTHON
+for mode in link missing directory wrong-pin; do
+  params=("$chosen" --known-hosts "$d/known_hosts")
+  parent=/
+  expect='exact file not present'
+  case "$mode" in
+    link) params[0]=/reported-link.txt ;;
+    missing) params[0]=/NotFound ;;
+    directory) params[0]=/Folder; expect='listed as a folder' ;;
+    wrong-pin)
+      parent=/Folder/
+      params[2]="$d/wrong_hosts"
+      expect='rclone could not list the remote directory'
+      ;;
+  esac
+  inspect_offline "${params[@]}" > "$d/inspect-denied-review.json"
+  token=$(inspect_approval "$d/inspect-denied-review.json" "${params[0]}" "$parent")
+  if inspect_real "$parent" "${params[@]}" --approve "$token" > "$d/inspect-denied.json" 2> "$d/inspect-denied.log"; then
+    echo "Inspect unexpectedly accepted $mode" >&2
+    exit 1
+  fi
+  test ! -s "$d/inspect-denied.json"
+  grep -Fq "$expect" "$d/inspect-denied.log"
+done
+test ! -e "$d/inspect-spawned"
+# One audited listing per approved request, including provider denials.
+test "$(grep -Fxc 'metadata listing' "$d/inspection-audit")" = 5
+inventory > "$d/inspect-after"
+cmp "$d/inspect-before" "$d/inspect-after"
 test "$(cat "$d/public/Folder/تمرین.PDF")" = 'pdf!'
 test "$(cat "$d/public/Folder/Photo.jpg")" = 'jpeg!'
 test "$(cat "$d/public/Folder/Nested/large.txt")" = 'not counted by a one-level summary'
 test "$(readlink "$d/public/Folder/Reported-photo.jpg")" = 'Photo.jpg'
 test "$(cat "$d/public/sample.txt")" = sample
 test "$(readlink "$d/public/reported-link.txt")" = sample.txt
-printf 'Loopback SFTP listed and summarized one reviewed folder, refused invalid approvals and pins, and left input unchanged.\n'
+printf 'Loopback SFTP listed and summarized one reviewed folder, inspected one exact file using metadata only, refused invalid approvals and pins, and left input unchanged.\n'
