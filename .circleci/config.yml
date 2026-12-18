@@ -12,6 +12,9 @@ parameters:
   run_desktop_smoke_linux:
     type: boolean
     default: false
+  run_windows_native_benchmark:
+    type: boolean
+    default: false
 jobs:
   desktop-smoke-linux:
     machine:
@@ -92,6 +95,27 @@ jobs:
           name: Run native Windows core and CLI fixtures
           no_output_timeout: 8m
           command: ./scripts/ci/circle-native-copy.ps1
+  windows-native-benchmark:
+    machine:
+      image: windows-server-2022-gui:current
+      shell: powershell.exe
+    resource_class: windows.medium
+    steps:
+      - checkout
+      - run:
+          name: Build pinned Pira and compare against Windows CopyFileW
+          no_output_timeout: 12m
+          command: |
+            $ErrorActionPreference = 'Stop'
+            & ./scripts/ci/circle-native-copy.ps1 -ProvisionOnly
+            $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel = "([0-9]+\.[0-9]+\.[0-9]+)"$').Matches[0].Groups[1].Value
+            & rustup run "${channel}-x86_64-pc-windows-msvc" cargo build --locked --release -p pira-cli
+            if ($LASTEXITCODE -ne 0) { throw 'Optimized build failed.' }
+            python scripts/benchmark/native-copy.py --pira target/release/pira.exe --output windows-native-benchmark.json
+            if ($LASTEXITCODE -ne 0) { throw 'No valid native benchmark report.' }
+      - store_artifacts:
+          path: windows-native-benchmark.json
+          destination: windows-native-benchmark.json
   portable-copy-probe:
     machine:
       image: windows-server-2022-gui:current
@@ -111,6 +135,15 @@ jobs:
           path: benchmark-report.encrypted
           destination: benchmark-report.encrypted
 workflows:
+  manual-windows-native-benchmark:
+    when: << pipeline.parameters.run_windows_native_benchmark >>
+    jobs:
+      - windows-native-benchmark:
+          filters:
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
   manual-desktop-smoke-linux:
     when: << pipeline.parameters.run_desktop_smoke_linux >>
     jobs:
