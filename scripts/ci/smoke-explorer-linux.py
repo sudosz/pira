@@ -528,6 +528,22 @@ def main():
                     check_folder_hotkey_focus(window, image)
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     wait_for(window, image, "South.txt")
+                    # Open with the actual shortcut, cancel without navigating,
+                    # and open another section by its searchable description.
+                    run("xdotool", "key", "ctrl+k")
+                    wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "type", "zzzznomatch")
+                    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "key", "Escape")
+                    wait_for(window, image, "South.txt")
+                    run("xdotool", "key", "ctrl+k")
+                    wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "type", "saved file metadata")
+                    wait_for(window, image, "Catalog", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "key", "Return")
+                    wait_for(window, image, "Catalog", region=lambda row:
+                             185 < int(row["left"]) < 400 and int(row["top"]) < 130)
+                    print("Navigation palette search, Escape, and Enter passed.", flush=True)
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
                 save_frame(image, args.screenshots, "success")

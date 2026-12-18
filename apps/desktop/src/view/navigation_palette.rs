@@ -1,0 +1,201 @@
+use super::{MORE_PAGES, Palette, STORAGE_PAGES, caption, heading, label, panel, sidebar_icon};
+use crate::{
+    search_input::SearchInput,
+    workspace::{Page, Workspace},
+};
+use gpui::{
+    Context, Entity, FocusHandle, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb,
+};
+
+const VISIBLE: usize = 5;
+
+pub(crate) struct NavigationPalette {
+    pub query: Entity<SearchInput>,
+    return_focus: Option<FocusHandle>,
+    previous_query: String,
+    index: usize,
+}
+
+fn matches(input: &str) -> Vec<Page> {
+    let lowercase = input.to_lowercase();
+    let terms = lowercase.split_whitespace().collect::<Vec<_>>();
+    STORAGE_PAGES
+        .into_iter()
+        .chain(MORE_PAGES)
+        .filter(|page| {
+            let haystack = format!("{} {}", page.title(), page.description()).to_lowercase();
+            terms.iter().all(|term| haystack.contains(term))
+        })
+        .collect()
+}
+
+fn step(index: usize, len: usize, backward: bool) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    let index = index.min(len - 1);
+    if backward {
+        (index + len - 1) % len
+    } else {
+        (index + 1) % len
+    }
+}
+
+pub(super) fn toggle(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if this.navigation_palette.is_some() {
+        close(this, window, cx);
+        return;
+    }
+    if this.file_inspection.is_some() || this.add_server_open() || this.picker_open {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if this.overview_delete.open()
+        || this.overview_trash.open()
+        || this.organizer.actions.committing
+        || this.manual_hold.committing
+    {
+        return;
+    }
+    let return_focus = window.focused(cx);
+    let query = cx.new(|cx| SearchInput::with_placeholder(this.dark, "Find a section", cx));
+    cx.observe(&query, |this, field, cx| {
+        if let Some(state) = &mut this.navigation_palette {
+            let value = field.read(cx).query();
+            if state.previous_query != value {
+                state.previous_query = value.to_owned();
+                state.index = 0;
+            }
+            cx.notify();
+        }
+    })
+    .detach();
+    this.largest_file_menu = None;
+    this.categories_open = false;
+    window.focus(&query.read(cx).focus_handle(cx), cx);
+    this.navigation_palette = Some(NavigationPalette {
+        query,
+        return_focus,
+        previous_query: String::new(),
+        index: 0,
+    });
+    cx.notify();
+}
+
+pub(super) fn close(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(state) = this.navigation_palette.take() {
+        window.focus(state.return_focus.as_ref().unwrap_or(&this.focus), cx);
+        cx.notify();
+    }
+}
+
+pub(super) fn move_cursor(this: &mut Workspace, backward: bool, cx: &mut Context<Workspace>) {
+    if let Some(state) = &mut this.navigation_palette {
+        state.index = step(
+            state.index,
+            matches(state.query.read(cx).query()).len(),
+            backward,
+        );
+        cx.notify();
+    }
+}
+
+fn open_page(this: &mut Workspace, page: Page, window: &mut Window, cx: &mut Context<Workspace>) {
+    let old = this.page;
+    close(this, window, cx);
+    this.navigate_page(page, window, cx);
+    if this.page != old {
+        window.focus(&this.focus, cx);
+    }
+}
+
+pub(super) fn accept(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if let Some(state) = &this.navigation_palette
+        && let Some(&page) = matches(state.query.read(cx).query()).get(state.index)
+    {
+        open_page(this, page, window, cx);
+    }
+}
+
+pub(super) fn dialog(
+    this: &Workspace,
+    state: &NavigationPalette,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let pages = matches(state.query.read(cx).query());
+    let start = (state.index / VISIBLE) * VISIBLE;
+    div()
+        .id("navigation-palette-layer")
+        .absolute()
+        .inset_0()
+        .occlude()
+        .bg(rgb(0x000000).alpha(if this.dark { 0.63 } else { 0.40 }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_4()
+        .child(
+            panel(p)
+                .id("navigation-palette")
+                .role(Role::Dialog)
+                .aria_label("Go to section")
+                .w_full()
+                .max_w(px(520.))
+                .max_h_full()
+                .overflow_y_scroll()
+                .shadow_lg()
+                .child(heading("Go to section", p))
+                .child(state.query.clone())
+                .when(pages.is_empty(), |body| {
+                    body.child(label("No matching sections.", p.muted))
+                })
+                .children(pages.iter().enumerate().skip(start).take(VISIBLE).map(
+                    |(index, &page)| {
+                        let active = index == state.index;
+                        div()
+                            .id(("navigation-result", page as usize))
+                            .role(Role::Button)
+                            .aria_label(page.title())
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .px_3()
+                            .py_2()
+                            .rounded(px(7.))
+                            .cursor_pointer()
+                            .when(active, |row| row.bg(rgb(p.active)))
+                            .hover(move |row| row.bg(rgb(p.active)))
+                            .child(sidebar_icon::icon(page, p.muted))
+                            .child(label(page.title(), p.text).font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                open_page(this, page, window, cx)
+                            }))
+                    },
+                ))
+                .child(caption("↑ ↓  Choose    Enter  Open    Esc  Close", p)),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn search_is_case_insensitive_and_matches_all_words() {
+        assert_eq!(matches("").len(), 12);
+        assert!(matches(" SSH FILES ") == vec![Page::Remote]);
+        assert!(matches("space HISTORY") == vec![Page::History]);
+        assert!(matches("no realistic match here").is_empty());
+    }
+    #[test]
+    fn cursor_wraps_and_handles_filtered_empty_sets() {
+        assert_eq!(step(0, 0, true), 0);
+        assert_eq!(step(0, 12, true), 11);
+        assert_eq!(step(11, 12, false), 0);
+        assert_eq!(step(10, 2, true), 0);
+    }
+}

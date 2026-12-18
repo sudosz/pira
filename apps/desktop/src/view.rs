@@ -5,6 +5,7 @@ mod duplicate_panel;
 pub(crate) mod file_properties;
 pub(crate) mod files_interactions;
 mod health_capacity;
+pub(crate) mod navigation_palette;
 #[cfg(target_os = "linux")]
 pub(crate) mod live_browse;
 #[cfg(target_os = "macos")]
@@ -54,7 +55,12 @@ gpui::actions!(
         GoBackInFiles,
         GoForwardInFiles,
         GoToParentChart,
-        CloseCategoryChooser
+        CloseCategoryChooser,
+        ToggleNavigationPalette,
+        PreviousNavigationResult,
+        NextNavigationResult,
+        OpenNavigationResult,
+        CloseNavigationPalette
     ]
 );
 
@@ -75,7 +81,13 @@ pub fn bind(cx: &mut App) {
         ("alt-left", "alt-right")
     };
     let browsing = Some("PiraFiles && !CategoryChooser && !FileDetails");
+    let go_to = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
     cx.bind_keys([
+        KeyBinding::new(go_to, ToggleNavigationPalette, Some("Pira")),
+        KeyBinding::new("up", PreviousNavigationResult, Some("NavigationPalette")),
+        KeyBinding::new("down", NextNavigationResult, Some("NavigationPalette")),
+        KeyBinding::new("enter", OpenNavigationResult, Some("NavigationPalette")),
+        KeyBinding::new("escape", CloseNavigationPalette, Some("NavigationPalette")),
         KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
         KeyBinding::new(back, GoBackInFiles, browsing),
         KeyBinding::new(forward, GoForwardInFiles, browsing),
@@ -3100,6 +3112,73 @@ const MORE_PAGES: [Page; 7] = [
     Page::Tools,
 ];
 
+impl Workspace {
+    fn navigate_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != page && !self.add_server_open() {
+            #[cfg(target_os = "linux")]
+            if self.organizer.actions.committing || self.manual_hold.committing
+            {
+                return;
+            }
+            if self.page == Page::Remote {
+                self.remote.leave(window, cx);
+            }
+            if self.page == Page::Catalog {
+                self.saved_catalog.refresh_confirm = false;
+                self.saved_catalog.close_store_form();
+            }
+            if self.page == Page::Backups {
+                self.saved_backup.dismiss_review();
+            }
+            if self.page == Page::Organizer {
+                self.organizer.clear_preview();
+                #[cfg(target_os = "linux")]
+                self.organizer.actions.leave();
+            }
+            #[cfg(target_os = "linux")]
+            if self.page == Page::Cleanup {
+                self.manual_hold.leave();
+            }
+            if self.page == Page::History {
+                self.space_history.invalidate();
+            }
+            #[cfg(windows)]
+            if self.page == Page::Health {
+                self.windows_health.leave();
+            }
+            #[cfg(target_os = "macos")]
+            if self.page == Page::Health {
+                self.macos_health.leave();
+            }
+            #[cfg(target_os = "linux")]
+            if self.page == Page::Health {
+                self.smart_review.reset_inventory();
+                self.smart_discovery.leave();
+                self.smart_manual = false;
+            }
+            #[cfg(target_os = "linux")]
+            if self.page == Page::Duplicates {
+                self.duplicate_review.reset();
+            }
+            self.largest_file_menu = None;
+            self.file_selection = Default::default();
+            #[cfg(target_os = "linux")]
+            if self.page == Page::Files {
+                self.live_browse.close();
+            }
+            self.page = page;
+            #[cfg(target_os = "linux")]
+            if page == Page::Health {
+                self.find_smart_devices(cx);
+            }
+            self.file_inspection = None;
+            self.categories_open = false;
+            self.motion_epoch = self.motion_epoch.wrapping_add(1);
+            cx.notify();
+        }
+    }
+}
+
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::new(self.dark);
@@ -3216,68 +3295,7 @@ impl Render for Workspace {
                                 .child(page.title()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            if this.page != page && !this.add_server_open() {
-                                #[cfg(target_os = "linux")]
-                                if this.organizer.actions.committing || this.manual_hold.committing
-                                {
-                                    return;
-                                }
-                                if this.page == Page::Remote {
-                                    this.remote.leave(window, cx);
-                                }
-                                if this.page == Page::Catalog {
-                                    this.saved_catalog.refresh_confirm = false;
-                                    this.saved_catalog.close_store_form();
-                                }
-                                if this.page == Page::Backups {
-                                    this.saved_backup.dismiss_review();
-                                }
-                                if this.page == Page::Organizer {
-                                    this.organizer.clear_preview();
-                                    #[cfg(target_os = "linux")]
-                                    this.organizer.actions.leave();
-                                }
-                                #[cfg(target_os = "linux")]
-                                if this.page == Page::Cleanup {
-                                    this.manual_hold.leave();
-                                }
-                                if this.page == Page::History {
-                                    this.space_history.invalidate();
-                                }
-                                #[cfg(windows)]
-                                if this.page == Page::Health {
-                                    this.windows_health.leave();
-                                }
-                                #[cfg(target_os = "macos")]
-                                if this.page == Page::Health {
-                                    this.macos_health.leave();
-                                }
-                                #[cfg(target_os = "linux")]
-                                if this.page == Page::Health {
-                                    this.smart_review.reset_inventory();
-                                    this.smart_discovery.leave();
-                                    this.smart_manual = false;
-                                }
-                                #[cfg(target_os = "linux")]
-                                if this.page == Page::Duplicates {
-                                    this.duplicate_review.reset();
-                                }
-                                this.largest_file_menu = None;
-                                this.file_selection = Default::default();
-                                #[cfg(target_os = "linux")]
-                                if this.page == Page::Files {
-                                    this.live_browse.close();
-                                }
-                                this.page = page;
-                                #[cfg(target_os = "linux")]
-                                if page == Page::Health {
-                                    this.find_smart_devices(cx);
-                                }
-                                this.file_inspection = None;
-                                this.categories_open = false;
-                                this.motion_epoch = this.motion_epoch.wrapping_add(1);
-                                cx.notify();
-                            }
+                            this.navigate_page(page, window, cx);
                         })),
                 );
             }
@@ -3946,6 +3964,8 @@ impl Render for Workspace {
             }))
             .key_context(if trash_open {
                 "PiraOverviewTrash"
+            } else if self.navigation_palette.is_some() {
+                "Pira NavigationPalette"
             } else if self.file_inspection.is_some() {
                 "Pira FileDetails"
             } else if self.page == Page::Files && self.scan.is_some() && !self.browsing_live() {
@@ -3959,6 +3979,21 @@ impl Render for Workspace {
             } else {
                 "Pira"
             })
+            .on_action(cx.listener(|this, _: &ToggleNavigationPalette, window, cx| {
+                navigation_palette::toggle(this, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseNavigationPalette, window, cx| {
+                navigation_palette::close(this, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousNavigationResult, _, cx| {
+                navigation_palette::move_cursor(this, true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextNavigationResult, _, cx| {
+                navigation_palette::move_cursor(this, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenNavigationResult, window, cx| {
+                navigation_palette::accept(this, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &GoToParentChart, window, cx| {
                 crate::folder_rings::drill_up(this, window, cx);
             }))
@@ -3995,7 +4030,9 @@ impl Render for Workspace {
             .tab_group()
             .tab_stop(false)
             .on_action(cx.listener(|this, _: &NextControl, window, cx| {
-                if this.file_inspection.is_some() {
+                if this.navigation_palette.is_some() {
+                    cx.stop_propagation();
+                } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, false, window, cx);
                 } else if this.add_server_open() {
@@ -4006,7 +4043,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
-                if this.file_inspection.is_some() {
+                if this.navigation_palette.is_some() {
+                    cx.stop_propagation();
+                } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, true, window, cx);
                 } else if this.add_server_open() {
@@ -4073,9 +4112,21 @@ impl Render for Workspace {
                                     "LOCAL PREVIEW"
                                 },
                                 p.dim,
+                            ))
+                            .child(div().w(px(10.)))
+                            .child(action(
+                                "open-navigation-palette",
+                                if cfg!(target_os = "macos") { "Go to  ⌘K" } else { "Go to  Ctrl+K" },
+                                p,
+                                false,
+                                |this, _, window, cx| navigation_palette::toggle(this, window, cx),
+                                cx,
                             )),
                     ),
             )
+            .when_some(self.navigation_palette.as_ref(), |root, state| {
+                root.child(navigation_palette::dialog(self, state, p, cx))
+            })
             .when_some(self.file_inspection.as_ref(), |root, details| {
                 root.child(file_properties::dialog(
                     self,

@@ -192,6 +192,7 @@ pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
 
 pub struct Workspace {
     pub page: Page,
+    pub navigation_palette: Option<crate::view::navigation_palette::NavigationPalette>,
     pub dark: bool,
     pub theme_mode: ThemeMode,
     pub focus: FocusHandle,
@@ -337,6 +338,7 @@ impl Workspace {
         .detach();
         Self {
             page: Page::Overview,
+            navigation_palette: None,
             dark,
             theme_mode: appearance.theme_mode,
             focus,
@@ -1343,6 +1345,12 @@ impl Workspace {
             return;
         }
         self.dark = dark;
+        if let Some(state) = &self.navigation_palette {
+            state.query.update(cx, |input, cx| {
+                input.dark = dark;
+                cx.notify();
+            });
+        }
         for input in [
             &self.file_query,
             &self.remote.input,
