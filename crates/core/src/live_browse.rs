@@ -160,6 +160,38 @@ mod tests {
     }
 
     #[test]
+    fn live_listing_sees_rename_without_rewriting_the_indexed_scan() {
+        use crate::scan::{ScanOptions, scan};
+        use std::sync::atomic::AtomicBool;
+
+        let fixture = tempfile::tempdir().unwrap();
+        let before = fixture.path().join("before.txt");
+        let after = fixture.path().join("after.txt");
+        let bytes = b"fixture";
+        fs::write(&before, bytes).unwrap();
+
+        let cancel = AtomicBool::new(false);
+        let snapshot = scan(fixture.path(), &ScanOptions::default(), &cancel).unwrap();
+        let root = Root::open(fixture.path()).unwrap();
+        assert_eq!(
+            root.list(Path::new("")).unwrap().items[0].name,
+            "before.txt"
+        );
+
+        fs::rename(&before, &after).unwrap();
+        let listed = root.list(Path::new("")).unwrap();
+        assert_eq!(listed.items.len(), 1);
+        assert_eq!(listed.items[0].name, "after.txt");
+        assert_eq!(snapshot.files.len(), 1);
+        assert!(snapshot.files[0].path.ends_with("before.txt"));
+
+        let rescan = scan(fixture.path(), &ScanOptions::default(), &cancel).unwrap();
+        assert_eq!(rescan.files.len(), 1);
+        assert!(rescan.files[0].path.ends_with("after.txt"));
+        assert_eq!(fs::read(after).unwrap(), bytes);
+    }
+
+    #[test]
     fn listing_is_bounded_and_anchored_to_the_chosen_directory() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("selected");
