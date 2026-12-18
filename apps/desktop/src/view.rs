@@ -7,6 +7,7 @@ pub(crate) mod file_properties;
 pub(crate) mod files_interactions;
 mod health_capacity;
 pub(crate) mod navigation_palette;
+pub(crate) mod quick_start;
 #[cfg(target_os = "linux")]
 pub(crate) mod live_browse;
 #[cfg(target_os = "macos")]
@@ -61,7 +62,11 @@ gpui::actions!(
         PreviousNavigationResult,
         NextNavigationResult,
         OpenNavigationResult,
-        CloseNavigationPalette
+        CloseNavigationPalette,
+        OpenWorkspaceHelp,
+        CloseWorkspaceHelp,
+        WorkspaceHelpPageUp,
+        WorkspaceHelpPageDown
     ]
 );
 
@@ -84,7 +89,11 @@ pub fn bind(cx: &mut App) {
     let browsing = Some("PiraFiles && !CategoryChooser && !FileDetails");
     let go_to = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
     cx.bind_keys([
-        KeyBinding::new(go_to, ToggleNavigationPalette, Some("Pira")),
+        KeyBinding::new(go_to, ToggleNavigationPalette, Some("Pira && !QuickStart")),
+        KeyBinding::new("f1", OpenWorkspaceHelp, Some("Pira")),
+        KeyBinding::new("escape", CloseWorkspaceHelp, Some("QuickStart")),
+        KeyBinding::new("pageup", WorkspaceHelpPageUp, Some("QuickStart")),
+        KeyBinding::new("pagedown", WorkspaceHelpPageDown, Some("QuickStart")),
         KeyBinding::new("up", PreviousNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("down", NextNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("enter", OpenNavigationResult, Some("NavigationPalette")),
@@ -3688,6 +3697,8 @@ impl Render for Workspace {
                     );
                     body = body.child(overview_files::largest(self, s, p, cx));
                     body = body.children(overview_files::coverage_footer(self, s, p, cx));
+                } else if !self.intro_skipped && self.cancel.is_none() && !self.picker_open {
+                    body = body.child(quick_start::welcome(p, cx));
                 } else {
                     body = body.child(empty(
                         "Select a local folder to see its storage breakdown.",
@@ -4085,6 +4096,8 @@ impl Render for Workspace {
             }))
             .key_context(if trash_open {
                 "PiraOverviewTrash"
+            } else if self.quick_start.is_some() {
+                "Pira QuickStart"
             } else if self.navigation_palette.is_some() {
                 "Pira NavigationPalette"
             } else if self.file_inspection.is_some() {
@@ -4100,6 +4113,18 @@ impl Render for Workspace {
             } else {
                 "Pira"
             })
+            .on_action(cx.listener(|this, _: &OpenWorkspaceHelp, window, cx| {
+                quick_start::open(this, quick_start::View::Guide, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseWorkspaceHelp, window, cx| {
+                quick_start::close(this, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WorkspaceHelpPageUp, _, cx| {
+                quick_start::scroll(this, false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WorkspaceHelpPageDown, _, cx| {
+                quick_start::scroll(this, true, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleNavigationPalette, window, cx| {
                 navigation_palette::toggle(this, window, cx);
             }))
@@ -4151,7 +4176,10 @@ impl Render for Workspace {
             .tab_group()
             .tab_stop(false)
             .on_action(cx.listener(|this, _: &NextControl, window, cx| {
-                if this.navigation_palette.is_some() {
+                if this.quick_start.is_some() {
+                    cx.stop_propagation();
+                    quick_start::cycle_focus(this, window, cx);
+                } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
@@ -4164,7 +4192,10 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
-                if this.navigation_palette.is_some() {
+                if this.quick_start.is_some() {
+                    cx.stop_propagation();
+                    quick_start::cycle_focus(this, window, cx);
+                } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
@@ -4235,6 +4266,8 @@ impl Render for Workspace {
                                 p.dim,
                             ))
                             .child(div().w(px(10.)))
+                            .child(quick_start::help_button(p, cx))
+                            .child(div().w(px(4.)))
                             .child(action(
                                 "open-navigation-palette",
                                 if cfg!(target_os = "macos") { "Go to  ⌘K" } else { "Go to  Ctrl+K" },
@@ -4245,6 +4278,9 @@ impl Render for Workspace {
                             )),
                     ),
             )
+            .when_some(self.quick_start.as_ref(), |root, state| {
+                root.child(quick_start::dialog(self, state, p, cx))
+            })
             .when_some(self.navigation_palette.as_ref(), |root, state| {
                 root.child(navigation_palette::dialog(self, state, p, cx))
             })

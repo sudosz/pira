@@ -192,6 +192,10 @@ pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
 
 pub struct Workspace {
     pub page: Page,
+    pub intro_skipped: bool,
+    pub quick_start: Option<crate::view::quick_start::QuickStart>,
+    pub quick_start_close_focus: FocusHandle,
+    pub quick_start_switch_focus: FocusHandle,
     pub navigation_palette: Option<crate::view::navigation_palette::NavigationPalette>,
     pub dark: bool,
     pub theme_mode: ThemeMode,
@@ -338,6 +342,10 @@ impl Workspace {
         .detach();
         Self {
             page: Page::Overview,
+            intro_skipped: crate::view::quick_start::intro_skipped(),
+            quick_start: None,
+            quick_start_close_focus: cx.focus_handle(),
+            quick_start_switch_focus: cx.focus_handle(),
             navigation_palette: None,
             dark,
             theme_mode: appearance.theme_mode,
