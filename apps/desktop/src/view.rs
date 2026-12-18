@@ -1,4 +1,5 @@
 mod appearance_controls;
+mod backup_retention;
 mod cleanup_panel;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
@@ -1879,52 +1880,7 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
             )));
         }
         if let Some(preview) = preview {
-            let summary = if preview.group_count == 0 {
-                "No snapshots found for this preview.".into()
-            } else {
-                format!(
-                    "{} kept · {} older candidates · {} groups",
-                    preview.kept, preview.candidates, preview.group_count
-                )
-            };
-            card = card.child(label(summary, p.text));
-            for group in &preview.groups {
-                let remaining = group.path_count.saturating_sub(1);
-                let mut scope = typography::path_label(Path::new(&group.first_path));
-                if remaining > 0 {
-                    scope.push_str(&format!(" · +{remaining} more paths"));
-                }
-                card = card.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .border_t_1()
-                        .border_color(rgb(p.border))
-                        .pt_2()
-                        .child(
-                            label(typography::path_label(Path::new(&group.host)), p.text)
-                                .truncate(),
-                        )
-                        .child(label(scope, p.muted).truncate())
-                        .child(label(
-                            format!("{} kept · {} candidates", group.kept, group.candidates),
-                            p.muted,
-                        )),
-                );
-            }
-            if preview.groups.len() < preview.group_count {
-                card = card.child(label(
-                    format!("Showing the first {} groups.", preview.groups.len()),
-                    p.muted,
-                ));
-            }
-            if preview.group_count > 0 {
-                card = card.child(label(
-                    "Use the CLI retention preview for exact snapshot IDs. A newer snapshot may be incomplete; verify a restore before relying on it.",
-                    p.muted,
-                ));
-            }
+            card = backup_retention::report(preview, card, p, cx);
         }
         return body.child(card);
     }

@@ -19,15 +19,17 @@ pub const RETENTION_PRESETS: [(u16, &str, &str); 3] = [
     (3, "backup-retention-3", "Keep latest 3"),
     (7, "backup-retention-7", "Keep latest 7"),
 ];
-const RETENTION_VISIBLE_GROUPS: usize = 8;
+const RETENTION_GROUP_PAGE_SIZE: usize = 8;
+const RETENTION_ID_PAGE_SIZE: usize = 8;
 
 #[derive(Debug)]
 pub struct RetentionPreview {
     pub keep_last: u16,
-    pub group_count: usize,
     pub kept: usize,
     pub candidates: usize,
-    pub groups: Vec<RetentionGroup>,
+    groups: Vec<RetentionGroup>,
+    group_page: usize,
+    details: Option<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -35,13 +37,105 @@ pub struct RetentionGroup {
     pub host: String,
     pub first_path: String,
     pub path_count: usize,
-    pub kept: usize,
-    pub candidates: usize,
+    kept: Vec<String>,
+    candidates: Vec<String>,
+}
+
+impl RetentionGroup {
+    pub fn counts(&self) -> (usize, usize) {
+        (self.kept.len(), self.candidates.len())
+    }
+
+    pub fn id_pages(&self) -> usize {
+        (self.kept.len() + self.candidates.len()).div_ceil(RETENTION_ID_PAGE_SIZE)
+    }
+
+    pub fn ids(&self, page: usize) -> impl Iterator<Item = (usize, &str, bool)> {
+        self.kept
+            .iter()
+            .map(|id| (id, true))
+            .chain(self.candidates.iter().map(|id| (id, false)))
+            .enumerate()
+            .skip(page.saturating_mul(RETENTION_ID_PAGE_SIZE))
+            .take(RETENTION_ID_PAGE_SIZE)
+            .map(|(index, (id, kept))| (index, id.as_str(), kept))
+    }
+}
+
+impl RetentionPreview {
+    pub fn group_count(&self) -> usize {
+        self.groups.len()
+    }
+
+    pub fn group_pages(&self) -> usize {
+        self.group_count().div_ceil(RETENTION_GROUP_PAGE_SIZE)
+    }
+
+    pub fn group_page(&self) -> usize {
+        self.group_page
+    }
+
+    pub fn visible_groups(&self) -> impl Iterator<Item = (usize, &RetentionGroup)> {
+        self.groups
+            .iter()
+            .enumerate()
+            .skip(self.group_page * RETENTION_GROUP_PAGE_SIZE)
+            .take(RETENTION_GROUP_PAGE_SIZE)
+    }
+
+    pub fn move_group_page(&mut self, step: isize) {
+        self.group_page = self
+            .group_page
+            .saturating_add_signed(step)
+            .min(self.group_pages().saturating_sub(1));
+    }
+
+    pub fn open_group(&mut self, group: usize) {
+        if self.visible_groups().any(|(index, _)| index == group) {
+            self.details = Some((group, 0));
+        }
+    }
+
+    pub fn close_group(&mut self) {
+        self.details = None;
+    }
+
+    pub fn details(&self) -> Option<(usize, &RetentionGroup, usize)> {
+        self.details
+            .and_then(|(index, page)| self.groups.get(index).map(|group| (index, group, page)))
+    }
+
+    pub fn move_id_page(&mut self, step: isize) {
+        if let Some((index, details, page)) = self.details() {
+            let target = page
+                .saturating_add_signed(step)
+                .min(details.id_pages().saturating_sub(1));
+            self.details = Some((index, target));
+        }
+    }
 }
 
 fn retention_preview(value: &Value, keep_last: u16) -> io::Result<RetentionPreview> {
     fn invalid() -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, "Unexpected retention preview")
+    }
+    fn ids(value: &Value) -> io::Result<Vec<String>> {
+        value
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .filter(|id| {
+                        id.len() == 64
+                            && id
+                                .bytes()
+                                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                    })
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            })
+            .collect()
     }
     if value["mode"] != "retention-preview"
         || value["keep_last"].as_u64() != Some(u64::from(keep_last))
@@ -55,34 +149,33 @@ fn retention_preview(value: &Value, keep_last: u16) -> io::Result<RetentionPrevi
     let groups = value["groups"].as_array().ok_or_else(invalid)?;
     let mut preview = RetentionPreview {
         keep_last,
-        group_count: groups.len(),
         kept: 0,
         candidates: 0,
-        groups: Vec::with_capacity(groups.len().min(RETENTION_VISIBLE_GROUPS)),
+        groups: Vec::with_capacity(groups.len()),
+        group_page: 0,
+        details: None,
     };
     for group in groups {
         let host = group["host"].as_str().ok_or_else(invalid)?;
         let paths = group["paths"].as_array().ok_or_else(invalid)?;
         let first_path = paths.first().and_then(Value::as_str).ok_or_else(invalid)?;
-        let kept = group["keep"].as_array().ok_or_else(invalid)?.len();
-        let candidates = group["candidates"].as_array().ok_or_else(invalid)?.len();
-        if kept == 0
-            || kept > usize::from(keep_last)
-            || (candidates > 0 && kept != usize::from(keep_last))
+        let kept = ids(&group["keep"])?;
+        let candidates = ids(&group["candidates"])?;
+        if kept.is_empty()
+            || kept.len() > usize::from(keep_last)
+            || (!candidates.is_empty() && kept.len() != usize::from(keep_last))
         {
             return Err(invalid());
         }
-        preview.kept += kept;
-        preview.candidates += candidates;
-        if preview.groups.len() < RETENTION_VISIBLE_GROUPS {
-            preview.groups.push(RetentionGroup {
-                host: host.chars().take(256).collect(),
-                first_path: first_path.chars().take(1024).collect(),
-                path_count: paths.len(),
-                kept,
-                candidates,
-            });
-        }
+        preview.kept += kept.len();
+        preview.candidates += candidates.len();
+        preview.groups.push(RetentionGroup {
+            host: host.chars().take(256).collect(),
+            first_path: first_path.chars().take(1024).collect(),
+            path_count: paths.len(),
+            kept,
+            candidates,
+        });
     }
     Ok(preview)
 }
@@ -810,24 +903,125 @@ mod tests {
     }
 
     #[test]
-    fn retention_preview_summarizes_every_group_and_only_displays_bounded_rows() {
-        let group = json!({"host":"workstation","paths":["/fixture/first","/fixture/second"],"keep":["a"],"candidates":["b","c"]});
-        let mut report = json!({"mode":"retention-preview","keep_last":1,"group_by":["host","paths"],"recoverability_verification":"not_performed","groups":vec![group; 10]});
-        let shown = retention_preview(&report, 1).unwrap();
+    fn retention_preview_paginates_exact_ids_and_preserves_groups_and_status() {
+        let groups: Vec<_> = (0..10)
+            .map(|n| json!({
+                "host": format!("host-{n}"),
+                "paths": ["/fixture/first", "/fixture/second"],
+                "keep": [format!("{:064x}", n * 100)],
+                "candidates": (1..=12).map(|id| format!("{:064x}", n * 100 + id)).collect::<Vec<_>>(),
+            }))
+            .collect();
+        let report = json!({
+            "mode": "retention-preview",
+            "keep_last": 1,
+            "group_by": ["host", "paths"],
+            "recoverability_verification": "not_performed",
+            "groups": groups,
+        });
+        let mut shown = retention_preview(&report, 1).unwrap();
         assert_eq!(
-            (shown.group_count, shown.kept, shown.candidates),
-            (10, 10, 20)
+            (shown.group_count(), shown.kept, shown.candidates),
+            (10, 10, 120)
         );
-        assert_eq!(shown.groups.len(), 8);
-        assert_eq!(shown.groups[0].path_count, 2);
+        assert_eq!(shown.visible_groups().count(), 8);
+        shown.open_group(8);
+        assert!(shown.details().is_none());
+        shown.move_group_page(1);
+        assert_eq!(shown.visible_groups().count(), 2);
+        shown.open_group(9);
+        let (index, group, page) = shown.details().unwrap();
+        assert_eq!(
+            (index, group.host.as_str(), group.path_count, page),
+            (9, "host-9", 2, 0)
+        );
+        assert_eq!(
+            group.ids(page).next(),
+            Some((0, format!("{:064x}", 900).as_str(), true))
+        );
+        assert_eq!(group.ids(page).count(), 8);
+        shown.move_id_page(10);
+        let (_, group, page) = shown.details().unwrap();
+        assert_eq!(page, 1);
+        assert_eq!(group.ids(page).count(), 5);
+        assert_eq!(
+            group.ids(page).last(),
+            Some((12, format!("{:064x}", 912).as_str(), false))
+        );
+        shown.close_group();
+        assert!(shown.details().is_none());
+        assert_eq!(shown.group_page(), 1);
+    }
+
+    #[test]
+    fn retention_preview_rejects_nonexact_ids_and_invalid_payloads() {
+        let mut report = json!({
+            "mode": "retention-preview",
+            "keep_last": 1,
+            "group_by": ["host", "paths"],
+            "recoverability_verification": "not_performed",
+            "groups": [{"host": "workstation", "paths": ["/fixture"], "keep": ["a".repeat(64)], "candidates": ["b".repeat(64)]}],
+        });
         assert!(retention_preview(&report, 3).is_err());
+        for malformed in [json!("latest"), json!("G".repeat(64)), json!(0)] {
+            report["groups"][0]["candidates"][0] = malformed;
+            assert!(retention_preview(&report, 1).is_err());
+        }
+        report["groups"][0]["candidates"][0] = json!("b".repeat(64));
         report["recoverability_verification"] = json!("passed");
         assert!(retention_preview(&report, 1).is_err());
         report["recoverability_verification"] = json!("not_performed");
         report["groups"][0]["keep"] = json!([]);
         assert!(retention_preview(&report, 1).is_err());
         report["groups"] = json!([]);
-        assert_eq!(retention_preview(&report, 1).unwrap().group_count, 0);
+        assert_eq!(retention_preview(&report, 1).unwrap().group_count(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires a trusted restic executable on PATH"]
+    fn real_retention_backend_reaches_desktop_with_unchanged_repository() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let area = tempfile::tempdir().unwrap();
+        let repository = area.path().join("repository");
+        let source = area.path().join("source");
+        let password = area.path().join("password");
+        fs::create_dir(&repository).unwrap();
+        fs::create_dir(&source).unwrap();
+        fs::write(&password, "Pira test fixture only").unwrap();
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).unwrap();
+        let run = |operation| backup::run(&repository, &password, operation).unwrap();
+        run(Operation::Init);
+        fs::write(source.join("content"), "first snapshot").unwrap();
+        run(Operation::Create(&source));
+        let first = snapshots(run(Operation::List)).unwrap().remove(0).id;
+        fs::write(source.join("content"), "second snapshot").unwrap();
+        run(Operation::Create(&source));
+        let inventory = run(Operation::List);
+        let second = snapshots(inventory.clone())
+            .unwrap()
+            .into_iter()
+            .find(|snapshot| snapshot.id != first)
+            .unwrap()
+            .id;
+
+        let mut displayed =
+            retention_preview(&run(Operation::RetentionPreview { keep_last: 1 }), 1).unwrap();
+        displayed.open_group(0);
+        let (_, group, page) = displayed.details().unwrap();
+        let shown = group.ids(page).collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [(0, second.as_str(), true), (1, first.as_str(), false)]
+        );
+        assert_eq!(run(Operation::List), inventory);
+        assert!(
+            fs::read_dir(repository.join("locks"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
