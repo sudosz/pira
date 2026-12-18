@@ -497,6 +497,31 @@ separate from read-only suggestions. Copy the receipt ID during review. Later,
 use **Inspect a hold receipt** with that ID and the original private folder and
 review a restore explicitly. A hold does not rescan or rewrite a saved catalog.
 
+### Manually hold a small reviewed batch on Linux
+
+```sh
+pira quarantine-batch /path/to/private-folder A.tmp B.tmp
+pira quarantine-batch /path/to/private-folder A.tmp B.tmp --approve BATCH_FINGERPRINT
+pira quarantine-batch-receipt /path/to/private-folder BATCH_FINGERPRINT
+pira quarantine-receipt /path/to/private-folder CHILD_RECEIPT
+pira quarantine-receipt /path/to/private-folder CHILD_RECEIPT --restore RESTORE_FINGERPRINT
+```
+
+Choose 2–4 exact filenames in one private local folder (no directory or glob
+expansion). The individual file limit remains 16 MiB. Known browser/profile
+directories and familiar browser state filenames are excluded. Pira cannot
+recognize every profile layout. This is a manual same-filesystem hold, not
+automatic cleanup: close applications using the selected files first. It does not identify safe caches, delete anything,
+or free disk space.
+
+Keep the batch fingerprint and the original folder path. Apply records a
+private manifest that binds the file receipts before moving anything, then
+stops on the first failure. A batch is **not atomic** and never resumes or
+rolls itself back. Use the batch receipt to inspect observed outcomes without
+writing, including after an interruption. For each file you want back, inspect
+its individual receipt for a current restore fingerprint. Restore never
+replaces an occupied name. The desktop hold workflow remains single-file.
+
 ### Preview a specific cache category
 
 ```sh

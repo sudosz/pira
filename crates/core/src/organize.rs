@@ -412,6 +412,42 @@ pub fn manual_quarantine(
     }
 }
 
+/// Review or explicitly apply an ordered, non-atomic batch of manual holds.
+pub fn quarantine_batch(
+    folder: &Path,
+    selected: &[String],
+    approval: Option<&str>,
+) -> io::Result<(serde_json::Value, bool)> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::quarantine_batch(folder, selected, approval)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, selected, approval);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Manual hold batches require Linux",
+        ))
+    }
+}
+
+/// Inspect a batch's observed child states without resuming or restoring anything.
+pub fn quarantine_batch_receipt(folder: &Path, receipt: &str) -> io::Result<serde_json::Value> {
+    #[cfg(target_os = "linux")]
+    {
+        rename_linux::quarantine_batch_receipt(folder, receipt)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (folder, receipt);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Manual batch hold receipts require Linux",
+        ))
+    }
+}
+
 /// Inspect or restore a manual hold. Restore refuses a new original-name occupant.
 pub fn quarantine_receipt(
     folder: &Path,

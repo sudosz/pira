@@ -1227,6 +1227,100 @@ fn cli_organizer_batch_round_trips_exact_names_and_never_overwrites() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cli_hold_batch_needs_exact_path_review_and_restores_individually() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let area = tempfile::Builder::new()
+        .prefix("pira-hold-batch-cli-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let root = area.path().join("original-folder");
+    fs::create_dir(&root).unwrap();
+    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    let names = ["گزارش.tmp", "notes.txt", "keep.txt"];
+    for (name, bytes) in names.iter().zip([b"first", b"other", b"untch"]) {
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    let original_inode = fs::metadata(root.join(names[0])).unwrap().ino();
+    let command = ["quarantine-batch", path(&root), names[0], names[1]];
+    let review = json(run(&command));
+    assert_eq!(review["state"], "review_only");
+    assert_eq!(review["reclaimed_bytes"], 0);
+    assert_eq!(review["atomic"], false);
+    assert_eq!(review["rows"].as_array().unwrap().len(), 2);
+    let batch = review["approval"].as_str().unwrap();
+    assert!(!root.join(".pira-organizer").exists());
+    let renamed = area.path().join("renamed-folder");
+    fs::rename(&root, &renamed).unwrap();
+    assert!(
+        !run(&[
+            "quarantine-batch",
+            path(&renamed),
+            names[0],
+            names[1],
+            "--approve",
+            batch
+        ])
+        .status
+        .success()
+    );
+    assert!(!renamed.join(".pira-organizer").exists());
+    fs::rename(&renamed, &root).unwrap();
+
+    let applied = json(run(&[
+        "quarantine-batch",
+        path(&root),
+        names[0],
+        names[1],
+        "--approve",
+        batch,
+    ]));
+    assert_eq!(applied["state"], "completed");
+    assert_eq!(applied["rows"][0]["state"], "quarantined");
+    assert_eq!(applied["rows"][1]["state"], "quarantined");
+    assert!(!root.join(names[0]).exists());
+    assert!(!root.join(names[1]).exists());
+    let held = root.join(applied["rows"][0]["held_path"].as_str().unwrap());
+    assert_eq!(fs::read(&held).unwrap(), b"first");
+    assert_eq!(fs::metadata(&held).unwrap().ino(), original_inode);
+    assert_eq!(fs::read(root.join(names[2])).unwrap(), b"untch");
+
+    let inspected = json(run(&["quarantine-batch-receipt", path(&root), batch]));
+    assert_eq!(inspected["state"], "observed");
+    assert_eq!(inspected["reclaimed_bytes"], 0);
+    assert!(inspected["rows"][0]["undo_approval"].is_null());
+    assert!(
+        !run(&["organize-batch-receipt", path(&root), batch])
+            .status
+            .success()
+    );
+    let receipt = inspected["rows"][0]["receipt"].as_str().unwrap();
+    assert_eq!(review["rows"][0]["receipt"], receipt);
+    let individual = json(run(&["quarantine-receipt", path(&root), receipt]));
+    let restore = individual["undo_approval"].as_str().unwrap();
+    assert_eq!(
+        json(run(&[
+            "quarantine-receipt",
+            path(&root),
+            receipt,
+            "--restore",
+            restore
+        ]))["state"],
+        "restored"
+    );
+    assert_eq!(fs::read(root.join(names[0])).unwrap(), b"first");
+    assert_eq!(
+        fs::metadata(root.join(names[0])).unwrap().ino(),
+        original_inode
+    );
+    assert!(!held.exists());
+    assert_eq!(
+        json(run(&["quarantine-batch-receipt", path(&root), batch]))["rows"][1]["state"],
+        "quarantined"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn cli_duplicate_discovery_preserves_access_times_and_collapses_aliases() {
     use std::{fs::FileTimes, time::SystemTime};
     let area = tempfile::tempdir().unwrap();

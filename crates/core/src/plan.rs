@@ -157,7 +157,7 @@ fn cargo_project(path: &Path) -> Option<&Path> {
 // In particular, Playwright installs actual browser binaries under .cache.
 // Profiles and managed browsers stay outside the default review even when a
 // child resembles a build artifact. This affects suggestions, not scanning.
-fn is_browser_scope(name: &OsStr) -> bool {
+pub(crate) fn is_browser_scope(name: &OsStr) -> bool {
     name.to_str().is_some_and(|name| {
         [
             "ms-playwright",

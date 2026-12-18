@@ -90,6 +90,17 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Review or hold 2–4 exact filenames in one private folder, without deleting (Linux).
+    QuarantineBatch {
+        folder: PathBuf,
+        #[arg(required = true, num_args = 2..=4)]
+        files: Vec<String>,
+        /// Apply the exact batch review; omit for read-only review.
+        #[arg(long)]
+        approve: Option<String>,
+    },
+    /// Observe a manual hold batch; never resume or restore files (Linux).
+    QuarantineBatchReceipt { folder: PathBuf, receipt: String },
     /// Inspect a manual hold, or restore the exact file without overwriting (Linux).
     QuarantineReceipt {
         folder: PathBuf,
@@ -734,6 +745,19 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             source,
             approve,
         } => organize::manual_quarantine(&folder, &source, approve.as_deref())?,
+        Command::QuarantineBatch {
+            folder,
+            files,
+            approve,
+        } => {
+            let (report, success) =
+                organize::quarantine_batch(&folder, &files, approve.as_deref())?;
+            complete = success;
+            report
+        }
+        Command::QuarantineBatchReceipt { folder, receipt } => {
+            organize::quarantine_batch_receipt(&folder, &receipt)?
+        }
         Command::QuarantineReceipt {
             folder,
             receipt,

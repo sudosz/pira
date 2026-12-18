@@ -2,7 +2,7 @@
 mod batch;
 pub(crate) mod move_receipt;
 use super::{Options, Status, chosen_folder, invalid, portable, preview_at};
-pub(super) use batch::{batch_receipt, rename_batch};
+pub(super) use batch::{batch_receipt, quarantine_batch, quarantine_batch_receipt, rename_batch};
 use rustix::fs::{self as nix, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -527,10 +527,7 @@ fn verify_plan(folder: &Folder, plan: &Plan, id: &str, expected: Operation) -> i
         || !portable(&plan.original)
         || !portable(&plan.proposed)
         || plan.operation != expected
-        || plan
-            .batch
-            .as_ref()
-            .is_some_and(|id| expected != Operation::Rename || !valid_id(id))
+        || plan.batch.as_ref().is_some_and(|id| !valid_id(id))
     {
         return Err(invalid(
             "receipt does not match this directory or operation",
@@ -851,6 +848,11 @@ fn inspect_receipt(
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "reviewed intent not found"))?;
     let plan: Plan = serde_json::from_slice(&serialized).map_err(io::Error::other)?;
     verify_plan(&folder, &plan, id, operation)?;
+    if operation == Operation::Quarantine
+        && let Some(batch) = &plan.batch
+    {
+        batch::verify_hold_child(&folder, &journal, &plan, batch, id)?;
+    }
     let observed = observe(&folder, &journal, &plan, id)?;
     let Some(approval) = undo else {
         return Ok(result(&folder, &plan, id, observed));

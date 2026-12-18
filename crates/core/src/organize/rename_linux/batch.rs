@@ -1,4 +1,4 @@
-//! Small numbered batches are ordered independent moves, not transactions.
+//! Small rename and manual-hold batches are independent moves, not transactions.
 use super::*;
 use std::collections::BTreeSet;
 
@@ -10,14 +10,23 @@ struct Batch {
     schema: u8,
     folder: (u64, u64),
     plans: Vec<Plan>,
+    // Preserve existing rename JSON and IDs. A hold also binds the exact
+    // approved folder path, independently of its filesystem identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hold_folder: Option<PathBuf>,
+}
+
+fn selection_size(selected: &[String]) -> io::Result<()> {
+    if !(2..=MAX_FILES).contains(&selected.len()) {
+        return Err(invalid(
+            "select 2 to 4 explicit files in the same private folder",
+        ));
+    }
+    Ok(())
 }
 
 fn prepare(folder: &Folder, selected: &[String], options: &Options<'_>) -> io::Result<Batch> {
-    if !(2..=MAX_FILES).contains(&selected.len()) {
-        return Err(invalid(
-            "select 2 to 4 explicit same-folder files for batch rename",
-        ));
-    }
+    selection_size(selected)?;
     let review = preview_at(&fd_path(&folder.dir), &folder.path, selected, options)?;
     let mut plans = Vec::with_capacity(selected.len());
     for row in review.rows {
@@ -41,6 +50,81 @@ fn prepare(folder: &Folder, selected: &[String], options: &Options<'_>) -> io::R
         schema: 1,
         folder: folder.id,
         plans,
+        hold_folder: None,
+    })
+}
+
+fn hold_folder_allowed(folder: &Folder) -> bool {
+    !folder.path.components().any(|part| {
+        let name = crate::organize::key(part.as_os_str().to_str().unwrap_or_default());
+        crate::plan::is_browser_scope(std::ffi::OsStr::new(&name))
+            || matches!(
+                name.as_str(),
+                "chrome"
+                    | "chrome for testing"
+                    | "brave"
+                    | "edge"
+                    | "vivaldi"
+                    | "opera"
+                    | "waterfox"
+                    | "librewolf"
+                    | "floorp"
+                    | "zen"
+                    | "user data"
+                    | "profiles"
+                    | "cache2"
+                    | "code cache"
+                    | "gpucache"
+            )
+    })
+}
+
+fn hold_name_allowed(name: &str) -> bool {
+    // Also refuse characteristic state files when a known profile has been
+    // moved to an otherwise unrecognized directory. This does not prove an
+    // arbitrary selected file is unrelated to a browser or other live app.
+    !matches!(
+        crate::organize::key(name).as_str(),
+        "cookies"
+            | "cookies.sqlite"
+            | "history"
+            | "login data"
+            | "places.sqlite"
+            | "logins.json"
+            | "web data"
+            | "local state"
+            | "secure preferences"
+            | "sessionstore.jsonlz4"
+            | "key4.db"
+            | "cert9.db"
+    )
+}
+
+fn prepare_hold(folder: &Folder, selected: &[String]) -> io::Result<Batch> {
+    selection_size(selected)?;
+    if !hold_folder_allowed(folder) {
+        return Err(invalid(
+            "browser and profile locations are excluded from batch holds",
+        ));
+    }
+    let mut plans = Vec::with_capacity(selected.len());
+    let mut distinct = BTreeSet::new();
+    for name in selected {
+        if !hold_name_allowed(name) {
+            return Err(invalid(
+                "known browser profile files are excluded from batch holds",
+            ));
+        }
+        if !distinct.insert(crate::organize::key(name)) {
+            return Err(invalid("select each filename only once"));
+        }
+        plans.push(manual_plan(folder, name)?);
+    }
+    Ok(Batch {
+        schema: 1,
+        folder: folder.id,
+        plans,
+        hold_folder: Some(folder.path.clone()),
     })
 }
 
@@ -51,7 +135,7 @@ fn child(plan: &Plan, batch: &str) -> io::Result<(Plan, String)> {
     Ok((child, id))
 }
 
-fn verify(folder: &Folder, batch: &Batch, id: &str) -> io::Result<()> {
+fn verify(folder: &Folder, batch: &Batch, id: &str, op: Operation) -> io::Result<()> {
     if batch.schema != 1
         || batch.folder != folder.id
         || fingerprint(batch)? != id
@@ -59,61 +143,95 @@ fn verify(folder: &Folder, batch: &Batch, id: &str) -> io::Result<()> {
     {
         return Err(invalid("batch receipt does not match this directory"));
     }
+    match (op, &batch.hold_folder) {
+        (Operation::Rename, None) => {}
+        (Operation::Quarantine, Some(path))
+            if path == &folder.path && hold_folder_allowed(folder) => {}
+        _ => {
+            return Err(invalid(
+                "batch receipt does not match the reviewed folder and operation",
+            ));
+        }
+    }
     let mut names = BTreeSet::new();
     for plan in &batch.plans {
         if plan.batch.is_some()
+            || (op == Operation::Quarantine && !hold_name_allowed(&plan.original))
             || !names.insert(crate::organize::key(&plan.original))
             || !names.insert(crate::organize::key(&plan.proposed))
         {
             return Err(invalid("batch contains overlapping names"));
         }
-        verify_plan(folder, plan, &fingerprint(plan)?, Operation::Rename)?;
+        verify_plan(folder, plan, &fingerprint(plan)?, op)?;
     }
     Ok(())
 }
 
-fn receipt_name(id: &str) -> String {
-    format!("{id}.batch.json")
+fn receipt_name(id: &str, op: Operation) -> String {
+    match op {
+        Operation::Rename => format!("{id}.batch.json"),
+        Operation::Quarantine => format!("{id}.hold-batch.json"),
+    }
 }
 
-fn report(folder: &Folder, id: &str, rows: Vec<Value>, state: &str) -> Value {
-    json!({
+fn report(folder: &Folder, id: &str, op: Operation, rows: Vec<Value>, state: &str) -> Value {
+    let mut value = json!({
         "state": state,
         "batch_receipt": id,
         "folder": folder.path,
         "atomic": false,
-        "keeps": "final extension",
         "overwrite": false,
         "permanent_deletion": false,
         "saved_catalogs": "Refresh saved catalogs explicitly; no index was updated.",
         "rows": rows
-    })
+    });
+    if op == Operation::Rename {
+        value["keeps"] = json!("final extension");
+    } else {
+        value["operation"] = json!("manual_batch_hold");
+        value["reclaimed_bytes"] = json!(0);
+        value["cache_safe"] = json!(false);
+    }
+    value
 }
 
 fn row_with_state(plan: &Plan, receipt: &str, state: &str) -> Value {
-    json!({
-        "state": state,
-        "receipt": receipt,
-        "original": plan.original,
-        "proposed": plan.proposed,
-        "logical_bytes": plan.payload.stamp.size,
-    })
+    with_quarantine_fields(
+        json!({
+            "state": state,
+            "receipt": receipt,
+            "original": plan.original,
+            "proposed": plan.proposed,
+            "logical_bytes": plan.payload.stamp.size,
+        }),
+        plan,
+    )
 }
 
 fn inspect_row(folder: &Folder, journal: &File, plan: &Plan, id: &str) -> io::Result<Value> {
     let Some(saved) = read_record(journal, &format!("{id}.intent.json"))? else {
+        if plan.operation == Operation::Quarantine
+            && !matches!(
+                relative(journal, &plan.proposed, OFlags::PATH),
+                Err(error) if error.kind() == io::ErrorKind::NotFound
+            )
+        {
+            // A missing intent alone is not evidence that a present staged
+            // name belongs to this child or that it was never moved.
+            return Ok(row_with_state(plan, id, "unknown"));
+        }
         return Ok(row_with_state(plan, id, "not_attempted"));
     };
     let recorded: Plan = serde_json::from_slice(&saved).map_err(io::Error::other)?;
     if &recorded != plan {
         return Err(invalid("record differs from batch intent"));
     }
-    Ok(result(
-        folder,
-        plan,
-        id,
-        observe(folder, journal, plan, id)?,
-    ))
+    let mut value = result(folder, plan, id, observe(folder, journal, plan, id)?);
+    if plan.operation == Operation::Quarantine {
+        // Inspect/restore each child through its existing one-file entry point.
+        value["undo_approval"] = Value::Null;
+    }
+    Ok(value)
 }
 
 fn inspect(folder: &Folder, journal: &File, batch: &Batch, id: &str) -> io::Result<Vec<Value>> {
@@ -151,8 +269,16 @@ fn execute(
     for (index, bare) in batch.plans.iter().enumerate() {
         before_child(index)?;
         let (plan, receipt) = child(bare, id)?;
-        apply_prepared(folder, journal, &plan, &receipt, || {
-            revalidate_names(folder, &plan)
+        apply_prepared(folder, journal, &plan, &receipt, || match plan.operation {
+            Operation::Rename => revalidate_names(folder, &plan),
+            Operation::Quarantine => {
+                if !hold_folder_allowed(folder) || manual_plan(folder, &plan.original)? != *bare {
+                    return Err(invalid(
+                        "the reviewed hold no longer matches the selected file",
+                    ));
+                }
+                Ok(())
+            }
         })?;
     }
     Ok(())
@@ -164,15 +290,36 @@ pub(in crate::organize) fn rename_batch(
     options: &Options<'_>,
     approval: Option<&str>,
 ) -> io::Result<(Value, bool)> {
+    apply_batch(path, Operation::Rename, approval, |folder| {
+        prepare(folder, selected, options)
+    })
+}
+
+pub(in crate::organize) fn quarantine_batch(
+    path: &Path,
+    selected: &[String],
+    approval: Option<&str>,
+) -> io::Result<(Value, bool)> {
+    apply_batch(path, Operation::Quarantine, approval, |folder| {
+        prepare_hold(folder, selected)
+    })
+}
+
+fn apply_batch(
+    path: &Path,
+    op: Operation,
+    approval: Option<&str>,
+    prepare: impl FnOnce(&Folder) -> io::Result<Batch>,
+) -> io::Result<(Value, bool)> {
     let folder = Folder::open(path)?;
-    let batch = prepare(&folder, selected, options).map_err(|error| match approval {
+    let batch = prepare(&folder).map_err(|error| match approval {
         Some(id) if valid_id(id) => io::Error::other(format!(
             "could not revalidate batch ({error}); no new move attempted; inspect batch receipt {id} if already attempted"
         )),
         _ => error,
     })?;
     let id = fingerprint(&batch)?;
-    verify(&folder, &batch, &id)?;
+    verify(&folder, &batch, &id, op)?;
     let bytes = serde_json::to_vec(&batch).map_err(io::Error::other)?;
     if bytes.len() as u64 > MAX_JOURNAL {
         return Err(invalid("batch receipt exceeds the journal size bound"));
@@ -186,7 +333,7 @@ pub(in crate::organize) fn rename_batch(
                 Ok(row_with_state(plan, &id, "review_only"))
             })
             .collect::<io::Result<_>>()?;
-        let mut value = report(&folder, &id, rows, "review_only");
+        let mut value = report(&folder, &id, op, rows, "review_only");
         value["approval"] = json!(id);
         return Ok((value, true));
     };
@@ -201,7 +348,7 @@ pub(in crate::organize) fn rename_batch(
     folder.verify_journal(&journal)?;
     // Never resume an old batch or replay a previously approved request. A
     // successful no-clobber durable manifest always precedes child intent.
-    save_record(&journal, &receipt_name(&id), &bytes).map_err(|error| {
+    save_record(&journal, &receipt_name(&id, op), &bytes).map_err(|error| {
         io::Error::other(format!(
             "could not create new batch receipt {id} ({error}); no new move attempted; inspect before retrying"
         ))
@@ -213,10 +360,14 @@ pub(in crate::organize) fn rename_batch(
             "batch receipt {id}: outcome unknown ({error}); inspect after reopening"
         ))
     })?;
-    let complete = execution.is_ok() && rows.iter().all(|row| row["state"] == "renamed");
+    let complete = execution.is_ok()
+        && rows
+            .iter()
+            .all(|row| row["state"] == State::Renamed.name(op));
     let mut value = report(
         &folder,
         &id,
+        op,
         rows,
         if complete { "completed" } else { "stopped" },
     );
@@ -227,17 +378,49 @@ pub(in crate::organize) fn rename_batch(
 }
 
 pub(in crate::organize) fn batch_receipt(path: &Path, id: &str) -> io::Result<Value> {
+    open_receipt(path, id, Operation::Rename)
+}
+
+pub(in crate::organize) fn quarantine_batch_receipt(path: &Path, id: &str) -> io::Result<Value> {
+    open_receipt(path, id, Operation::Quarantine)
+}
+
+fn read_batch(folder: &Folder, journal: &File, id: &str, op: Operation) -> io::Result<Batch> {
+    let bytes = read_record(journal, &receipt_name(id, op))?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "batch intent not found"))?;
+    let batch = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+    verify(folder, &batch, id, op)?;
+    Ok(batch)
+}
+
+pub(super) fn verify_hold_child(
+    folder: &Folder,
+    journal: &File,
+    plan: &Plan,
+    batch_id: &str,
+    id: &str,
+) -> io::Result<()> {
+    folder.verify_scope()?;
+    folder.verify_journal(journal)?;
+    let batch = read_batch(folder, journal, batch_id, Operation::Quarantine)?;
+    for item in &batch.plans {
+        let (expected, child_id) = child(item, batch_id)?;
+        if child_id == id && expected == *plan {
+            return Ok(());
+        }
+    }
+    Err(invalid("hold receipt is not part of the reviewed batch"))
+}
+
+fn open_receipt(path: &Path, id: &str, op: Operation) -> io::Result<Value> {
     if !valid_id(id) {
         return Err(invalid("use the lowercase 64-character batch receipt"));
     }
     let folder = Folder::open(path)?;
     let journal = folder.journal(false)?;
-    let bytes = read_record(&journal, &receipt_name(id))?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "batch intent not found"))?;
-    let batch = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    verify(&folder, &batch, id)?;
+    let batch = read_batch(&folder, &journal, id, op)?;
     let rows = inspect(&folder, &journal, &batch, id)?;
-    Ok(report(&folder, id, rows, "observed"))
+    Ok(report(&folder, id, op, rows, "observed"))
 }
 
 #[cfg(test)]
@@ -277,7 +460,7 @@ mod tests {
         let journal = folder.journal(true).unwrap();
         save_record(
             &journal,
-            &receipt_name(&id),
+            &receipt_name(&id, Operation::Rename),
             &serde_json::to_vec(&batch).unwrap(),
         )
         .unwrap();
@@ -385,5 +568,207 @@ mod tests {
             "restored"
         );
         assert_eq!(fs::read(path.join("الف.txt")).unwrap(), b"old one");
+    }
+
+    fn record_hold(folder: &Folder) -> (Batch, String, File) {
+        let batch = prepare_hold(folder, &selection()).unwrap();
+        let id = fingerprint(&batch).unwrap();
+        let journal = folder.journal(true).unwrap();
+        save_record(
+            &journal,
+            &receipt_name(&id, Operation::Quarantine),
+            &serde_json::to_vec(&batch).unwrap(),
+        )
+        .unwrap();
+        (batch, id, journal)
+    }
+
+    #[test]
+    fn hold_recovers_after_first_move_without_completion_marker_and_never_resumes() {
+        let area = fixture();
+        let path = area.path();
+        let selected = selection();
+        let (review, true) = quarantine_batch(path, &selected, None).unwrap() else {
+            panic!("hold review did not pass");
+        };
+        assert_eq!(review["state"], "review_only");
+        assert!(!path.join(JOURNAL).exists());
+        let folder = Folder::open(path).unwrap();
+        let (batch, id, journal) = record_hold(&folder);
+        let (first, child_id) = child(&batch.plans[0], &id).unwrap();
+        assert_eq!(review["approval"], id);
+        assert_eq!(review["rows"][0]["receipt"], child_id);
+        assert!(
+            inspect(&folder, &journal, &batch, &id)
+                .unwrap()
+                .iter()
+                .all(|row| row["state"] == "not_attempted")
+        );
+        drop(journal);
+        drop(folder);
+
+        // An interrupted attempt is not a request to start the same batch again.
+        assert!(quarantine_batch(path, &selected, Some(&id)).is_err());
+
+        // Model process exit after the existing executor's exact durable
+        // intent/rename steps, before its per-file confirmation marker.
+        let folder = Folder::open(path).unwrap();
+        let journal = folder.journal(false).unwrap();
+        save_record(
+            &journal,
+            &format!("{child_id}.intent.json"),
+            &serde_json::to_vec(&first).unwrap(),
+        )
+        .unwrap();
+        move_no_clobber(&folder.dir, &first.original, &journal, &first.proposed).unwrap();
+        sync_move_parents(&folder, &journal, &first, false).unwrap();
+        drop(journal);
+        drop(folder);
+
+        let reopened = quarantine_batch_receipt(path, &id).unwrap();
+        assert_eq!(reopened["rows"][0]["state"], "quarantined_recovered");
+        assert_eq!(reopened["rows"][1]["state"], "not_attempted");
+        assert_eq!(reopened["rows"][2]["state"], "not_attempted");
+        assert_eq!(reopened["reclaimed_bytes"], 0);
+        assert!(reopened["rows"][0]["undo_approval"].is_null());
+        assert!(
+            !path
+                .join(JOURNAL)
+                .join(format!("{child_id}.renamed"))
+                .exists()
+        );
+        assert_eq!(
+            fs::read(path.join(&first.original)).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            fs::read(path.join(JOURNAL).join(&first.proposed)).unwrap(),
+            b"old one"
+        );
+        assert_eq!(fs::read(path.join("B.txt")).unwrap(), b"old two");
+        assert_eq!(fs::read(path.join("C.txt")).unwrap(), b"old three");
+
+        let child_review = quarantine_receipt(path, &child_id, None).unwrap();
+        let approval = child_review["undo_approval"].as_str().unwrap();
+        fs::write(path.join(&first.original), b"new original occupant").unwrap();
+        assert!(quarantine_receipt(path, &child_id, Some(approval)).is_err());
+        assert_eq!(
+            fs::read(path.join(&first.original)).unwrap(),
+            b"new original occupant"
+        );
+        assert_eq!(
+            fs::read(path.join(JOURNAL).join(&first.proposed)).unwrap(),
+            b"old one"
+        );
+        fs::rename(path.join(&first.original), path.join("occupant-preserved")).unwrap();
+        let child_review = quarantine_receipt(path, &child_id, None).unwrap();
+        let approval = child_review["undo_approval"].as_str().unwrap();
+        assert_eq!(
+            quarantine_receipt(path, &child_id, Some(approval)).unwrap()["state"],
+            "restored"
+        );
+        assert_eq!(fs::read(path.join(first.original)).unwrap(), b"old one");
+        assert_eq!(
+            quarantine_batch_receipt(path, &id).unwrap()["rows"][0]["state"],
+            "restored"
+        );
+        assert_eq!(
+            fs::read(path.join("occupant-preserved")).unwrap(),
+            b"new original occupant"
+        );
+    }
+
+    #[test]
+    fn hold_stops_at_a_changed_second_file_and_leaves_third_unattempted() {
+        let area = fixture();
+        let path = area.path();
+        let folder = Folder::open(path).unwrap();
+        let (batch, id, journal) = record_hold(&folder);
+        assert!(
+            execute(&folder, &journal, &batch, &id, |index| {
+                if index == 1 {
+                    fs::write(path.join("B.txt"), b"new second contents")?;
+                }
+                Ok(())
+            })
+            .is_err()
+        );
+        drop(journal);
+        drop(folder);
+
+        let reopened = quarantine_batch_receipt(path, &id).unwrap();
+        assert_eq!(reopened["rows"][0]["state"], "quarantined");
+        assert_eq!(reopened["rows"][1]["state"], "conflict");
+        assert_eq!(reopened["rows"][2]["state"], "not_attempted");
+        assert_eq!(
+            fs::read(path.join("B.txt")).unwrap(),
+            b"new second contents"
+        );
+        assert_eq!(fs::read(path.join("C.txt")).unwrap(), b"old three");
+        assert_eq!(
+            fs::read(path.join(reopened["rows"][0]["held_path"].as_str().unwrap())).unwrap(),
+            b"old one"
+        );
+        assert!(reopened["rows"][1]["undo_approval"].is_null());
+        assert!(
+            !path
+                .join(reopened["rows"][2]["held_path"].as_str().unwrap())
+                .exists()
+        );
+
+        // An observed stage without its intent cannot be confirmed.
+        let third_stage = path.join(reopened["rows"][2]["held_path"].as_str().unwrap());
+        fs::write(&third_stage, b"unrelated existing journal file").unwrap();
+        assert_eq!(
+            quarantine_batch_receipt(path, &id).unwrap()["rows"][2]["state"],
+            "unknown"
+        );
+        assert_eq!(
+            fs::read(&third_stage).unwrap(),
+            b"unrelated existing journal file"
+        );
+    }
+
+    #[test]
+    fn hold_rejects_unsafe_selection_and_browser_directories_without_a_journal() {
+        let area = fixture();
+        let folder = area.path();
+        let unauthorised = [
+            vec!["B.txt"],
+            vec!["B.txt", "B.txt"],
+            vec!["B.txt", "./C.txt"],
+            vec!["B.txt", "C.txt", "D.txt", "E.txt", "F.txt"],
+        ];
+        for invalid in unauthorised {
+            let selected: Vec<_> = invalid.into_iter().map(str::to_owned).collect();
+            assert!(quarantine_batch(folder, &selected, None).is_err());
+        }
+        fs::write(folder.join("cache.pyc"), b"bytecode placeholder").unwrap();
+        let pyc = ["B.txt".to_owned(), "cache.pyc".to_owned()];
+        assert!(quarantine_batch(folder, &pyc, None).is_err());
+        fs::write(folder.join("Cookies.sqlite"), b"fixture browser file").unwrap();
+        let browser_file = ["B.txt".to_owned(), "Cookies.sqlite".to_owned()];
+        assert!(quarantine_batch(folder, &browser_file, None).is_err());
+        fs::hard_link(folder.join("C.txt"), folder.join("C-hardlink.txt")).unwrap();
+        let second = ["B.txt".to_owned(), "C.txt".to_owned()];
+        assert!(quarantine_batch(folder, &second, None).is_err());
+        assert!(!folder.join(JOURNAL).exists());
+        assert_eq!(fs::read(folder.join("B.txt")).unwrap(), b"old two");
+
+        for component in ["Firefox", "User Data", "Ｃｈｒｏｍｉｕｍ", ".zen", "target"] {
+            let protected = folder.join(component).join("work");
+            fs::create_dir_all(&protected).unwrap();
+            fs::set_permissions(&protected, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(protected.join("A.txt"), b"one").unwrap();
+            fs::write(protected.join("B.txt"), b"two").unwrap();
+            let selected = ["A.txt".to_owned(), "B.txt".to_owned()];
+            assert!(
+                quarantine_batch(&protected, &selected, None).is_err(),
+                "{component}"
+            );
+            assert!(!protected.join(JOURNAL).exists(), "{component}");
+            assert_eq!(fs::read(protected.join("A.txt")).unwrap(), b"one");
+            assert_eq!(fs::read(protected.join("B.txt")).unwrap(), b"two");
+        }
     }
 }
