@@ -39,6 +39,8 @@ def find(rows, token, *, region=None):
         text = row["text"] or ""
         if any(normalize(part) == token for part in re.split(r"[/\\]", text)):
             return row
+        if token == "selected" and re.fullmatch(r"[1-9][0-9]*selected", normalize(text)):
+            return row
     return None
 
 

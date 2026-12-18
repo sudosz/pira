@@ -24,6 +24,13 @@ class ExplorerTarget(unittest.TestCase):
         folder = row("Atlas", 245, 280)
         self.assertEqual(PICK([breadcrumb, file_path, folder_kind, folder], "Atlas"), folder)
 
+    def test_single_ocr_word_can_include_the_selection_count(self):
+        find = SMOKE["find"]
+        whole = row("1selected", 50, 25)
+        self.assertEqual(find([whole], "selected"), whole)
+        self.assertIsNone(find([row("unselected", 50, 25), row("0selected", 50, 26)],
+                               "selected"))
+
     def test_stale_frame_cannot_confirm_a_target(self):
         stable = [row("Atlas", 245, 280), row("Folder", 430, 280), row("South.txt", 245, 310)]
         stale = stable + [row("No matches", 245, 340)]
