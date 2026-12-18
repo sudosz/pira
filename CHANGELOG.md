@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+- Search workspace sections from the Go to palette with Ctrl+K or ⌘K.
+- Pause and resume desktop Copy at file boundaries, without changing completed files.
+- Select visible duplicate candidates together and copy an exact byte-check report without changing files.
+- Browse retention groups and copy full kept or older-candidate snapshot IDs without pruning a backup.
+- Add an opt-in Linux package upgrade rehearsal that tests retention of legacy and System appearance files.
+
 - Added an opt-in SQLite file catalog to the CLI, with atomic refresh and literal search.
 
 - Local storage scan and file categorization.
