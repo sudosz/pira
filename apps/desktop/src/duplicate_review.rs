@@ -475,30 +475,21 @@ mod tests {
 
     #[test]
     fn copied_review_contains_exact_checked_paths_and_no_removal_approval() {
-        let mut report = KeeperReview {
-            state: "verified",
+        let report = |removal_authorized| KeeperReview {
+            state: "review_only",
             root: PathBuf::from("/fixture"),
             keeper: PathBuf::from("notes/گزارش.pdf"),
             byte_equal_to_keeper: vec![PathBuf::from("backup\ncopy.pdf")],
             bytes_per_file: 5,
             candidate_group_hash: "a".repeat(64),
-            removal_authorized: false,
+            removal_authorized,
         };
         assert!(Outcome::Changed.copyable_report().is_none());
         assert!(Outcome::Cancelled.copyable_report().is_none());
-        report.removal_authorized = true;
-        assert!(Outcome::Verified(report).copyable_report().is_none());
-        let report = KeeperReview {
-            state: "verified",
-            root: PathBuf::from("/fixture"),
-            keeper: PathBuf::from("notes/گزارش.pdf"),
-            byte_equal_to_keeper: vec![PathBuf::from("backup\ncopy.pdf")],
-            bytes_per_file: 5,
-            candidate_group_hash: "a".repeat(64),
-            removal_authorized: false,
-        };
+        assert!(Outcome::Verified(report(true)).copyable_report().is_none());
         let report: serde_json::Value =
-            serde_json::from_str(&Outcome::Verified(report).copyable_report().unwrap()).unwrap();
+            serde_json::from_str(&Outcome::Verified(report(false)).copyable_report().unwrap())
+                .unwrap();
         assert_eq!(report["keeper"], "notes/گزارش.pdf");
         assert_eq!(report["byte_equal_to_keeper"][0], "backup\ncopy.pdf");
         assert_eq!(report["removal_authorized"], false);
