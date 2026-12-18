@@ -49,9 +49,8 @@ When GitHub-hosted tests aren't being used, run the experimental branch's
 CircleCI pipeline with `run_desktop_smoke_linux=true` and the other manual
 workflow parameters false. Check that the configuration and checkout branches
 both point to the intended experimental revision. The Linux job builds that
-revision and runs the Explorer/Properties, Verify, and Cut/undo fixtures on
-private X11 displays. It reports the three paths separately and keeps only
-synthetic screenshots. This is not a package, upgrade, or Windows/macOS GUI
+revision and runs separate Explorer, Properties, Verify, and Cut/undo fixtures
+on private X11 displays. It records each result and keeps only synthetic screenshots. This is not a package, upgrade, or Windows/macOS GUI
 check; it does not replace the required release checks.
 
 ### Linux compilation caches
