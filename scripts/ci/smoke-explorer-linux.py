@@ -145,6 +145,26 @@ def check_page_scroll(window, image):
                    and 0 < int(row["top"]) - int(first["top"]) < 100), None)
     if not second:
         raise RuntimeError("Expected a second visible file for multi-selection")
+    # Read a blank part of the row so a delayed tooltip cannot satisfy
+    # the test merely by drawing over the original text.
+    row_y = int(first["top"]) + int(first["height"]) // 2
+    def row_pixel():
+        run("import", "-window", window, str(image), stdout=subprocess.DEVNULL)
+        return run("convert", str(image), "-crop", f"1x1+490+{row_y}",
+                   "txt:-", capture_output=True, text=True).stdout
+    run("xdotool", "mousemove", "--window", window, "110", str(row_y))
+    idle = row_pixel()
+    hover_started = time.monotonic()
+    run("xdotool", "mousemove", "--window", window, "490", str(row_y))
+    active = row_pixel()
+    hover_elapsed = time.monotonic() - hover_started
+    if idle == active:
+        # Give the compositor one extra frame, not a tooltip-sized sleep.
+        active = row_pixel()
+        hover_elapsed = time.monotonic() - hover_started
+    if idle == active:
+        raise RuntimeError("Hover did not paint the indexed file row")
+    print(f"File row hover paint observed within {hover_elapsed:.3f}s (capture included).", flush=True)
     click(window, first)
     wait_for(window, image, "selected")
     # Selection bar can move the list; locate the second row again.
@@ -180,9 +200,12 @@ def check_page_scroll(window, image):
         time.sleep(.15)
     else:
         raise RuntimeError("Clicking the Files scrollbar did not move the file rows")
-    # Recover via the wheel as well; it must not scroll the outer workspace.
-    run("xdotool", "mousemove", "--window", window, "700", "470", "click", "--repeat", "25", "4")
+    print("Right click, Ctrl-click and scrollbar downward jump passed.", flush=True)
+    # Return through the track itself; wheel ticks move a platform-dependent
+    # distance and should be tested separately from the rail's full-range jump.
+    run("xdotool", "mousemove", "--window", window, "868", str(int(first["top"]) - 8), "click", "1")
     wait_for(window, image, "Anchor.txt")
+    print("Scrollbar returned to the top.", flush=True)
 
     # Leave the pointer over one row region for both directions and for
     # additional upward events at the upper boundary.
