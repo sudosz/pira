@@ -236,14 +236,16 @@ service and timer as JSON, with the text of each file:
 
 ```sh
 pira backup-schedule-systemd --pira /usr/local/bin/pira \
-  --source /home/alex/documents --repository /media/backup/restic \
+  --source /home/alex/documents --repository /home/alex/backups/restic \
   --password-file /home/alex/keys/restic-pass \
   --at 02:00 --utc-offset +03:30 --weekdays mon,wed,fri
 ```
 
-Review both files before manually installing or enabling either. This command
-opens no source, repository or password file, and does not write files or start
-a job. The draft invokes only a local backup: no initialization, retention,
+Review both files before manually installing or enabling either. **Do not use
+this draft with removable or replaceable mounts.** It does not verify the
+identity of either path; a different drive or repository at the same path could
+be used. This command opens no source, repository or password file, and does not
+write files or start a job. The draft invokes only a local backup: no initialization, retention,
 deletion, retries, wake-from-sleep request, or replay after timer inactivity.
 It does not follow daylight-saving changes. A missed event during suspend can
 still run when the machine resumes. Use trusted installed Pira and restic

@@ -246,11 +246,14 @@ pub fn systemd_schedule(
     );
     // Paths are separate arguments, never expanded by a shell or systemd.
     let service = format!(
-        "[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"\n"
+        "# Draft only: source and repository identities are not verified. Do not use removable or replaceable mounts.\n[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"\n"
     );
     Ok(json!({
         "mode": "systemd-user-unit-draft",
         "configured": false,
+        "source_identity_verified": false,
+        "repository_identity_verified": false,
+        "removable_media_supported": false,
         "fixed_utc_offset": offset,
         "observes_daylight_saving_time": false,
         "files": [

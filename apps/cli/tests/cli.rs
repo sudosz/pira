@@ -148,10 +148,14 @@ fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
     };
     let report = json(invoke("/missing-docs/آرشیو", "+03:30", "mon,wed,fri"));
     assert_eq!(report["configured"], false);
+    assert_eq!(report["source_identity_verified"], false);
+    assert_eq!(report["repository_identity_verified"], false);
+    assert_eq!(report["removable_media_supported"], false);
     let service = report["files"][0]["contents"].as_str().unwrap();
     let timer = report["files"][1]["contents"].as_str().unwrap();
     assert!(service.contains(r#"ExecStart="/opt/pira bin/pira" backup"#));
     assert!(service.contains(r#"create "/missing-docs/آرشیو""#));
+    assert!(service.contains("Do not use removable or replaceable mounts."));
     assert!(!service.contains("forget"));
     assert!(timer.contains("OnCalendar=Tue,Thu,Sun *-*-* 22:30:00 UTC"));
     assert!(timer.contains("Persistent=no"));
