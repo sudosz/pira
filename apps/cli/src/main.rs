@@ -301,6 +301,11 @@ enum Command {
         #[arg(long)]
         weekdays: Option<String>,
     },
+    /// Read an existing Linux restic repository's identity without making a snapshot.
+    BackupFingerprint {
+        #[arg(long)]
+        repository: PathBuf,
+    },
     /// Manage an explicitly selected encrypted local restic repository.
     Backup {
         #[arg(long)]
@@ -399,6 +404,9 @@ enum BackupAction {
     Init,
     Create {
         source: PathBuf,
+        /// Require a previously reviewed Linux repository fingerprint; refuse a replacement.
+        #[arg(long)]
+        expect_repository_fingerprint: Option<String>,
     },
     List,
     /// Preview which snapshots a policy would keep; never forget or prune anything.
@@ -908,6 +916,7 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             &utc_offset,
             weekdays.as_deref(),
         )?,
+        Command::BackupFingerprint { repository } => backup::repository_fingerprint(&repository)?,
         Command::Backup {
             repository,
             password_file,
@@ -915,7 +924,17 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let operation = match &action {
                 BackupAction::Init => backup::Operation::Init,
-                BackupAction::Create { source } => backup::Operation::Create(source),
+                BackupAction::Create {
+                    source,
+                    expect_repository_fingerprint: Some(fingerprint),
+                } => backup::Operation::CreatePinned {
+                    source,
+                    fingerprint,
+                },
+                BackupAction::Create {
+                    source,
+                    expect_repository_fingerprint: None,
+                } => backup::Operation::Create(source),
                 BackupAction::List => backup::Operation::List,
                 BackupAction::RetentionPreview {
                     keep_last,

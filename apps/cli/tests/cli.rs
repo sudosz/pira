@@ -1785,3 +1785,68 @@ fn cli_inspects_a_staged_permanent_delete_without_changing_payload_or_journal() 
     );
     assert_eq!(fs::read(payload).unwrap(), b"fixture only");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a trusted installed restic"]
+fn cli_pinned_backup_refuses_repository_replaced_at_same_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("source");
+    let repo = area.path().join("repo");
+    let displaced = area.path().join("displaced");
+    let password = area.path().join("password");
+    let restored = area.path().join("restored");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&repo).unwrap();
+    fs::write(source.join("payload"), b"synthetic pinned backup").unwrap();
+    fs::write(&password, b"fixture-only passphrase").unwrap();
+    fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).unwrap();
+    let backup = |repository: &std::path::Path, action: &[&str]| {
+        let mut args = vec![
+            "backup",
+            "--repository",
+            path(repository),
+            "--password-file",
+            path(&password),
+        ];
+        args.extend_from_slice(action);
+        run(&args)
+    };
+
+    json(backup(&repo, &["init"]));
+    let pin = json(run(&["backup-fingerprint", "--repository", path(&repo)]));
+    assert_eq!(pin["snapshot_written"], false);
+    let pin = pin["fingerprint"].as_str().unwrap();
+    let create = [
+        "create",
+        path(&source),
+        "--expect-repository-fingerprint",
+        pin,
+    ];
+    let result = json(backup(&repo, &create));
+    assert_eq!(result["repository_fingerprint_matched"], true);
+    let list = json(backup(&repo, &["list"]));
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    let snapshot = list[0]["id"].as_str().unwrap();
+    json(backup(&repo, &["restore", snapshot, path(&restored)]));
+    let payload = find_fixture(&restored, "payload").unwrap();
+    assert_eq!(fs::read(payload).unwrap(), b"synthetic pinned backup");
+
+    fs::rename(&repo, &displaced).unwrap();
+    fs::create_dir(&repo).unwrap();
+    json(backup(&repo, &["init"]));
+    let rejected = backup(&repo, &create);
+    assert!(!rejected.status.success());
+    assert!(rejected.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("no backup started"));
+    assert!(
+        fs::read_dir(repo.join("snapshots"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    assert!(fs::read_dir(repo.join("locks")).unwrap().next().is_none());
+    assert_eq!(json(backup(&displaced, &["list"])), list);
+}

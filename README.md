@@ -215,6 +215,22 @@ a scheduler, or start a backup. The offset is fixed and does not follow
 daylight-saving changes. For selected local weekdays, add
 `--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
 
+For a manual Linux backup, read the selected repository’s fingerprint first:
+
+```sh
+pira backup-fingerprint --repository /home/alex/backups/restic
+pira backup --repository /home/alex/backups/restic \
+  --password-file /home/alex/keys/restic-pass create /home/alex/documents \
+  --expect-repository-fingerprint '<fingerprint from the first command>'
+```
+
+The fingerprint ties the encrypted restic config to that directory. The guarded
+backup refuses a changed or linked repository and keeps an open handle to the
+reviewed directory while restic runs instead of reopening its original path.
+Review again after moving the repository or changing mounts. This guard is for
+the repository only, not source-drive identity, unattended removable drives, or
+protection against edits inside the repository. It does not verify recoverability.
+
 On Linux, `backup-schedule-systemd` prepares a matching systemd **user**
 service and timer as JSON, with the text of each file:
 

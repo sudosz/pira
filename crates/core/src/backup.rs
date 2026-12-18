@@ -11,12 +11,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(target_os = "linux")]
+mod pinned;
 mod schedule;
 pub use schedule::{preview_daily_schedule, preview_schedule, systemd_schedule};
 
 pub enum Operation<'a> {
     Init,
     Create(&'a Path),
+    CreatePinned {
+        source: &'a Path,
+        fingerprint: &'a str,
+    },
     List,
     RetentionPreview {
         keep_last: u16,
@@ -116,10 +122,7 @@ fn report(output: Output) -> io::Result<Value> {
     })))
 }
 
-fn local_command(
-    repository: &Path,
-    password_file: &Path,
-) -> io::Result<(Command, PathBuf, PathBuf)> {
+fn local_paths(repository: &Path, password_file: &Path) -> io::Result<(PathBuf, PathBuf)> {
     let repo = existing(repository, true)?;
     let pass = existing(password_file, false)?;
     if pass.starts_with(&repo) {
@@ -134,6 +137,10 @@ fn local_command(
             ));
         }
     }
+    Ok((repo, pass))
+}
+
+fn restic_command(repo: &Path, pass: &Path) -> Command {
     let mut command = Command::new("restic");
     for (key, _) in std::env::vars_os() {
         if key
@@ -146,11 +153,19 @@ fn local_command(
     }
     command
         .args(["--no-cache", "--quiet", "--json", "--repo"])
-        .arg(&repo)
+        .arg(repo)
         .arg("--password-file")
-        .arg(&pass)
+        .arg(pass)
         .stdin(Stdio::null());
-    Ok((command, repo, pass))
+    command
+}
+
+fn local_command(
+    repository: &Path,
+    password_file: &Path,
+) -> io::Result<(Command, PathBuf, PathBuf)> {
+    let (repo, pass) = local_paths(repository, password_file)?;
+    Ok((restic_command(&repo, &pass), repo, pass))
 }
 
 /// A non-interactive desktop check. Restic checks stored repository data; it
@@ -355,7 +370,94 @@ fn preview_retention(mut command: Command, policy: RetentionPolicy) -> io::Resul
     retention_report(&preview_output(command, Duration::from_secs(30))?, policy)
 }
 
+/// Review a Linux repository directory and opaque config fingerprint without running restic.
+pub fn repository_fingerprint(repository: &Path) -> io::Result<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(json!({
+            "mode": "local-repository-fingerprint",
+            "fingerprint": pinned::Repository::open(repository)?.fingerprint()?,
+            "snapshot_written": false
+        }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = repository;
+        Err(invalid(
+            "repository fingerprinting is only supported on Linux",
+        ))
+    }
+}
+
+fn backup_source(source: &Path, repo: &Path, pass: &Path) -> io::Result<PathBuf> {
+    let source = existing(source, true)?;
+    if repo.starts_with(&source) || source.starts_with(repo) || pass.starts_with(&source) {
+        return Err(invalid(
+            "source, repository and password file must not overlap",
+        ));
+    }
+    Ok(source)
+}
+
+fn run_pinned_backup(
+    repository: &Path,
+    password_file: &Path,
+    source: &Path,
+    expected: &str,
+) -> io::Result<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        // No process starts and nothing is written until the held directory and
+        // bounded config match an independently reviewed fingerprint.
+        let held = pinned::Repository::open(repository)?;
+        if held.fingerprint()? != expected {
+            return Err(invalid(
+                "backup repository changed since review; no backup started",
+            ));
+        }
+        let (repo, pass) = local_paths(repository, password_file)?;
+        let source = backup_source(source, &repo, &pass)?;
+        let output = restic_command(&held.process_path(), &pass)
+            .args(["backup", "--one-file-system", "--"])
+            .arg(source)
+            .output()?;
+        if output.status.code() == Some(3) {
+            return Err(io::Error::other(BackupFailure::IncompleteSnapshot));
+        }
+        if !output.status.success() {
+            return Err(io::Error::other(
+                "restic could not complete the pinned backup",
+            ));
+        }
+        if !held.fingerprint().is_ok_and(|actual| actual == expected)
+            || !pinned::Repository::open(repository)
+                .and_then(|current| current.fingerprint())
+                .is_ok_and(|actual| actual == expected)
+        {
+            return Err(io::Error::other(
+                "repository identity changed during the run; backup not confirmed",
+            ));
+        }
+        Ok(json!({
+            "repository_fingerprint_matched": true,
+            "restic": report(output)?
+        }))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (repository, password_file, source, expected);
+        Err(invalid("pinned backup is only supported on Linux"))
+    }
+}
+
 pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
+    if let Operation::CreatePinned {
+        source,
+        fingerprint,
+    } = operation
+    {
+        return run_pinned_backup(repository, password_file, source, fingerprint);
+    }
     let (mut command, repo, pass) = local_command(repository, password_file)?;
     let creating = matches!(operation, Operation::Create(_));
     let mut restore_target = None;
@@ -369,16 +471,11 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
             command.arg("init");
         }
         Operation::Create(source) => {
-            let source = existing(source, true)?;
-            if repo.starts_with(&source) || source.starts_with(&repo) || pass.starts_with(&source) {
-                return Err(invalid(
-                    "source, repository and password file must not overlap",
-                ));
-            }
             command
                 .args(["backup", "--one-file-system", "--"])
-                .arg(source);
+                .arg(backup_source(source, &repo, &pass)?);
         }
+        Operation::CreatePinned { .. } => unreachable!("handled before opening the path"),
         Operation::List => {
             command.arg("snapshots");
         }
