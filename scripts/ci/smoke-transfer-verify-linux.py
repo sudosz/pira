@@ -473,8 +473,10 @@ def exercise_report(screen, fixtures, root, screenshots):
     screen.want("Copy verify", click=True, primary_footer=True)
     screen.want("Transfer incomplete")
     screen.want("Save private report", click=True)
-    screen.want("Private transfer report saved")
     path = fixtures / "report.json"
+    wait_until(path.is_file, "Save File did not create the private report")
+    # The compact window must show the result without a scroll or a resize.
+    screen.want("Private transfer report saved")
     if path.lstat().st_mode & 0o777 != 0o600:
         raise RuntimeError("The report did not have a private owner-only mode")
     outcome = json.loads(path.read_bytes())

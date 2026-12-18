@@ -483,6 +483,16 @@ impl TransferWindow {
         cx.notify();
     }
 
+    // Place completion feedback in the sticky footer. After export, the
+    // summary can extend beyond the initial compact viewport.
+    fn report_feedback(&self) -> Option<&str> {
+        if self.report.is_some() && !self.verify_mode && !self.cut_selected() && !self.busy() {
+            self.notice.as_deref()
+        } else {
+            None
+        }
+    }
+
     fn save_report(&mut self, cx: &mut Context<Self>) {
         if self.busy() || !cfg!(target_os = "linux") {
             return;
@@ -507,7 +517,7 @@ impl TransferWindow {
             let _ = owner.update(cx, |this, cx| {
                 this.picking = false;
                 this.notice = match result {
-                    Some(Ok(())) => Some("Private transfer report saved. It contains selected paths and verified checksums.".into()),
+                    Some(Ok(())) => Some("Private transfer report saved.".into()),
                     Some(Err(error)) => Some(format!("Could not save report: {}", typography::path_label(Path::new(&error.to_string())))),
                     None => None,
                 };
@@ -1010,7 +1020,9 @@ impl Render for TransferWindow {
                     "Originals are unchanged. Files already verified remain at the destination.", p.muted,
                 ))));
             }
-            if let Some(error) = &self.notice {
+            if self.report_feedback().is_none()
+                && let Some(error) = &self.notice
+            {
                 content = content.child(panel(p).child(label(error.clone(), p.text)));
             }
             if !self.files.is_empty() && running.is_none() {
@@ -1163,7 +1175,10 @@ impl Render for TransferWindow {
             .verify_job
             .as_ref()
             .is_some_and(|job| job.load(Ordering::Relaxed));
-        let footer = if self.cut_selected() {
+        let report_feedback = self.report_feedback();
+        let footer = if let Some(message) = report_feedback {
+            message
+        } else if self.cut_selected() {
             "Local move only. Never overwrites an existing file."
         } else if self.verify_mode {
             if verify_cancelling {
@@ -1290,7 +1305,7 @@ impl Render for TransferWindow {
                     .py_3()
                     .border_t_1()
                     .border_color(rgb(p.border))
-                    .child(label(footer, p.muted).flex_1().min_w_0())
+                    .child(label(footer.to_owned(), if report_feedback.is_some() { p.text } else { p.muted }).flex_1().min_w_0())
                     .when(self.cut_selected(), |row| {
                         #[cfg(target_os = "linux")]
                         let row = self.cut_footer(row, p, cx);
