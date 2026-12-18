@@ -5,8 +5,8 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.."
 umask 077
 mode=${1:-native-copy}
 case "$mode" in
-  native-copy|desktop) ;;
-  *) echo 'Expected native-copy or desktop' >&2; exit 2 ;;
+  native-copy|desktop|package) ;;
+  *) echo 'Expected native-copy, desktop or package' >&2; exit 2 ;;
 esac
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64)
@@ -39,4 +39,5 @@ rustup run "$toolchain" rustc --version --verbose
 case "$mode" in
   native-copy) rustup run "$toolchain" cargo test --locked -p pira-core -p pira-cli -- --test-threads=1 ;;
   desktop) rustup run "$toolchain" cargo build --locked -p pira-desktop ;;
+  package) rustup run "$toolchain" cargo build --release --locked -p pira-cli -p pira-desktop ;;
 esac

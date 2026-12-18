@@ -15,6 +15,9 @@ parameters:
   run_windows_native_benchmark:
     type: boolean
     default: false
+  run_debian_payload_validation:
+    type: boolean
+    default: false
 jobs:
   desktop-smoke-linux:
     machine:
@@ -64,6 +67,37 @@ jobs:
       - store_artifacts:
           path: /tmp/pira-smoke-artifacts
           destination: desktop-smoke
+  build-unsigned-debian:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    steps:
+      - checkout
+      - run:
+          name: Build the exact alpha package and corresponding source
+          no_output_timeout: 15m
+          command: |
+            bash scripts/ci/linux-deps.sh package
+            bash scripts/ci/circle-debian-bundle.sh produce /tmp/pira-debian-workspace
+      - persist_to_workspace:
+          root: /tmp/pira-debian-workspace
+          paths:
+            - "*"
+  verify-unsigned-debian:
+    machine:
+      image: ubuntu-2404:2026.05.1
+    resource_class: medium
+    steps:
+      - checkout
+      - attach_workspace:
+          at: /tmp/pira-debian-workspace
+      - run:
+          name: Review and launch the independently built unsigned Debian payload
+          no_output_timeout: 12m
+          command: bash scripts/ci/circle-debian-bundle.sh consume /tmp/pira-debian-workspace
+      - store_artifacts:
+          path: /tmp/pira-verified-debian
+          destination: verified-unsigned-debian
   native-copy-linux:
     machine:
       image: ubuntu-2404:2026.05.1
@@ -135,6 +169,19 @@ jobs:
           path: benchmark-report.encrypted
           destination: benchmark-report.encrypted
 workflows:
+  manual-debian-payload-validation:
+    when: << pipeline.parameters.run_debian_payload_validation >>
+    jobs:
+      - build-unsigned-debian:
+          filters: &debian_filter
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
+      - verify-unsigned-debian:
+          requires:
+            - build-unsigned-debian
+          filters: *debian_filter
   manual-windows-native-benchmark:
     when: << pipeline.parameters.run_windows_native_benchmark >>
     jobs:
