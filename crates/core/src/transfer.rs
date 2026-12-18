@@ -243,7 +243,9 @@ fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
 
 #[path = "transfer_verify.rs"]
 mod transfer_verify;
-pub use transfer_verify::{VerifyReport, verify_files};
+pub use transfer_verify::{
+    ChecksumAlgorithm, ChecksumReport, VerifyReport, checksum_file, verify_files,
+};
 
 #[path = "transfer_selection.rs"]
 mod transfer_selection;

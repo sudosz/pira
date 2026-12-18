@@ -122,6 +122,12 @@ rechecks the original paths every time; existing destinations are skipped, not
 counted as completed. This restarts reviewed files from the beginning, not at a
 saved byte offset. Plans are not intended for use across platforms or machines.
 
+To check a single local file, run `pira checksum path/to/file` for SHA-256 or
+add `--algorithm blake3`. With `--expect DIGEST` (64 hexadecimal digits), Pira
+prints a JSON comparison and exits nonzero if the digests differ. This reads
+the selected file without creating sidecars; it does not authenticate the
+source of a digest.
+
 In the Transfer window, choose **Verify only** to compare two existing files
 without copying. Choose each file separately, then select **Verify files**.
 This is a content check, not a copy or a move.

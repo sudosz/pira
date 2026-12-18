@@ -1862,3 +1862,57 @@ fn cli_pinned_backup_refuses_repository_replaced_at_same_path() {
     assert!(fs::read_dir(repo.join("locks")).unwrap().next().is_none());
     assert_eq!(json(backup(&displaced, &["list"])), list);
 }
+
+#[test]
+fn cli_checksum_hashes_explicit_file_and_reports_mismatch_without_writes() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let file = root.join("نمونه.bin");
+    fs::write(&file, b"abc").unwrap();
+    let sha = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let blake = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+    let report = json(run(&["checksum", path(&file)]));
+    assert_eq!(report["algorithm"], "sha256");
+    assert_eq!(report["digest"], sha);
+    assert_eq!(report["bytes"], 3);
+    assert!(report["matches"].is_null());
+    let report = json(run(&[
+        "checksum",
+        path(&file),
+        "--algorithm",
+        "blake3",
+        "--expect",
+        &blake.to_ascii_uppercase(),
+    ]));
+    assert_eq!(report["algorithm"], "blake3");
+    assert_eq!(report["digest"], blake);
+    assert_eq!(report["matches"], true);
+    let mismatch = run(&["checksum", path(&file), "--expect", &"0".repeat(64)]);
+    assert!(!mismatch.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(report["matches"], false);
+    assert_eq!(report["digest"], sha);
+    assert!(
+        !run(&["checksum", path(&file), "--expect", "nope"])
+            .status
+            .success()
+    );
+    assert!(!run(&["checksum", path(&root)]).status.success());
+    assert_eq!(fs::read(&file).unwrap(), b"abc");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_checksum_refuses_symlink_inputs() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let real = root.join("real");
+    let link = root.join("link");
+    fs::write(&real, b"original").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let result = run(&["checksum", path(&link)]);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert_eq!(fs::read(real).unwrap(), b"original");
+}

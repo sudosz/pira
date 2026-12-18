@@ -14,6 +14,14 @@ use pira_core::{
 use std::{fs, io::Write, path::PathBuf, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ChecksumKind {
+    #[value(name = "sha256")]
+    Sha256,
+    #[value(name = "blake3")]
+    Blake3,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum HealthStatusFormat {
     Json,
     Waybar,
@@ -52,6 +60,16 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Compute or compare a digest for one local regular file without writing.
+    Checksum {
+        file: PathBuf,
+        #[arg(long, value_enum, default_value = "sha256")]
+        algorithm: ChecksumKind,
+        /// Match a 64-digit hexadecimal digest. A mismatch emits JSON and exits nonzero.
+        #[arg(long)]
+        expect: Option<String>,
+    },
+
     /// Scan a directory without following links.
     Scan {
         root: PathBuf,
@@ -642,6 +660,19 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => {
             unreachable!("transfer command routed to general dispatch")
+        }
+        Command::Checksum {
+            file,
+            algorithm,
+            expect,
+        } => {
+            let algorithm = match algorithm {
+                ChecksumKind::Sha256 => transfer::ChecksumAlgorithm::Sha256,
+                ChecksumKind::Blake3 => transfer::ChecksumAlgorithm::Blake3,
+            };
+            let report = transfer::checksum_file(&file, algorithm, expect.as_deref(), &cancel)?;
+            complete = report.matches != Some(false);
+            serde_json::to_value(report)?
         }
         Command::HealthStatus { format } => {
             let mut out = std::io::stdout().lock();

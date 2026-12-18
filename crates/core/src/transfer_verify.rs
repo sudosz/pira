@@ -52,6 +52,61 @@ fn verify_files_inner(
     })
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub enum ChecksumAlgorithm {
+    #[serde(rename = "sha256")]
+    Sha256,
+    #[serde(rename = "blake3")]
+    Blake3,
+}
+
+#[derive(Serialize)]
+pub struct ChecksumReport {
+    pub algorithm: ChecksumAlgorithm,
+    pub bytes: u64,
+    pub digest: String,
+    pub matches: Option<bool>,
+}
+
+/// Hash exactly one selected regular file without writing a report or sidecar.
+/// A digest is not a signature, and this read is not a filesystem snapshot.
+pub fn checksum_file(
+    path: &Path,
+    algorithm: ChecksumAlgorithm,
+    expected: Option<&str>,
+    cancel: &AtomicBool,
+) -> io::Result<ChecksumReport> {
+    use sha2::{Digest, Sha256};
+    if expected.is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return Err(invalid("expected checksum must be 64 hexadecimal digits"));
+    }
+    check_cancel(cancel)?;
+    let mut input = Input::open(path)?;
+    let bytes = input.stamp.length;
+    let digest = match algorithm {
+        ChecksumAlgorithm::Sha256 => {
+            let mut hash = Sha256::new();
+            input.read_chunks(cancel, |chunk| hash.update(chunk))?;
+            let digits = b"0123456789abcdef";
+            let mut hex = String::with_capacity(64);
+            for b in hash.finalize() {
+                hex.push(char::from(digits[usize::from(b >> 4)]));
+                hex.push(char::from(digits[usize::from(b & 0x0f)]));
+            }
+            hex
+        }
+        ChecksumAlgorithm::Blake3 => input.hash(cancel, &mut || {})?.to_hex().to_string(),
+    };
+    input.validate()?;
+    check_cancel(cancel)?;
+    Ok(ChecksumReport {
+        algorithm,
+        bytes,
+        matches: expected.map(|s| digest.eq_ignore_ascii_case(s)),
+        digest,
+    })
+}
+
 struct Input {
     path: PathBuf,
     file: File,
@@ -97,9 +152,21 @@ impl Input {
         cancel: &AtomicBool,
         on_chunk: &mut impl FnMut(),
     ) -> io::Result<blake3::Hash> {
+        let mut hash = blake3::Hasher::new();
+        self.read_chunks(cancel, |chunk| {
+            hash.update(chunk);
+            on_chunk();
+        })?;
+        Ok(hash.finalize())
+    }
+
+    fn read_chunks(
+        &mut self,
+        cancel: &AtomicBool,
+        mut accept: impl FnMut(&[u8]),
+    ) -> io::Result<()> {
         let mut buffer = [0u8; 64 * 1024];
         let mut left = self.stamp.length;
-        let mut hash = blake3::Hasher::new();
         while left > 0 {
             check_cancel(cancel)?;
             let capacity = left.min(buffer.len() as u64) as usize;
@@ -107,15 +174,14 @@ impl Input {
             if n == 0 {
                 return Err(changed());
             }
-            hash.update(&buffer[..n]);
+            accept(&buffer[..n]);
             left -= n as u64;
-            on_chunk();
         }
         check_cancel(cancel)?;
         if self.file.read(&mut buffer[..1])? != 0 {
             return Err(changed());
         }
-        Ok(hash.finalize())
+        Ok(())
     }
 }
 
