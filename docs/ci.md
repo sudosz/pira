@@ -70,7 +70,7 @@ The normal alpha rehearsal does not claim an upgrade: all current CI packages ha
 - Inspect the pair without installing: `bash scripts/ci/verify-linux-upgrade.sh review BASELINE_DEB BASELINE_SHA256 CANDIDATE_DIR FULL_COMMIT_SHA` from the candidate checkout.
 - Run the same command with `accept` only as root in a fresh disposable Ubuntu 24.04 amd64 container, with `PIRA_TEST_DISPOSABLE=1`. This uses APT to install the baseline and replace it in place, verifies the exact installed files and launches each version as an unprivileged test user. It launches both versions with separate legacy Light/reduced-motion and explicit System/reduced-motion fixtures, verifying both preference files stay byte-for-byte unchanged through upgrade and purge.
 
-The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing.
+The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing. On CircleCI, set both `run_debian_payload_validation` and `run_apt_upgrade_rehearsal` for a newer experimental build. This rebuilds the pinned alpha.1 source as the test baseline and runs APT inside a separate digest-pinned Ubuntu container. The rebuilt baseline is not asserted to be byte-identical to an earlier artifact.
 
 ### Optional CircleCI Debian package check
 

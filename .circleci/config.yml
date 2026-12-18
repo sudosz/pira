@@ -18,6 +18,9 @@ parameters:
   run_debian_payload_validation:
     type: boolean
     default: false
+  run_apt_upgrade_rehearsal:
+    type: boolean
+    default: false
 jobs:
   desktop-smoke-linux:
     machine:
@@ -104,6 +107,13 @@ jobs:
       - store_artifacts:
           path: /tmp/pira-verified-debian
           destination: verified-unsigned-debian
+      - when:
+          condition: << pipeline.parameters.run_apt_upgrade_rehearsal >>
+          steps:
+            - run:
+                name: Rehearse APT upgrade inside a fresh Ubuntu container
+                no_output_timeout: 20m
+                command: bash scripts/ci/circle-debian-upgrade.sh /tmp/pira-verified-debian
   native-copy-linux:
     machine:
       image: ubuntu-2404:2026.05.1
