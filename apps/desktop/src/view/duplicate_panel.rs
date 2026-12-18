@@ -354,7 +354,7 @@ fn file_row(
         .child(controls)
 }
 
-fn outcome(result: &Outcome, p: Palette) -> impl IntoElement {
+fn outcome(result: &Outcome, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
     let (title, detail) = match result {
         Outcome::Verified(_) => (
             "Selected bytes match",
@@ -399,6 +399,31 @@ fn outcome(result: &Outcome, p: Palette) -> impl IntoElement {
             ),
             p.text,
         ));
+        card = card.child(
+            inline().child(
+                control(
+                    "duplicate-copy-result",
+                    "Copy check result",
+                    "Copy point-in-time duplicate check as JSON, including paths",
+                    p,
+                    false,
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let Some(value) = this
+                        .duplicate_review
+                        .outcome
+                        .as_ref()
+                        .and_then(Outcome::copyable_report)
+                    else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(value));
+                    this.message = "Duplicate check copied, including checked paths.".into();
+                    cx.notify();
+                })),
+            ),
+        );
     }
     card
 }
@@ -471,7 +496,7 @@ fn active_group(
                 ),
         );
     if let Some(result) = &state.outcome {
-        card = card.child(outcome(result, p));
+        card = card.child(outcome(result, p, cx));
     }
     if !allowed {
         card = card.child(label("Candidate list only. Live byte checks require non-empty files no larger than 128 MiB each.", p.muted));
@@ -557,7 +582,35 @@ fn active_group(
                 }),
             )
         };
-        card = card.child(actions).child(summary);
+        let addable = selection.addable_on_page(root, group).len();
+        let selects = inline()
+            .when(addable > 0 && !state.working(), |bar| {
+                bar.child(
+                    control(
+                        "duplicate-add-page",
+                        format!("Add {addable} from this page"),
+                        format!("Add {addable} eligible files from this page to the byte check"),
+                        p,
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.add_duplicate_page(cx))),
+                )
+            })
+            .when(candidates > 0 && !state.working(), |bar| {
+                bar.child(
+                    control(
+                        "duplicate-clear-candidates",
+                        "Clear candidates",
+                        "Clear candidates without changing the keeper",
+                        p,
+                        false,
+                        true,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_duplicate_candidates(cx))),
+                )
+            });
+        card = card.child(actions).child(selects).child(summary);
     }
     let page = selection.file_page;
     card = card.child(pager(page, group.paths.len(), FILES_PER_PAGE, true, p, cx));

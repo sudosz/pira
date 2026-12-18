@@ -51,6 +51,29 @@ impl Selection {
         true
     }
 
+    pub fn addable_on_page(&self, root: &Path, group: &Group) -> Vec<usize> {
+        if self.keeper.is_none() || !eligible(group) {
+            return Vec::new();
+        }
+        let start = self.file_page.saturating_mul(FILES_PER_PAGE);
+        (start..start.saturating_add(FILES_PER_PAGE).min(group.paths.len()))
+            .filter(|&index| {
+                self.keeper != Some(index)
+                    && self.candidates.binary_search(&index).is_err()
+                    && relative_path(root, &group.paths[index]).is_some()
+            })
+            .take(MAX_CANDIDATES.saturating_sub(self.candidates.len()))
+            .collect()
+    }
+
+    fn clear_candidates(&mut self) -> bool {
+        if self.candidates.is_empty() {
+            return false;
+        }
+        self.candidates.clear();
+        true
+    }
+
     fn request(&self, root: &Path, group: &Group) -> Option<Request> {
         if self.candidates.is_empty() || self.candidates.len() > MAX_CANDIDATES || !eligible(group)
         {
@@ -100,6 +123,19 @@ pub enum Outcome {
     Unsupported,
     Unavailable,
     Cancelled,
+}
+
+impl Outcome {
+    pub fn copyable_report(&self) -> Option<String> {
+        let Self::Verified(report) = self else {
+            return None;
+        };
+        // The review is a receipt of a past check, never an action plan.
+        if report.removal_authorized {
+            return None;
+        }
+        serde_json::to_string_pretty(report).ok()
+    }
 }
 
 impl From<io::Result<KeeperReview>> for Outcome {
@@ -275,6 +311,48 @@ impl Workspace {
         }
     }
 
+    pub fn add_duplicate_page(&mut self, cx: &mut Context<Self>) {
+        if self.duplicate_review.working() {
+            return;
+        }
+        let Some(selection) = self.duplicate_review.selection.as_ref() else {
+            return;
+        };
+        let Some(group) = self.duplicate_group(selection.group) else {
+            return;
+        };
+        let Some(scan) = &self.scan else {
+            return;
+        };
+        let addable = selection.addable_on_page(&scan.root, group);
+        if addable.is_empty() {
+            return;
+        }
+        let Some(selection) = self.duplicate_review.selection.as_mut() else {
+            return;
+        };
+        for index in addable {
+            selection.toggle_candidate(index);
+        }
+        self.duplicate_review.outcome = None;
+        cx.notify();
+    }
+
+    pub fn clear_duplicate_candidates(&mut self, cx: &mut Context<Self>) {
+        if self.duplicate_review.working() || self.page != Page::Duplicates {
+            return;
+        }
+        if self
+            .duplicate_review
+            .selection
+            .as_mut()
+            .is_some_and(Selection::clear_candidates)
+        {
+            self.duplicate_review.outcome = None;
+            cx.notify();
+        }
+    }
+
     pub fn start_duplicate_review(&mut self, cx: &mut Context<Self>) -> bool {
         if self.duplicate_review.working() || self.cancel.is_some() || self.picker_open {
             return false;
@@ -350,6 +428,80 @@ mod tests {
         assert!(selection.toggle_candidate(9));
         assert!(selection.toggle_candidate(9));
         assert_eq!(selection.candidates, (3..=8).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn page_selection_only_adds_visible_safe_paths_within_limit() {
+        let root = Path::new("/fixture");
+        let group = Group {
+            bytes_per_file: 5,
+            hash: "a".repeat(64),
+            paths: [
+                "keep",
+                "one",
+                "two",
+                "three",
+                "four",
+                "../outside",
+                "six",
+                "seven",
+                "eight",
+                "nine",
+            ]
+            .map(|name| root.join(name))
+            .into(),
+        };
+        let mut selection = Selection::default();
+        assert!(selection.addable_on_page(root, &group).is_empty());
+        selection.choose_keeper(0);
+        selection.toggle_candidate(1);
+        assert_eq!(selection.addable_on_page(root, &group), [2, 3]);
+        selection.file_page = 1;
+        assert_eq!(selection.addable_on_page(root, &group), [4, 6, 7]);
+        for index in [2, 3, 4, 6, 7] {
+            assert!(selection.toggle_candidate(index));
+        }
+        selection.file_page = 2;
+        assert_eq!(selection.addable_on_page(root, &group), [8]);
+        selection.toggle_candidate(8);
+        assert!(selection.addable_on_page(root, &group).is_empty());
+        assert!(selection.clear_candidates());
+        assert_eq!(selection.keeper, Some(0));
+        assert_eq!(selection.addable_on_page(root, &group), [8, 9]);
+        assert!(!selection.clear_candidates());
+        selection.file_page = usize::MAX;
+        assert!(selection.addable_on_page(root, &group).is_empty());
+    }
+
+    #[test]
+    fn copied_review_contains_exact_checked_paths_and_no_removal_approval() {
+        let mut report = KeeperReview {
+            state: "verified",
+            root: PathBuf::from("/fixture"),
+            keeper: PathBuf::from("notes/گزارش.pdf"),
+            byte_equal_to_keeper: vec![PathBuf::from("backup\ncopy.pdf")],
+            bytes_per_file: 5,
+            candidate_group_hash: "a".repeat(64),
+            removal_authorized: false,
+        };
+        assert!(Outcome::Changed.copyable_report().is_none());
+        assert!(Outcome::Cancelled.copyable_report().is_none());
+        report.removal_authorized = true;
+        assert!(Outcome::Verified(report).copyable_report().is_none());
+        let report = KeeperReview {
+            state: "verified",
+            root: PathBuf::from("/fixture"),
+            keeper: PathBuf::from("notes/گزارش.pdf"),
+            byte_equal_to_keeper: vec![PathBuf::from("backup\ncopy.pdf")],
+            bytes_per_file: 5,
+            candidate_group_hash: "a".repeat(64),
+            removal_authorized: false,
+        };
+        let report: serde_json::Value =
+            serde_json::from_str(&Outcome::Verified(report).copyable_report().unwrap()).unwrap();
+        assert_eq!(report["keeper"], "notes/گزارش.pdf");
+        assert_eq!(report["byte_equal_to_keeper"][0], "backup\ncopy.pdf");
+        assert_eq!(report["removal_authorized"], false);
     }
 
     #[test]

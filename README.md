@@ -364,8 +364,12 @@ This only describes the selected live files at review time. It does not
 select a keeper for you, authorize deletion, or promise that the files won't
 change afterward. Stop other apps writing to these files before reviewing.
 In the Linux desktop, open **Duplicates**, compare file content, then open a
-candidate group, choose a keeper, and add the files you want to check. macOS
-and Windows show candidate groups only.
+candidate group, choose a keeper, and add the files you want to check.
+**Add from this page** includes only eligible rows on the current page, up to
+the seven-candidate limit. **Clear candidates** keeps the keeper selected.
+After a successful check, **Copy check result** copies the point-in-time
+JSON report, including checked paths, to your clipboard. macOS and Windows
+show candidate groups only.
 
 ### Preview numbered filenames
 
