@@ -28,7 +28,7 @@ def fixture_state(folder):
             for p in sorted(folder.iterdir())]
 
 
-def drive(pid, stage):
+def drive(pid, stage, quick=None, screenshots=None):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -66,6 +66,56 @@ def drive(pid, stage):
         if not interface or not interface.get_n_actions() or not interface.do_action(0):
             die(f"Cannot activate accessible {node.get_name()!r}")
 
+    if quick:
+        def send_key(key):
+            xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                  "--pid", str(pid), "--name", "^Pira$"],
+                                 capture_output=True, text=True, check=True, timeout=5).stdout.split()
+            if len(xid) != 1:
+                die("Expected exactly one Pira window on the private display")
+            subprocess.run(["xdotool", "windowfocus", "--sync", xid[0], "key", key],
+                           check=True, timeout=7)
+
+        def frame(name):
+            if screenshots is None:
+                return
+            xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                  "--pid", str(pid), "--name", "^Pira$"],
+                                 capture_output=True, text=True, check=True, timeout=5).stdout.split()
+            if len(xid) != 1:
+                die("No uniquely identified window for screenshot")
+            subprocess.run(["import", "-window", xid[0], str(screenshots / f"{name}.png")],
+                           check=True, timeout=7)
+
+        marker = stage / "config/pira/skip-intro"
+        help_label = "Open offline help (F1)"
+        wait(lambda: find(help_label), "offline Help")
+        if quick == "first":
+            assert not marker.exists(), "Intro preference was written before explicit Skip"
+            click(wait(lambda: find("Try sample"), "the Try sample button"))
+            dialog = wait(lambda: find("Sample storage report"), "sample report dialog")
+            frame("sample")
+            click(wait(lambda: find("Open guide", under=dialog), "Open guide inside sample"))
+            wait(lambda: find("Using Pira"), "offline guide dialog")
+            frame("guide")
+            send_key("Escape")
+            wait(lambda: find("Try sample") if not find("Using Pira") else None,
+                 "closing Help with Escape")
+            send_key("F1")
+            wait(lambda: find("Using Pira"), "opening Help by keyboard")
+            send_key("Escape")
+            click(wait(lambda: find("Skip intro") if not find("Using Pira") else None,
+                       "Skip intro after closing Help"))
+            wait(lambda: marker.is_file() and marker.stat().st_size == 0
+                         and not find("Try sample"),
+                 "persisted Skip and hidden welcome")
+        else:
+            assert marker.is_file(), "Skip marker disappeared on relaunch"
+            assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"
+            click(wait(lambda: find(help_label), "Help after Skip"))
+            wait(lambda: find("Using Pira"), "offline Help after Skip")
+        return
+
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
@@ -97,6 +147,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=lambda x: Path(x).resolve(strict=True))
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--quick-start", action="store_true")
+    parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
     if not args.inside:
         env = os.environ.copy()
@@ -108,10 +160,14 @@ def main():
             env["TMPDIR"] = scratch
             env["XDG_RUNTIME_DIR"] = str(Path(scratch) / "runtime")
             Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700)
-            subprocess.run(["dbus-run-session", "--", "xvfb-run", "-a", "-s",
-                            "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
-                            str(Path(__file__).resolve()), str(args.binary), "--inside"],
-                           env=env, check=True, timeout=85)
+            command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+                       "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
+                       str(Path(__file__).resolve()), str(args.binary), "--inside"]
+            if args.quick_start:
+                command.append("--quick-start")
+            if args.screenshots:
+                command.extend(["--screenshots", str(args.screenshots)])
+            subprocess.run(command, env=env, check=True, timeout=120)
         return
 
     import re
@@ -140,25 +196,31 @@ def main():
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
                     "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
                     "org.a11y.Status", "IsEnabled", "<true>"], check=True, timeout=10)
-    with (stage / "application.log").open("w") as output:
-        proc = subprocess.Popen([str(args.binary), str(fixture)],
-                                stdout=output, stderr=subprocess.STDOUT)
-        try:
-            drive(proc.pid, stage)
-            if fixture_state(fixture) != expected:
-                die("Accessibility actions changed the synthetic source fixture")
-        except Exception:
-            print((stage / "application.log").read_text(errors="replace")[-2000:], file=sys.stderr)
-            print("Synthetic theme state:", (prefs / "appearance.json").read_text(), file=sys.stderr)
-            raise
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    proc.kill()
-                    proc.wait()
+    if args.screenshots is not None:
+        args.screenshots.mkdir(mode=0o700)
+    for phase in (("first", "relaunch") if args.quick_start else (None,)):
+        with (stage / "application.log").open("w") as output:
+            command = [str(args.binary)] if phase else [str(args.binary), str(fixture)]
+            proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                drive(proc.pid, stage, phase, args.screenshots)
+                if fixture_state(fixture) != expected:
+                    die("Accessibility actions changed the synthetic source fixture")
+            except Exception:
+                print((stage / "application.log").read_text(errors="replace")[-2000:], file=sys.stderr)
+                print("Synthetic theme state:", (prefs / "appearance.json").read_text(), file=sys.stderr)
+                raise
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+    if args.quick_start:
+        print("AT-SPI sample and Help actions, F1, Escape and persistent Skip passed; fixture unchanged.")
+
 
 
 if __name__ == "__main__":
