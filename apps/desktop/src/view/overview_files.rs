@@ -1,14 +1,15 @@
 use super::{
-    FullPathTip, Palette, action, file_properties, file_row, heading, label, panel, scan_coverage,
+    FullPathTip, Palette, action, chart_button, file_properties, file_row, heading, label, panel,
     table_header,
 };
 #[cfg(target_os = "linux")]
 use crate::workspace::Page;
 use crate::{table_order, typography, workspace::Workspace};
 use gpui::{Anchor, Context, Div, Edges, Role, anchored, canvas, div, point, prelude::*, px, rgb};
-use pira_core::scan::{Entry, Scan};
+use pira_core::scan::{Entry, IssueKind, Scan};
 #[cfg(target_os = "linux")]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
+use std::path::{Component, Path};
 
 const MENU_SIZE: f32 = 32.;
 
@@ -275,15 +276,7 @@ fn stage_hold(
     this.prepare_native_hold(cx);
 }
 
-pub(super) fn coverage_footer(
-    this: &Workspace,
-    scan: &Scan,
-    p: Palette,
-    cx: &Context<Workspace>,
-) -> Option<Div> {
-    if !scan.cancelled && !scan.truncated && scan.error_count == 0 {
-        return None;
-    }
+fn scan_reasons(scan: &Scan) -> Vec<String> {
     let mut reasons = Vec::new();
     if scan.cancelled {
         reasons.push("stopped early".to_owned());
@@ -291,10 +284,101 @@ pub(super) fn coverage_footer(
     if scan.truncated {
         reasons.push("limit reached".to_owned());
     }
-    if scan.error_count > 0 {
-        reasons.push(format!("{} read errors", scan.error_count));
+    let denied = scan.coverage.permission_denied;
+    if denied > 0 {
+        let issue = if denied == 1 { "issue" } else { "issues" };
+        reasons.push(format!("{denied} folder-scan permission {issue}"));
+    }
+    // Older scan JSON may lack typed details for its read errors.
+    let other = scan.error_count.saturating_sub(denied);
+    if other > 0 {
+        let error = if other == 1 { "error" } else { "errors" };
+        reasons.push(format!("{other} other read {error}"));
+    }
+    reasons
+}
+
+fn issue_path_label(relative_path: Option<&Path>) -> String {
+    match relative_path {
+        Some(path) if path.as_os_str().is_empty() => "Scanned folder".to_owned(),
+        Some(path)
+            if path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))) =>
+        {
+            typography::path_label(path)
+        }
+        _ => "Path not reported".to_owned(),
+    }
+}
+
+fn coverage_details(scan: &Scan, p: Palette) -> Div {
+    let mut card = panel(p)
+        .child(heading("Folder scan coverage", p))
+        .child(label(
+            "Files and totals include only what Pira could read. This is separate from drive health.",
+            p.muted,
+        ));
+    if scan.coverage.permission_denied > 0 {
+        card = card.child(label(
+            "Protected app and system folders can be unreadable. To scan a specific folder, choose one your account can read and try again. Pira does not change folder permissions.",
+            p.muted,
+        ));
+    }
+    if !scan.coverage.samples.is_empty() {
+        card = card.child(label(
+            format!(
+                "Showing {} of {} read issues · Paths relative to the scanned folder",
+                scan.coverage.samples.len(),
+                scan.error_count
+            ),
+            p.dim,
+        ));
+    }
+    card.children(scan.coverage.samples.iter().map(|issue| {
+        let reason = match issue.kind {
+            IssueKind::PermissionDenied => "No read permission",
+            IssueKind::ChangedDuringScan => "Path changed during scan",
+            IssueKind::Other => "Could not read path",
+        };
+        let path = issue_path_label(issue.relative_path.as_deref());
+        label(format!("{reason} · {path}"), p.muted)
+            .min_w_0()
+            .truncate()
+    }))
+}
+
+pub(super) fn coverage_footer(
+    this: &Workspace,
+    scan: &Scan,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Option<Div> {
+    let reasons = scan_reasons(scan);
+    if reasons.is_empty() {
+        return None;
     }
     let open = this.overview_scan_details;
+    let toggle = chart_button(
+        "overview-scan-details",
+        p,
+        |this, _, _, cx| {
+            this.overview_scan_details = !this.overview_scan_details;
+            cx.notify();
+        },
+        cx,
+    )
+    .aria_label("Folder scan details")
+    .aria_expanded(open)
+    .hover(move |style| style.bg(rgb(p.active)))
+    .child(label(
+        if open {
+            "Hide scan details"
+        } else {
+            "Show scan details"
+        },
+        p.text,
+    ));
     Some(
         div()
             .flex()
@@ -311,39 +395,70 @@ pub(super) fn coverage_footer(
                         format!("Partial scan · {}", reasons.join(" · ")),
                         p.muted,
                     ))
-                    .child(
-                        div()
-                            .id("overview-scan-details")
-                            .role(Role::Button)
-                            .aria_label("Scan details")
-                            .aria_expanded(open)
-                            .tab_index(0)
-                            .px_2()
-                            .py_1()
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(rgb(p.border))
-                            .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                            .hover(move |style| style.bg(rgb(p.active)))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.overview_scan_details = !this.overview_scan_details;
-                                cx.notify();
-                            }))
-                            .child(label(
-                                if open {
-                                    "Hide scan details"
-                                } else {
-                                    "Show scan details"
-                                },
-                                p.text,
-                            )),
-                    ),
+                    .child(toggle),
             )
-            .when(open, |footer| {
-                footer.children(scan_coverage(scan, p, false))
-            }),
+            .when(open, |footer| footer.child(coverage_details(scan, p))),
     )
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+    use std::{collections::BTreeMap, path::PathBuf};
+
+    fn scan_with_errors(total: u64, denied: u64) -> Scan {
+        Scan {
+            root: PathBuf::new(),
+            files: Vec::new(),
+            logical_bytes: 0,
+            allocated_bytes: None,
+            category_bytes: BTreeMap::new(),
+            directories: 0,
+            skipped_links: 0,
+            excluded_directories: 0,
+            errors: Vec::new(),
+            error_count: total,
+            coverage: pira_core::scan::ScanCoverage {
+                permission_denied: denied,
+                ..Default::default()
+            },
+            cancelled: false,
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn separates_permission_issues_without_counting_them_twice() {
+        assert_eq!(
+            scan_reasons(&scan_with_errors(5, 5)),
+            ["5 folder-scan permission issues"]
+        );
+        assert_eq!(
+            scan_reasons(&scan_with_errors(2, 1)),
+            ["1 folder-scan permission issue", "1 other read error"]
+        );
+        assert_eq!(
+            scan_reasons(&scan_with_errors(2, 0)),
+            ["2 other read errors"]
+        );
+        assert!(scan_reasons(&scan_with_errors(0, 0)).is_empty());
+    }
+
+    #[test]
+    fn path_labels_keep_samples_relative_and_hide_unattributed_paths() {
+        assert_eq!(issue_path_label(None), "Path not reported");
+        assert_eq!(issue_path_label(Some(Path::new(""))), "Scanned folder");
+        for unexpected in ["/some/absolute/path", "../outside", "inside/../../outside"] {
+            assert_eq!(
+                issue_path_label(Some(Path::new(unexpected))),
+                "Path not reported"
+            );
+        }
+        assert_eq!(
+            issue_path_label(Some(Path::new("directory/file"))),
+            typography::path_label(Path::new("directory/file"))
+        );
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
