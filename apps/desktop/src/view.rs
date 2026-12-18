@@ -812,6 +812,132 @@ fn chart_folder_list(
     section
 }
 
+fn folder_treemap(
+    root_path: &Path,
+    root: &crate::folders::Folder,
+    this: &Workspace,
+    p: Palette,
+    shades: [u32; 6],
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    use crate::treemap::{Kind, tiles};
+    let scope = this.ring_navigation.scope();
+    let mut chart = div()
+        .id("folder-treemap")
+        .role(gpui::Role::Group)
+        .aria_label("Indexed folder treemap")
+        .track_focus(&this.ring_navigation.focus)
+        .relative()
+        .h(px(224.))
+        .w_full();
+    for (i, tile) in tiles(root).into_iter().enumerate() {
+        let (title, full_path, target, color) = match tile.kind {
+            Kind::Folder(path, rank) => (
+                typography::path_label(Path::new(path.file_name().unwrap_or(path.as_os_str()))),
+                root_path.join(&path),
+                Some(path),
+                shades[rank % shades.len()],
+            ),
+            Kind::Direct => (
+                "Files directly here".into(),
+                root_path.join(scope),
+                None,
+                p.dim,
+            ),
+            Kind::Other => (
+                "Other folders".into(),
+                root_path.join(scope),
+                None,
+                p.border,
+            ),
+        };
+        let share = 100. * tile.bytes as f64 / root.total.bytes.max(1) as f64;
+        let size = human_bytes(tile.bytes);
+        let fraction = if share < 0.1 {
+            "<0.1%".into()
+        } else {
+            format!("{share:.1}%")
+        };
+        let detail = format!(
+            "{title} · {size} · {fraction}\n{}",
+            typography::path_label(&full_path)
+        );
+        let contrast =
+            if ((color >> 16) & 255) * 3 + ((color >> 8) & 255) * 6 + (color & 255) > 1400 {
+                0x141619
+            } else {
+                0xf6f7f8
+            };
+        let slot = div()
+            .absolute()
+            .left(relative(tile.rect.x))
+            .top(relative(tile.rect.y))
+            .w(relative(tile.rect.w))
+            .h(relative(tile.rect.h))
+            .p(px(1.));
+        let tile_body = div()
+            .id(("treemap-tile", i))
+            .size_full()
+            .rounded(px(7.))
+            .overflow_hidden()
+            .bg(rgb(color))
+            .border_1()
+            .border_color(transparent_black())
+            .aria_label(detail.clone())
+            .tooltip(move |_, cx| {
+                cx.new(|_| FullPathTip {
+                    value: detail.clone(),
+                    palette: p,
+                })
+                .into()
+            })
+            .when(tile.rect.w >= 0.22 && tile.rect.h >= 0.19, |body| {
+                body.px_2()
+                    .py_1()
+                    .child(
+                        label(title, contrast)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .truncate(),
+                    )
+                    .when(tile.rect.h >= 0.26, |body| {
+                        body.child(label(size, contrast))
+                    })
+            });
+        chart = if let Some(path) = target {
+            let keyboard_path = path.clone();
+            chart.child(
+                slot.child(
+                    tile_body
+                        .role(gpui::Role::Button)
+                        .tab_index(0)
+                        .cursor_pointer()
+                        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                        .hover(|style| style.opacity(0.88))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            crate::folder_rings::drill_into(this, &path, window, cx)
+                        }))
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui::KeyDownEvent, window, cx| {
+                                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                    cx.stop_propagation();
+                                    crate::folder_rings::drill_into(
+                                        this,
+                                        &keyboard_path,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                ),
+            )
+        } else {
+            chart.child(slot.child(tile_body))
+        };
+    }
+    chart
+}
+
 fn folder_usage(
     root_path: &Path,
     root: &crate::folders::Folder,
@@ -836,10 +962,40 @@ fn folder_usage(
             if partial {
                 "Partial scan · only indexed bytes shown. Unindexed sizes are unknown."
             } else {
-                "Indexed logical size · select a ring segment to explore a folder"
+                "Indexed logical size · select a folder to explore it"
             },
             p.muted,
         ))
+        .when(root.total.bytes > 0, |block| {
+            let mut toggle = div().flex().gap_1();
+            for (id, name, treemap) in [
+                ("chart-rings-mode", "Rings", false),
+                ("chart-treemap-mode", "Treemap", true),
+            ] {
+                let selected = this.ring_navigation.treemap == treemap;
+                toggle = toggle.child(
+                    chart_button(
+                        id,
+                        p,
+                        move |this, _, _, cx| {
+                            this.ring_navigation.treemap = treemap;
+                            this.ring_navigation.dismiss_tip();
+                            cx.notify();
+                        },
+                        cx,
+                    )
+                    .aria_label(if selected {
+                        format!("{name}, selected")
+                    } else {
+                        name.into()
+                    })
+                    .when(selected, |button| button.bg(rgb(p.active)))
+                    .hover(move |style| style.bg(rgb(p.active)))
+                    .child(label(name, if selected { p.text } else { p.muted })),
+                );
+            }
+            block.child(toggle)
+        })
         .child(chart_breadcrumbs(root_path, this, p, cx))
         .when(
             !this.ring_navigation.scope().as_os_str().is_empty(),
@@ -955,15 +1111,20 @@ fn folder_usage(
         .flex_none()
         .min_w_0()
         .w(relative(if wide { 0.47 } else { 1.0 }))
-        .child(crate::folder_rings::chart(
-            root_path,
-            root,
-            folders,
-            colors,
-            &this.ring_navigation,
-            partial,
-            cx,
-        ));
+        .child(if this.ring_navigation.treemap {
+            folder_treemap(root_path, root, this, p, shades, cx).into_any_element()
+        } else {
+            crate::folder_rings::chart(
+                root_path,
+                root,
+                folders,
+                colors,
+                &this.ring_navigation,
+                partial,
+                cx,
+            )
+            .into_any_element()
+        });
     let epoch = this.ring_navigation.epoch();
     let chart = if epoch != 0 && this.motion && !cx.reduce_motion() {
         chart
@@ -988,7 +1149,11 @@ fn folder_usage(
                 .child(list),
         )
         .child(label(
-            "The inner ring groups this folder; outer rings show deeper folders. Hover or use arrows to inspect; click or press Enter to open a folder.",
+            if this.ring_navigation.treemap {
+                "Rectangle area shows indexed bytes in this folder. Hover for size and share, or tab to a folder and press Enter to open it."
+            } else {
+                "The inner ring groups this folder; outer rings show deeper folders. Hover or use arrows to inspect; click or press Enter to open a folder."
+            },
             p.muted,
         ))
         .when(!root.children.is_empty(), |block| {

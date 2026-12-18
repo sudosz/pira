@@ -22,6 +22,7 @@ mod smart_discovery;
 mod smart_review;
 mod space_history;
 mod table_order;
+mod treemap;
 mod typography;
 mod view;
 #[cfg(windows)]

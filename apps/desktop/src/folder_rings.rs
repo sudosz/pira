@@ -127,7 +127,8 @@ impl Tips {
 }
 
 pub(crate) struct Navigation {
-    focus: FocusHandle,
+    pub(crate) focus: FocusHandle,
+    pub(crate) treemap: bool,
     scope: PathBuf,
     epoch: u64,
     choice: usize,
@@ -142,6 +143,7 @@ impl Navigation {
     pub(crate) fn new(cx: &mut Context<Workspace>) -> Self {
         Self {
             focus: cx.focus_handle().tab_stop(true),
+            treemap: false,
             scope: PathBuf::new(),
             epoch: 0,
             choice: 0,
