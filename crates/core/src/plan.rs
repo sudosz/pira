@@ -92,13 +92,21 @@ fn propose_with_probe(
         scan_complete: !scan.truncated && !scan.cancelled && scan.error_count == 0,
         excluded_directories: scan.excluded_directories,
     };
-    // The canonical scan root can itself be inside a recovery namespace.
-    if scan
-        .root
-        .components()
-        .any(|component| is_recovery_directory(component.as_os_str()))
-    {
-        return plan;
+    // Cache hints only use names; preserve the scan root's cache context without
+    // rewalking its ancestors for every file. Never use it for Cargo probes.
+    let (mut root_cache, mut root_npm_content) = (false, false);
+    let (mut root_previous, mut root_penultimate) = (None, None);
+    for component in scan.root.components() {
+        let name = component.as_os_str();
+        if is_recovery_directory(name) {
+            return plan;
+        }
+        root_cache |= name == ".cache";
+        root_npm_content |= root_penultimate == Some(OsStr::new(".npm"))
+            && root_previous == Some(OsStr::new("_cacache"))
+            && name == "content-v2";
+        root_penultimate = root_previous;
+        root_previous = Some(name);
     }
     let mut project_hints = HashMap::<&Path, bool>::new();
     'entries: for entry in &scan.files {
@@ -111,8 +119,8 @@ fn propose_with_probe(
         let Ok(relative) = entry.path.strip_prefix(&scan.root) else {
             continue;
         };
-        let (mut target, mut cache, mut npm_content) = (false, false, false);
-        let (mut previous, mut penultimate) = (None, None);
+        let (mut target, mut cache, mut npm_content) = (false, root_cache, root_npm_content);
+        let (mut previous, mut penultimate) = (root_previous, root_penultimate);
         let Some(parent) = relative.parent() else {
             continue;
         };
@@ -131,7 +139,8 @@ fn propose_with_probe(
             previous = Some(name);
         }
         let python_bytecode = entry.path.extension().is_some_and(|ext| ext == "pyc")
-            && relative
+            && entry
+                .path
                 .parent()
                 .and_then(Path::file_name)
                 .is_some_and(|name| name == "__pycache__");
@@ -306,5 +315,57 @@ mod tests {
                 .path
                 .ends_with("public/.cache/public.bin")
         );
+    }
+
+    #[test]
+    fn selecting_cache_roots_directly_keeps_read_only_suggestions() {
+        let temp = tempfile::tempdir().unwrap();
+        let cases = [
+            (".cache", "nested/item", CandidateKind::CacheDirectory),
+            (
+                "project/__pycache__",
+                "demo.cpython-312.pyc",
+                CandidateKind::PythonBytecode,
+            ),
+            (
+                ".npm/_cacache/content-v2",
+                "sha512/aa/entry",
+                CandidateKind::NpmContent,
+            ),
+        ];
+        for (scope, leaf, kind) in cases {
+            let scope = temp.path().join(scope);
+            let path = scope.join(leaf);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"untouched").unwrap();
+            let inventory = scan(&scope, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+            let plan = propose_with_probe(
+                &inventory,
+                ProposalFilter {
+                    kind: Some(kind),
+                    file_category: None,
+                },
+                |_| panic!("path-only hints must not probe the filesystem"),
+            );
+            assert!(!plan.executable);
+            assert_eq!(plan.candidates.len(), 1);
+            let item = &plan.candidates[0];
+            assert_eq!(item.kind, kind);
+            assert_eq!(item.path, inventory.root.join(leaf));
+            assert!(!item.selected);
+            assert_eq!(item.risk, "unverified");
+            assert_eq!(fs::read(&path).unwrap(), b"untouched");
+        }
+
+        let project = temp.path().join("cargo-project");
+        let target = project.join("target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(project.join("Cargo.toml"), b"[package]").unwrap();
+        fs::write(target.join("build-output"), b"untouched").unwrap();
+        let inventory = scan(&target, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let plan = propose_with_probe(&inventory, ProposalFilter::default(), |_| {
+            panic!("manifest outside the selected root must not be probed")
+        });
+        assert!(plan.candidates.is_empty());
     }
 }
