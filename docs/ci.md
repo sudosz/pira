@@ -72,3 +72,14 @@ The normal alpha rehearsal does not claim an upgrade: all current CI packages ha
 - Run the same command with `accept` only as root in a fresh disposable Ubuntu 24.04 amd64 container, with `PIRA_TEST_DISPOSABLE=1`. This uses APT to install the baseline and replace it in place, verifies the exact installed files and launches each version as an unprivileged test user. It checks that synthetic preferences survive the upgrade and purge.
 
 The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing.
+
+### Optional CircleCI Debian package check
+
+On the experimental branch, enable only `run_debian_payload_validation` to
+build the locked release binaries on Ubuntu 24.04 and hand the unsigned
+Debian package, portable archive and corresponding source to a separate
+machine. The consumer accepts a single producer for the current workflow
+and exact commit. It verifies the manifest, package layout and public source
+bundle before launching the extracted desktop. Only a verified bundle is
+kept as a job artifact. This check does not install, sign or publish Pira;
+clean installation, upgrade and distribution remain separate checks.
