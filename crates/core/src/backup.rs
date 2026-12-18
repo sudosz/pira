@@ -416,8 +416,15 @@ fn run_pinned_backup(
             ));
         }
         let (repo, pass) = local_paths(repository, password_file)?;
-        let source = backup_source(source, &repo, &pass)?;
-        let output = restic_command(&held.process_path(), &pass)
+        let anchored_path = held.process_path();
+        let anchored_real_path = fs::canonicalize(&anchored_path)?;
+        if anchored_real_path != repo {
+            return Err(invalid(
+                "backup repository moved since review; no backup started",
+            ));
+        }
+        let source = backup_source(source, &anchored_real_path, &pass)?;
+        let output = restic_command(&anchored_path, &pass)
             .args(["backup", "--one-file-system", "--"])
             .arg(source)
             .output()?;

@@ -227,9 +227,10 @@ pira backup --repository /home/alex/backups/restic \
 The fingerprint ties the encrypted restic config to that directory. The guarded
 backup refuses a changed or linked repository and keeps an open handle to the
 reviewed directory while restic runs instead of reopening its original path.
-Review again after moving the repository or changing mounts. This guard is for
-the repository only, not source-drive identity, unattended removable drives, or
-protection against edits inside the repository. It does not verify recoverability.
+Review again after moving the repository or changing mounts. Only use a trusted
+local repository: this is not a sandbox for linked or changed entries inside it.
+The guard does not pin the source drive, support unattended removable backups,
+or verify recoverability.
 
 On Linux, `backup-schedule-systemd` prepares a matching systemd **user**
 service and timer as JSON, with the text of each file:

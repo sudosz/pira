@@ -1,7 +1,7 @@
 //! Hold the selected Linux repository directory across review and child execution.
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io::{self, Read},
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Component, Path, PathBuf},
@@ -10,6 +10,24 @@ use std::{
 use super::invalid;
 
 const MAX_CONFIG: u64 = 64 * 1024;
+
+fn proc_fd(file: &File) -> PathBuf {
+    PathBuf::from(format!(
+        "/proc/{}/fd/{}",
+        std::process::id(),
+        file.as_raw_fd()
+    ))
+}
+
+fn same_config(a: &Metadata, b: &Metadata) -> bool {
+    a.is_file()
+        && b.is_file()
+        && a.dev() == b.dev()
+        && a.ino() == b.ino()
+        && a.len() == b.len()
+        && (a.mtime(), a.mtime_nsec()) == (b.mtime(), b.mtime_nsec())
+        && (a.ctime(), a.ctime_nsec()) == (b.ctime(), b.ctime_nsec())
+}
 
 pub(super) struct Repository {
     directory: File,
@@ -40,32 +58,37 @@ impl Repository {
     pub(super) fn process_path(&self) -> PathBuf {
         // The parent keeps this FD open for the entire run. No FD is inherited.
         // If procfs or parent FD access is unavailable, do not reopen by name.
-        PathBuf::from(format!(
-            "/proc/{}/fd/{}",
-            std::process::id(),
-            self.directory.as_raw_fd()
-        ))
+        proc_fd(&self.directory)
     }
 
-    pub(super) fn fingerprint(&self) -> io::Result<String> {
-        let directory = self.directory.metadata()?;
-        let config = File::from(openat2(
+    fn config_handle(&self) -> io::Result<File> {
+        Ok(File::from(openat2(
             &self.directory,
             "config",
-            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            OFlags::PATH | OFlags::CLOEXEC,
             Mode::empty(),
             ResolveFlags::BENEATH
                 | ResolveFlags::NO_SYMLINKS
                 | ResolveFlags::NO_MAGICLINKS
                 | ResolveFlags::NO_XDEV,
-        )?);
-        let metadata = config.metadata()?;
+        )?))
+    }
+
+    pub(super) fn fingerprint(&self) -> io::Result<String> {
+        let directory = self.directory.metadata()?;
+        // Type-check via O_PATH so opening a device or FIFO as a config never invokes it.
+        let handle = self.config_handle()?;
+        let metadata = handle.metadata()?;
         if !metadata.is_file() || metadata.len() == 0 || metadata.len() > MAX_CONFIG {
             return Err(invalid("expected a bounded, regular restic config file"));
         }
+        let mut config = File::open(proc_fd(&handle))?;
         let mut bytes = Vec::new();
-        config.take(MAX_CONFIG + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 != metadata.len() {
+        (&mut config).take(MAX_CONFIG + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 != metadata.len()
+            || !same_config(&metadata, &config.metadata()?)
+            || !same_config(&metadata, &self.config_handle()?.metadata()?)
+        {
             return Err(invalid(
                 "repository config changed or exceeded the limit during reading",
             ));
@@ -128,6 +151,13 @@ mod tests {
         let link = scratch.path().join("link");
         symlink(scratch.path(), &link).unwrap();
         assert!(Repository::open(&link.join("repo")).is_err());
+
+        fs::remove_file(repository.join("config")).unwrap();
+        rustix::fs::mkfifoat(CWD, repository.join("config"), Mode::RUSR | Mode::WUSR).unwrap();
+        assert_eq!(
+            anchor.fingerprint().unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
 
         fs::remove_file(repository.join("config")).unwrap();
         fs::write(repository.join("config"), vec![0; MAX_CONFIG as usize + 1]).unwrap();
