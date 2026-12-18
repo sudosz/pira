@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+"""Exercise Explorer OCR targeting on synthetic frames without X11."""
+import runpy
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+SMOKE = runpy.run_path(str(Path(__file__).with_name("smoke-explorer-linux.py")))
+PICK = SMOKE["indexed_folder_word"]
+WAIT = SMOKE["wait_indexed_folder"]
+
+
+def row(word, left, top):
+    return {"text": word, "left": str(left), "top": str(top),
+            "height": "12", "width": "45"}
+
+
+class ExplorerTarget(unittest.TestCase):
+    def test_only_a_folder_row_is_clickable(self):
+        breadcrumb = row("Atlas", 190, 65)
+        file_path = row("Atlas", 650, 280)
+        folder_kind = row("Folder", 430, 280)
+        self.assertIsNone(PICK([breadcrumb, file_path, folder_kind], "Atlas"))
+        folder = row("Atlas", 245, 280)
+        self.assertEqual(PICK([breadcrumb, file_path, folder_kind, folder], "Atlas"), folder)
+
+    def test_stale_frame_cannot_confirm_a_target(self):
+        stable = [row("Atlas", 245, 280), row("Folder", 430, 280), row("South.txt", 245, 310)]
+        stale = stable + [row("No matches", 245, 340)]
+        moved = [row("Atlas", 255, 280), *stable[1:]]
+        with patch.dict(WAIT.__globals__, {"words": lambda *_: next(frames)}):
+            frames = iter([stale, stable, moved, stable, stable])
+            self.assertEqual(WAIT("synthetic", None, "Atlas", content="South.txt"), stable[0])
+            self.assertEqual(list(frames), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
