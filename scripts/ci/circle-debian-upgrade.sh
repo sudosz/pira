@@ -39,7 +39,10 @@ git archive --format=tar "$baseline_commit" | tar -xf - -C "$work/baseline-sourc
 file="pira-$baseline_version-linux-amd64.deb"
 baseline="$work/baseline-out/$file"
 python3 scripts/release/deb_control.py "$baseline"
-python3 scripts/ci/verify-linux-payload.py "$baseline" "$work/baseline-out/${file%.deb}.tar.gz"
+# The payload verifier compares packaged notices with its own checkout.
+# Review the old package against the old source, not this candidate's docs.
+python3 "$work/baseline-source/scripts/ci/verify-linux-payload.py" \
+  "$baseline" "$work/baseline-out/${file%.deb}.tar.gz"
 pin=$(sha256sum < "$baseline")
 pin=${pin%% *}
 printf 'Rebuilt baseline commit %s, Debian %s, SHA-256 %s.\n' "$baseline_commit" "${baseline_version/-alpha./~alpha.}" "$pin"
