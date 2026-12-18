@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
@@ -40,6 +40,7 @@ pub fn verified_copy(source: &Path, destination: &Path, cancel: &AtomicBool) -> 
         CopyStrategy::Buffered,
         |_, _| {},
     )
+    .map(|(bytes, _)| bytes)
 }
 
 /// Linux-only opt-in: the filesystem may share copy-on-write extents.
@@ -65,6 +66,7 @@ pub fn verified_copy_allow_sharing(
         CopyStrategy::AllowSharedExtents,
         |_, _| {},
     )
+    .map(|(bytes, _)| bytes)
 }
 
 fn verified_copy_inner(
@@ -74,7 +76,7 @@ fn verified_copy_inner(
     expected: Option<(&FileStamp, &DirectoryStamp)>,
     strategy: CopyStrategy,
     mut progress: impl FnMut(CopyPhase, u64),
-) -> io::Result<u64> {
+) -> io::Result<(u64, blake3::Hash)> {
     let m = fs::symlink_metadata(source)?;
     if !m.is_file() || m.file_type().is_symlink() {
         return Err(io::Error::other("source must be a regular file"));
@@ -210,7 +212,7 @@ fn verified_copy_inner(
         return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
     }
     tmp.persist_noclobber(destination).map_err(|e| e.error)?;
-    Ok(copied)
+    Ok((copied, expected_hash))
 }
 
 fn open_source(path: &Path, reviewed: bool) -> io::Result<File> {
@@ -256,6 +258,10 @@ mod transfer_cut;
 mod transfer_move;
 pub use transfer_cut::{CutObservation, CutReceipt, CutReview, CutState};
 pub use transfer_move::{move_file, move_file_recorded, move_receipt};
+#[path = "transfer_report.rs"]
+mod transfer_report;
+pub use transfer_report::{TransferReport, read_transfer_report, write_transfer_report};
+
 #[path = "transfer_plan_file.rs"]
 mod transfer_plan_file;
 pub use transfer_plan_file::{read_transfer_plan_file, write_transfer_plan_file};
@@ -472,7 +478,7 @@ pub struct CopyProgress {
     pub total_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CopyStatus {
     Copied,
@@ -487,6 +493,8 @@ pub struct CopyFileResult {
     pub file: CopyFile,
     pub status: CopyStatus,
     pub error: Option<String>,
+    #[serde(skip)]
+    pub(crate) verified_blake3: Option<blake3::Hash>,
 }
 
 #[derive(Debug)]
@@ -767,8 +775,8 @@ impl CopyJob {
                     total_bytes: file.bytes,
                 })
             };
-            let (status, error, bytes) = if cancelled() {
-                (CopyStatus::Cancelled, None, 0)
+            let (status, error, bytes, verified_blake3) = if cancelled() {
+                (CopyStatus::Cancelled, None, 0, None)
             } else if file.destination_exists_at_review {
                 (
                     CopyStatus::DestinationExists,
@@ -777,9 +785,10 @@ impl CopyJob {
                             .into(),
                     ),
                     0,
+                    None,
                 )
             } else if let Err(error) = self.directory_stamp.validate(&self.directory) {
-                (CopyStatus::Failed, Some(error.to_string()), 0)
+                (CopyStatus::Failed, Some(error.to_string()), 0, None)
             } else if let Ok((_, parent_stamp)) = self.reviewed_parent(&file.destination, &ready) {
                 let current = validate_no_links(&file.source)
                     .and_then(|()| fs::symlink_metadata(&file.source))
@@ -799,30 +808,35 @@ impl CopyJob {
                             CopyStrategy::Buffered,
                             &mut emit,
                         ) {
-                            Ok(bytes) => (CopyStatus::Copied, None, bytes),
+                            Ok((bytes, digest)) => (CopyStatus::Copied, None, bytes, Some(digest)),
                             Err(error)
                                 if cancelled() && error.kind() == io::ErrorKind::Interrupted =>
                             {
-                                (CopyStatus::Cancelled, None, 0)
+                                (CopyStatus::Cancelled, None, 0, None)
                             }
-                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                                (CopyStatus::DestinationExists, Some(error.to_string()), 0)
-                            }
-                            Err(error) => (CopyStatus::Failed, Some(error.to_string()), 0),
+                            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (
+                                CopyStatus::DestinationExists,
+                                Some(error.to_string()),
+                                0,
+                                None,
+                            ),
+                            Err(error) => (CopyStatus::Failed, Some(error.to_string()), 0, None),
                         }
                     }
                     Ok(_) => (
                         CopyStatus::SourceChanged,
                         Some("source changed after review".into()),
                         0,
+                        None,
                     ),
-                    Err(error) => (CopyStatus::SourceChanged, Some(error.to_string()), 0),
+                    Err(error) => (CopyStatus::SourceChanged, Some(error.to_string()), 0, None),
                 }
             } else {
                 (
                     CopyStatus::Failed,
                     Some("parent folder was not created; existing folders are not merged".into()),
                     0,
+                    None,
                 )
             };
             report.copied_bytes = report.copied_bytes.saturating_add(bytes);
@@ -830,6 +844,7 @@ impl CopyJob {
                 file: file.clone(),
                 status,
                 error,
+                verified_blake3,
             });
             emit(CopyPhase::Finished, bytes);
         }

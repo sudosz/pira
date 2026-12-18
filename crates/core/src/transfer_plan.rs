@@ -14,9 +14,9 @@ const VERSION: u32 = 1;
 const MAX_DOCUMENT: usize = 1024 * 1024;
 const MAX_PATH_BYTES: usize = 64 * 1024;
 #[cfg(unix)]
-const NATIVE: &str = "unix-bytes";
+pub(crate) const NATIVE: &str = "unix-bytes";
 #[cfg(windows)]
-const NATIVE: &str = "windows-utf16le";
+pub(crate) const NATIVE: &str = "windows-utf16le";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct TransferIntent {
@@ -127,7 +127,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn check_path(path: &Path) -> io::Result<()> {
+pub(crate) fn check_path(path: &Path) -> io::Result<()> {
     let bytes = native_bytes(path.as_os_str());
     if !path.is_absolute()
         || path
@@ -143,7 +143,7 @@ fn check_path(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for &byte in bytes {
@@ -153,7 +153,7 @@ fn hex(bytes: &[u8]) -> String {
     encoded
 }
 
-fn decode_path(hex: &str) -> io::Result<PathBuf> {
+pub(crate) fn decode_path(hex: &str) -> io::Result<PathBuf> {
     fn digit(ch: u8) -> io::Result<u8> {
         match ch {
             b'0'..=b'9' => Ok(ch - b'0'),
@@ -179,13 +179,13 @@ fn decode_path(hex: &str) -> io::Result<PathBuf> {
 }
 
 #[cfg(unix)]
-fn native_bytes(value: &OsStr) -> Vec<u8> {
+pub(crate) fn native_bytes(value: &OsStr) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt;
     value.as_bytes().to_vec()
 }
 
 #[cfg(windows)]
-fn native_bytes(value: &OsStr) -> Vec<u8> {
+pub(crate) fn native_bytes(value: &OsStr) -> Vec<u8> {
     use std::os::windows::ffi::OsStrExt;
     value.encode_wide().flat_map(u16::to_le_bytes).collect()
 }

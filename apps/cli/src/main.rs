@@ -228,6 +228,16 @@ enum Command {
     },
     /// Compare complete inventories of the same root.
     Diff { before: PathBuf, after: PathBuf },
+    /// Inspect a private Linux transfer report without opening its listed paths.
+    TransferReport {
+        report: PathBuf,
+        /// Optional zero-based index of a successfully copied file.
+        #[arg(long, requires = "destination")]
+        verify_index: Option<usize>,
+        /// Read only this explicitly chosen exact destination and compare bytes.
+        #[arg(long, requires = "verify_index")]
+        destination: Option<PathBuf>,
+    },
     /// Copy a file, verify its bytes, never overwrite.
     Copy {
         source: PathBuf,
@@ -660,6 +670,20 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => {
             unreachable!("transfer command routed to general dispatch")
+        }
+        Command::TransferReport {
+            report,
+            verify_index,
+            destination,
+        } => {
+            let report = transfer::read_transfer_report(&report)?;
+            if let (Some(index), Some(path)) = (verify_index, destination) {
+                let checked = report.verify_destination(&path, index, &cancel)?;
+                complete = checked.matches == Some(true);
+                serde_json::to_value(checked)?
+            } else {
+                report.review()?
+            }
         }
         Command::Checksum {
             file,

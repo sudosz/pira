@@ -134,6 +134,14 @@ prints a JSON comparison and exits nonzero if the digests differ. This reads
 the selected file without creating sidecars; it does not authenticate the
 source of a digest.
 
+On Linux, choose **Save private report…** after a copy attempt returns to
+record which files were verified, skipped, failed or cancelled. The report
+contains exact paths and verified BLAKE3 digests, so keep it private. Inspect it
+with `pira transfer-report REPORT`; this opens no paths listed inside. Add
+`--verify-index N --destination PATH` to recheck one explicitly chosen exact
+destination. The report is not a resume plan, a crash log, or proof of the
+destination's current identity.
+
 In the Transfer window, choose **Verify only** to compare two existing files
 without copying. Choose each file separately, then select **Verify files**.
 This is a content check, not a copy or a move.

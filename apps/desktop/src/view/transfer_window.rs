@@ -9,8 +9,8 @@ use gpui::{
 use pira_core::{
     human_bytes,
     transfer::{
-        CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus, VerifyReport,
-        read_transfer_plan_file, verify_files, write_transfer_plan_file,
+        CopyJob, CopyJobReport, CopyPhase, CopyProgress, CopyStatus, TransferReport, VerifyReport,
+        read_transfer_plan_file, verify_files, write_transfer_plan_file, write_transfer_report,
     },
     transfer_plan::TransferIntent,
 };
@@ -480,6 +480,40 @@ impl TransferWindow {
             });
         })
         .detach();
+        cx.notify();
+    }
+
+    fn save_report(&mut self, cx: &mut Context<Self>) {
+        if self.busy() || !cfg!(target_os = "linux") {
+            return;
+        }
+        let (Some(attempt), Some(directory)) = (&self.report, self.directory.clone()) else {
+            return;
+        };
+        let Ok(report) = TransferReport::from_attempt(attempt) else {
+            self.notice = Some("This result cannot fit in a private report.".into());
+            cx.notify();
+            return;
+        };
+        self.picking = true;
+        self.notice = None;
+        let prompt = cx.prompt_for_new_path(&directory, Some("pira-transfer-report.json"));
+        cx.spawn(async move |owner, cx| {
+            let result = match prompt.await {
+                Ok(Ok(Some(path))) => Some(cx.background_spawn(async move { write_transfer_report(&path, &report) }).await),
+                Ok(Ok(None)) => None,
+                _ => Some(Err(std::io::Error::other("The system save picker is unavailable."))),
+            };
+            let _ = owner.update(cx, |this, cx| {
+                this.picking = false;
+                this.notice = match result {
+                    Some(Ok(())) => Some("Private transfer report saved. It contains selected paths and verified checksums.".into()),
+                    Some(Err(error)) => Some(format!("Could not save report: {}", typography::path_label(Path::new(&error.to_string())))),
+                    None => None,
+                };
+                cx.notify();
+            });
+        }).detach();
         cx.notify();
     }
 
@@ -968,6 +1002,10 @@ impl Render for TransferWindow {
                 .when(!report.folders.is_empty(), |panel| panel.child(label(
                     format!("{folders_created} of {} folders created", report.folders.len()), p.muted)))
                 .child(label(format!("{} of {} verified · {} copied", verified, report.files.len(), human_bytes(report.copied_bytes)), p.muted))
+                .when(cfg!(target_os = "linux") && !self.busy(), |summary| summary.child(
+                    div().flex().child(button("save-transfer-report", "Save private report…", p, false,
+                        |this, _, _, cx| this.save_report(cx), cx))
+                ))
                 .when(!report.is_complete(), |summary| summary.child(label(
                     "Originals are unchanged. Files already verified remain at the destination.", p.muted,
                 ))));

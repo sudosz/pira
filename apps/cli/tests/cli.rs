@@ -1916,3 +1916,53 @@ fn cli_checksum_refuses_symlink_inputs() {
     assert!(result.stdout.is_empty());
     assert_eq!(fs::read(real).unwrap(), b"original");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_transfer_report_inspects_and_rechecks_only_an_explicit_destination() {
+    use pira_core::transfer::{CopyJob, TransferReport, write_transfer_report};
+    use std::sync::atomic::AtomicBool;
+
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let source = root.join("source");
+    let directory = root.join("out");
+    fs::create_dir(&directory).unwrap();
+    fs::write(&source, b"known bytes").unwrap();
+    let job = CopyJob::review_native(std::slice::from_ref(&source), &directory).unwrap();
+    let attempt = job.execute(&AtomicBool::new(false), |_| {});
+    assert!(attempt.is_complete());
+    let report_path = root.join("report.json");
+    write_transfer_report(
+        &report_path,
+        &TransferReport::from_attempt(&attempt).unwrap(),
+    )
+    .unwrap();
+    fs::remove_file(&source).unwrap();
+    let historical = json(run(&["transfer-report", path(&report_path)]));
+    assert_eq!(historical["historical_only"], true);
+    assert_eq!(historical["paths_opened"], false);
+    assert_eq!(historical["files"][0]["status"], "copied");
+    assert!(
+        !run(&["transfer-report", path(&report_path), "--verify-index", "0"])
+            .status
+            .success()
+    );
+    let output = directory.join("source");
+    let check = || {
+        run(&[
+            "transfer-report",
+            path(&report_path),
+            "--verify-index",
+            "0",
+            "--destination",
+            path(&output),
+        ])
+    };
+    assert_eq!(json(check())["matches"], true);
+    fs::write(&output, b"not original").unwrap();
+    let mismatch = check();
+    assert!(!mismatch.status.success());
+    let body: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(body["matches"], false);
+}
