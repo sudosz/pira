@@ -603,6 +603,29 @@ def main():
                     check_folder_hotkey_focus(window, image)
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     wait_for(window, image, "South.txt")
+                    # Test a technical alias and a Persian query through the actual
+                    # clipboard/input field. Escape must return focus to the underlying
+                    # Files search without replacing its query.
+                    run("xdotool", "key", "ctrl+f")
+                    run("xdotool", "type", "quartz")
+                    wait_for(window, image, "matches")
+                    run("xdotool", "key", "ctrl+k")
+                    wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "type", "SMART")
+                    wait_for(window, image, "Health", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    run("xdotool", "type", "zzzzaliasmiss")
+                    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "key", "ctrl+a")
+                    run("xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-i",
+                        input="سلامت دیسک".encode())
+                    run("xdotool", "key", "ctrl+v")
+                    wait_for(window, image, "Health", region=lambda row: int(row["left"]) > 300)
+                    run("xdotool", "key", "Escape")
+                    wait_for(window, image, "matches")
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    wait_for(window, image, "South.txt")
+                    print("Palette aliases in English and Persian and search focus restoration passed.", flush=True)
                     # Open with the actual shortcut, cancel without navigating,
                     # and open another section by its searchable description.
                     run("xdotool", "key", "ctrl+k")
