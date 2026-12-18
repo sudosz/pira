@@ -67,3 +67,34 @@ explicitly disposable Ubuntu 24.04 container.
 - Test one-command installation and uninstall/upgrade on clean supported platforms after trusted packages exist. Keep prerelease versions opt-in and fail closed on a mismatch or missing signature.
 
 Run the offline test with `python3 scripts/ci/test-verify-release.py`. It prepares a synthetic candidate, signs only with temporary throwaway keys, and checks the exact manifest through the verifier without installing anything.
+
+## Review an unsigned macOS portable candidate offline
+
+With Python 3.9+ and Git on Linux or macOS, review a portable debug bundle from
+the exact candidate checkout. The input is the directory containing
+`Pira-macOS-<arch>-debug.tar.gz`, `Pira-Source.tar.gz`, `BUILD-INFO.json`, and
+`SHA256SUMS`. Select the exact commit and target (`x86_64` or `arm64`), and
+obtain the approved SHA-256 of **SHA256SUMS itself** independently of the
+download. Do not derive the approved digest only from the directory under
+review. Older builds that fail the exact source check should be rebuilt, not
+modified to make the check pass.
+
+```bash
+python3 scripts/ci/macos-portable.py review "$bundle_dir" "$commit" x86_64 \
+  --inventory-sha256 "$approved_inventory_sha256"
+```
+
+The review checks bounded private snapshots of the inventoried inputs. It
+refuses linked or non-regular input members, checks the thin Mach-O headers,
+bundle layout and identity, and verifies the notices and every committed source
+blob against Git. Vendored dependency bytes are bound by the approved inventory;
+this is not a dependency provenance audit. It does not extract or run the
+application, install anything, or verify Developer ID, Gatekeeper, notarization,
+GUI behavior, or upgrade. It does not certify a relationship between the
+binary and source beyond the recorded identity and approved inventory. Use a
+temporary filesystem with enough space for a private copy of the compressed
+inputs. The verification is independent of the native CLI/argument smoke test.
+
+`python3 scripts/ci/test-macos-release-review.py` exercises both architectures
+with synthetic headers and checks mismatches and input refusals without
+requiring macOS.
