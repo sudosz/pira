@@ -1,0 +1,333 @@
+use super::{Palette, action, explorer_name_cell, file_row_with_name, label, overview_files};
+use crate::{table_order, workspace::Workspace};
+use gpui::{
+    Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Role, ScrollHandle,
+    Toggled, canvas, div, fill, point, prelude::*, px, rgb, size,
+};
+use pira_core::scan::Entry;
+use std::collections::BTreeSet;
+
+const SELECTION_LIMIT: usize = 4096;
+pub(super) const RAIL_WIDTH: f32 = 12.;
+
+#[derive(Default)]
+pub(crate) struct Selection {
+    // Indices are stable within an immutable scan. Invalidate on query/scope
+    // changes rather than leaving invisible files in an active selection.
+    items: BTreeSet<usize>,
+    anchor: Option<usize>,
+}
+
+impl Selection {
+    fn insert(&mut self, index: usize) {
+        if self.items.len() < SELECTION_LIMIT {
+            self.items.insert(index);
+        }
+    }
+
+    fn toggle(&mut self, row: usize, id: usize) {
+        if !self.items.remove(&id) {
+            self.insert(id);
+        }
+        self.anchor = Some(row);
+    }
+
+    fn replace(&mut self, row: usize, id: usize) {
+        self.items.clear();
+        self.insert(id);
+        self.anchor = Some(row);
+    }
+
+    fn range(&mut self, row: usize, find: impl Fn(usize) -> Option<usize>) {
+        let anchor = self.anchor.unwrap_or(row);
+        self.items.clear();
+        let (first, last) = (anchor.min(row), anchor.max(row));
+        let first = if row >= anchor {
+            first
+        } else {
+            first.max(last.saturating_sub(SELECTION_LIMIT - 1))
+        };
+        let last = if row >= anchor {
+            last.min(first.saturating_add(SELECTION_LIMIT - 1))
+        } else {
+            last
+        };
+        for index in (first..=last).filter_map(find) {
+            self.insert(index);
+        }
+        self.anchor = Some(anchor);
+    }
+
+    pub(crate) fn multiple(&self) -> bool {
+        self.items.len() > 1
+    }
+
+    pub(crate) fn active(&self) -> bool {
+        !self.items.is_empty()
+    }
+}
+
+pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let count = this.file_selection.items.len();
+    div().flex().items_center().gap_2().when(count > 0, |bar| {
+        bar.child(label(
+            if count == SELECTION_LIMIT {
+                format!("{count} selected · selection limit reached")
+            } else {
+                format!("{count} selected")
+            },
+            p.text,
+        ))
+        .child(action(
+            "clear-files-selection",
+            "Clear selection",
+            p,
+            false,
+            |this, _, _, cx| {
+                this.file_selection = Selection::default();
+                cx.notify();
+            },
+            cx,
+        ))
+    })
+}
+
+pub(super) fn row(
+    this: &Workspace,
+    id: usize,
+    index: usize,
+    entry: &Entry,
+    relative: &std::path::Path,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let selected = this.file_selection.items.contains(&id);
+    let multi = this.file_selection.active();
+    let name = div()
+        .id(("indexed-file-selection", id))
+        .role(Role::Button)
+        .aria_label(format!(
+            "Select {}",
+            crate::typography::path_label(relative)
+        ))
+        .aria_toggled(if selected {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
+        .tab_index(0)
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .focus_visible(move |s| s.bg(rgb(p.active)))
+        .when(multi, |cell| {
+            let mark = div()
+                .id(("indexed-file-checkbox", id))
+                .role(Role::CheckBox)
+                .aria_label(if selected {
+                    "Deselect file"
+                } else {
+                    "Add file to selection"
+                })
+                .aria_toggled(if selected {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
+                .tab_index(0)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.filter_pending
+                        && !this.file_order.pending
+                        && this.visible_file_index(index) == Some(id)
+                    {
+                        this.file_selection.toggle(index, id);
+                        cx.notify();
+                    }
+                    cx.stop_propagation();
+                }))
+                .focus_visible(move |s| s.border_color(rgb(p.focus)))
+                .flex_none()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if selected { p.focus } else { p.border }))
+                .when(selected, |mark| {
+                    mark.bg(rgb(p.button))
+                        .text_color(rgb(p.button_text))
+                        .text_size(px(11.))
+                        .child("✓")
+                });
+            cell.child(mark)
+        })
+        .child(explorer_name_cell(relative, false, p))
+        .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+            if this.filter_pending
+                || this.file_order.pending
+                || this.visible_file_index(index) != Some(id)
+            {
+                return;
+            }
+            let modifiers = event.modifiers();
+            if modifiers.shift {
+                let mut selection = std::mem::take(&mut this.file_selection);
+                selection.range(index, |row| this.visible_file_index(row));
+                this.file_selection = selection;
+            } else if modifiers.control || modifiers.platform {
+                this.file_selection.toggle(index, id);
+            } else {
+                this.file_selection.replace(index, id);
+            }
+            cx.notify();
+        }));
+    let path = entry.path.clone();
+    file_row_with_name(
+        name,
+        table_order::category_label(entry.category).to_owned(),
+        entry.bytes,
+        p,
+    )
+    .id(("indexed-file-row", id))
+    .when(selected, |row| {
+        row.bg(rgb(p.active)).border_color(rgb(p.focus))
+    })
+    .hover(move |row| row.bg(rgb(if selected { p.active } else { p.border })))
+    .on_mouse_down(
+        MouseButton::Right,
+        cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+            if !this.filter_pending
+                && !this.file_order.pending
+                && this.visible_file_index(index) == Some(id)
+            {
+                this.largest_file_menu = Some((path.clone(), window.focused(cx)));
+                cx.stop_propagation();
+                cx.notify();
+            }
+        }),
+    )
+    .child(
+        div()
+            .w(px(72.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(super::file_details_button(
+                entry,
+                this.file_inspection
+                    .as_ref()
+                    .is_some_and(|details| details.item.path() == entry.path),
+                p,
+                cx,
+            ))
+            .child(overview_files::options(this, id, entry, p, cx)),
+    )
+}
+
+fn scrollbar_geometry(height: Pixels, maximum: Pixels, offset: Pixels) -> Option<(Pixels, Pixels)> {
+    if height <= px(0.) || maximum <= px(0.) {
+        return None;
+    }
+    let grip = (height * (height / (height + maximum)))
+        .max(px(28.))
+        .min(height);
+    let progress = ((-offset) / maximum).clamp(0., 1.);
+    Some(((height - grip) * progress, grip))
+}
+
+fn seek(handle: &ScrollHandle, y: Pixels, window: &mut gpui::Window) {
+    let viewport = handle.bounds();
+    let max = handle.max_offset().y;
+    let Some((_, grip)) = scrollbar_geometry(viewport.size.height, max, handle.offset().y) else {
+        return;
+    };
+    let travel = viewport.size.height - grip;
+    if travel > px(0.) {
+        let fraction = ((y - viewport.origin.y - grip / 2.) / travel).clamp(0., 1.);
+        handle.set_offset(point(handle.offset().x, -max * fraction));
+        window.refresh();
+    }
+}
+
+pub(super) fn scrollbar(handle: ScrollHandle, p: Palette) -> impl IntoElement {
+    let clicking = handle.clone();
+    let dragging = handle.clone();
+    div()
+        .id("files-scrollbar")
+        .flex_none()
+        .w(px(RAIL_WIDTH))
+        .h_full()
+        .on_mouse_down(MouseButton::Left, move |event, window, _| {
+            seek(&clicking, event.position.y, window)
+        })
+        .on_mouse_move(move |event: &MouseMoveEvent, window, _| {
+            if event.dragging() {
+                seek(&dragging, event.position.y, window);
+            }
+        })
+        .child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, _| {
+                    let Some((top, grip)) = scrollbar_geometry(
+                        bounds.size.height,
+                        handle.max_offset().y,
+                        handle.offset().y,
+                    ) else {
+                        return;
+                    };
+                    let x = bounds.origin.x + px(3.);
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y), size(px(6.), bounds.size.height)),
+                        rgb(p.border),
+                    ));
+                    window.paint_quad(fill(
+                        Bounds::new(point(x, bounds.origin.y + top), size(px(6.), grip)),
+                        rgb(p.muted),
+                    ));
+                },
+            )
+            .size_full(),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_toggle_and_range_use_stable_ids() {
+        let mut s = Selection::default();
+        s.replace(2, 24);
+        s.range(4, |i| [12, 17, 24, 87, 9].get(i).copied());
+        assert_eq!(s.items, [9, 24, 87].into());
+        s.toggle(3, 87);
+        assert_eq!(s.items, [9, 24].into());
+        s.range(1, |i| [12, 17, 24, 87, 9].get(i).copied());
+        assert_eq!(s.items, [17, 24, 87].into());
+    }
+
+    #[test]
+    fn huge_range_and_scrollbar_geometry_stay_bounded() {
+        let mut s = Selection::default();
+        s.replace(100000, 100000);
+        s.range(0, Some);
+        assert_eq!(s.items.len(), SELECTION_LIMIT);
+        assert!(s.items.contains(&100000));
+        assert_eq!(scrollbar_geometry(px(100.), px(0.), px(0.)), None);
+        assert_eq!(
+            scrollbar_geometry(px(100.), px(100.), px(-100.)),
+            Some((px(50.), px(50.)))
+        );
+        assert_eq!(
+            scrollbar_geometry(px(100.), px(900.), px(-900.)),
+            Some((px(72.), px(28.)))
+        );
+    }
+}

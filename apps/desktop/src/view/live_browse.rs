@@ -4,7 +4,7 @@ use crate::{
     typography,
     workspace::{Page, Workspace},
 };
-use gpui::{Context, Div, PathPromptOptions, div, prelude::*, px, rgb};
+use gpui::{Context, Div, PathPromptOptions, ScrollHandle, div, prelude::*, px, rgb};
 use pira_core::live_browse::{Kind, Listing, ROW_LIMIT, Root};
 use std::{
     path::{Path, PathBuf},
@@ -20,6 +20,7 @@ pub(crate) struct Browse {
     unavailable: bool,
     epoch: u64,
     list_serial: u64,
+    scroll: ScrollHandle,
 }
 
 impl Browse {
@@ -88,6 +89,7 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
                     browse.location = Some((path, root));
                     browse.relative.clear();
                     browse.list_serial = browse.list_serial.wrapping_add(1);
+                    browse.scroll = ScrollHandle::new();
                     browse.listing = Some(listing);
                 }
                 Err(_) => browse.unavailable = true,
@@ -127,6 +129,7 @@ fn visit(this: &mut Workspace, relative: PathBuf, cx: &mut Context<Workspace>) {
                 Ok(listing) => {
                     if browse.relative != relative {
                         browse.list_serial = browse.list_serial.wrapping_add(1);
+                        browse.scroll = ScrollHandle::new();
                     }
                     browse.relative = relative;
                     browse.listing = Some(listing);
@@ -234,46 +237,58 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         });
         surface = surface.child(
             div()
-                .id(("live-files-list", browse.list_serial as usize))
-                .overflow_y_scroll()
+                .flex()
                 .flex_1()
                 .min_h_0()
-                .children(listing.items.iter().enumerate().map(|(index, item)| {
-                    let name = typography::path_label(Path::new(&item.name));
-                    let kind = match item.kind {
-                        Kind::Folder => "Folder",
-                        Kind::File => "File",
-                        Kind::Link => "Link · not followed",
-                        Kind::Other => "Other / unknown",
-                    };
-                    let row = div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .h(px(32.))
-                        .px_2()
-                        .border_b_1()
-                        .border_color(rgb(p.border))
-                        .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
-                        .child(label(kind, muted));
-                    if item.kind == Kind::Folder && !browse.pending {
-                        let relative = browse.relative.join(&item.name);
-                        row.id(("live-folder", index))
-                            .role(gpui::Role::Button)
-                            .aria_label(format!("Open folder {name}"))
-                            .tab_index(0)
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(rgb(p.active)))
-                            .focus_visible(move |style| style.bg(rgb(p.active)))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                window.focus(&this.focus, cx);
-                                visit(this, relative.clone(), cx);
-                            }))
-                            .into_any_element()
-                    } else {
-                        row.into_any_element()
-                    }
-                })),
+                .child(
+                    div()
+                        .id(("live-files-list", browse.list_serial as usize))
+                        .overflow_y_scroll()
+                        .track_scroll(&browse.scroll)
+                        .min_w_0()
+                        .flex_1()
+                        .min_h_0()
+                        .children(listing.items.iter().enumerate().map(|(index, item)| {
+                            let name = typography::path_label(Path::new(&item.name));
+                            let kind = match item.kind {
+                                Kind::Folder => "Folder",
+                                Kind::File => "File",
+                                Kind::Link => "Link · not followed",
+                                Kind::Other => "Other / unknown",
+                            };
+                            let row = div()
+                                .flex()
+                                .items_center()
+                                .gap_3()
+                                .h(px(32.))
+                                .px_2()
+                                .border_b_1()
+                                .border_color(rgb(p.border))
+                                .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
+                                .child(label(kind, muted));
+                            if item.kind == Kind::Folder && !browse.pending {
+                                let relative = browse.relative.join(&item.name);
+                                row.id(("live-folder", index))
+                                    .role(gpui::Role::Button)
+                                    .aria_label(format!("Open folder {name}"))
+                                    .tab_index(0)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(rgb(p.active)))
+                                    .focus_visible(move |style| style.bg(rgb(p.active)))
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        window.focus(&this.focus, cx);
+                                        visit(this, relative.clone(), cx);
+                                    }))
+                                    .into_any_element()
+                            } else {
+                                row.into_any_element()
+                            }
+                        })),
+                )
+                .child(super::files_interactions::scrollbar(
+                    browse.scroll.clone(),
+                    p,
+                )),
         );
     }
     surface

@@ -28,7 +28,7 @@ pub(super) fn largest(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Wo
         }))
 }
 
-fn options(
+pub(super) fn options(
     this: &Workspace,
     index: usize,
     entry: &Entry,
@@ -36,6 +36,8 @@ fn options(
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
     let path = entry.path.clone();
+    let single_target =
+        this.page != crate::workspace::Page::Files || !this.file_selection.multiple();
     let active = this
         .largest_file_menu
         .as_ref()
@@ -151,8 +153,7 @@ fn options(
     #[cfg(target_os = "linux")]
     let menu = {
         let selected = entry.path.clone();
-        let eligible =
-            can_offer_hold(&selected, entry.bytes) && this.cancel.is_none() && !this.picker_open;
+        let eligible = can_review_file_action(this) && can_offer_hold(&selected, entry.bytes);
         menu.when(eligible, |menu| {
             menu.child(action(
                 "largest-file-hold-review",
@@ -170,7 +171,7 @@ fn options(
         let selected = entry.path.clone();
         let permanent = selected.clone();
         let size = entry.bytes;
-        menu.when(this.cancel.is_none() && !this.picker_open, |menu| {
+        menu.when(can_review_file_action(this), |menu| {
             menu.child(action(
                 "largest-file-trash-review",
                 "Review move to Trash…",
@@ -208,6 +209,12 @@ fn options(
             ))
         })
     };
+    let menu = menu.when(!single_target, |menu| {
+        menu.child(label(
+            "Clear the selection to review removing one file.",
+            p.muted,
+        ))
+    });
     let close = cx.listener(|this, _: &gpui::MouseDownEvent, _, cx| {
         if this.largest_file_menu.take().is_some() {
             cx.notify();
@@ -241,6 +248,18 @@ fn options(
 }
 
 #[cfg(target_os = "linux")]
+pub(super) fn can_review_file_action(this: &Workspace) -> bool {
+    !this.picker_open
+        && this.cancel.is_none()
+        && (this.page == Page::Overview
+            || (this.page == Page::Files
+                && !this.browsing_live()
+                && !this.file_selection.multiple()
+                && !this.filter_pending
+                && !this.file_order.pending))
+}
+
+#[cfg(target_os = "linux")]
 fn can_offer_hold(path: &Path, bytes: u64) -> bool {
     bytes <= 16 * 1024 * 1024
         && path.is_absolute()
@@ -254,9 +273,7 @@ fn stage_hold(
     window: &mut gpui::Window,
     cx: &mut Context<Workspace>,
 ) {
-    if this.page != Page::Overview
-        || this.picker_open
-        || this.cancel.is_some()
+    if !can_review_file_action(this)
         || this
             .largest_file_menu
             .as_ref()
@@ -268,6 +285,7 @@ fn stage_hold(
     this.file_inspection = None;
     this.manual_hold.leave();
     this.manual_hold.hold_selection = Some(path);
+    this.file_selection = Default::default();
     this.page = Page::Cleanup;
     this.motion_epoch = this.motion_epoch.wrapping_add(1);
     window.focus(&this.focus, cx);

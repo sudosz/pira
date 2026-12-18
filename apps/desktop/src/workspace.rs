@@ -264,6 +264,9 @@ pub struct Workspace {
     filter_generation: file_filter::Generation,
     pub compare_order: TableOrder<CompareColumn>,
     pub files_scroll: UniformListScrollHandle,
+    pub overview_scroll: gpui::ScrollHandle,
+    pub cleanup_scroll: gpui::ScrollHandle,
+    pub file_selection: crate::view::files_interactions::Selection,
     #[cfg(target_os = "linux")]
     pub live_browse: crate::view::live_browse::Browse,
     pub compare_scroll: UniformListScrollHandle,
@@ -426,6 +429,9 @@ impl Workspace {
             filter_generation: Default::default(),
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             files_scroll: UniformListScrollHandle::new(),
+            overview_scroll: Default::default(),
+            cleanup_scroll: Default::default(),
+            file_selection: Default::default(),
             #[cfg(target_os = "linux")]
             live_browse: Default::default(),
             compare_scroll: UniformListScrollHandle::new(),
@@ -812,6 +818,7 @@ impl Workspace {
         self.live_browse.close();
         self.root = Some(root.clone());
         self.largest_file_menu = None;
+        self.file_selection = Default::default();
         self.overview_scan_details = false;
         #[cfg(target_os = "linux")]
         {
@@ -1126,6 +1133,8 @@ impl Workspace {
     }
 
     fn queue_file_filter(&mut self, trigger: file_filter::Trigger, cx: &mut Context<Self>) {
+        self.file_selection = Default::default();
+        self.largest_file_menu = None;
         let generation = self.invalidate_file_filter();
         let Some(scan) = self.scan.clone() else {
             return;
@@ -1232,6 +1241,8 @@ impl Workspace {
         } else {
             Direction::Ascending
         };
+        self.file_selection = Default::default();
+        self.largest_file_menu = None;
         let direction = self.file_order.next_direction(column, initial);
         self.file_order.pending = true;
         let rows = scan.clone();

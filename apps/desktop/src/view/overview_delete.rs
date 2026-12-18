@@ -1,9 +1,5 @@
 use super::{Palette, heading, label, overview_trash::dialog_button, panel};
-use crate::{
-    search_input::SearchInput,
-    typography,
-    workspace::{Page, Workspace},
-};
+use crate::{search_input::SearchInput, typography, workspace::Workspace};
 use gpui::{
     Context, FocusHandle, Focusable, IntoElement, Pixels, Role, Window, div, prelude::*, px, rgb,
 };
@@ -146,9 +142,7 @@ pub(super) fn stage_review(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if this.page != Page::Overview
-        || this.picker_open
-        || this.cancel.is_some()
+    if !super::overview_files::can_review_file_action(this)
         || this.overview_delete.open()
         || this.overview_trash.open()
         || !this
@@ -190,7 +184,7 @@ pub(super) fn stage_review(
 // Called only after exact typed phrase + explicit destructive button.
 // Staging and erasure remain separate guarded backend operations.
 fn confirm(this: &mut Workspace, cx: &mut Context<Workspace>) {
-    if this.page != Page::Overview || this.picker_open || this.cancel.is_some() {
+    if !super::overview_files::can_review_file_action(this) {
         return;
     }
     let flow = &mut this.overview_delete;

@@ -136,6 +136,54 @@ def check_page_scroll(window, image):
         if not current_column or abs(int(current_column["top"]) - int(column["top"])) > 3:
             raise RuntimeError("Files column headings moved when the wheel was over its rows")
 
+    # Group mode is opt-in. Right-click reviews a single file after clearing
+    # the group. Do not click Trash on this read-only smoke path.
+    first = wait_for(window, image, "Anchor.txt")
+    visible = words(window, image)
+    second = next((row for row in visible if
+                   normalize(row["text"] or "").startswith("scrollrow")
+                   and 0 < int(row["top"]) - int(first["top"]) < 100), None)
+    if not second:
+        raise RuntimeError("Expected a second visible file for multi-selection")
+    click(window, first)
+    wait_for(window, image, "selected")
+    # Selection bar can move the list; locate the second row again.
+    second = wait_for(window, image, second["text"])
+    run("xdotool", "keydown", "Control_L")
+    try:
+        click(window, second)
+    finally:
+        run("xdotool", "keyup", "Control_L")
+    for _ in range(10):
+        observed = words(window, image)
+        if "2selected" in normalize(" ".join(row["text"] for row in observed)):
+            break
+        time.sleep(.15)
+    else:
+        raise RuntimeError("Control+click did not select two files")
+    click(window, wait_for(window, image, "Clear"))
+    first = wait_for(window, image, "Anchor.txt")
+    run("xdotool", "mousemove", "--window", window,
+        str(int(first["left"]) + 4), str(int(first["top"]) + 4), "click", "3")
+    wait_for(window, image, "Trash")
+    run("xdotool", "key", "Escape")
+    wait_for(window, image, "Anchor.txt", absent="Trash")
+    # The rail belongs to the file pane, not to its fixed headings.
+    run("xdotool", "mousemove", "--window", window, "868", "480", "click", "1")
+    for _ in range(10):
+        observed = words(window, image)
+        if not find(observed, "anchortxt") and any(
+            normalize(row["text"] or "").startswith("scrollrow") for row in observed
+        ):
+            check_fixed_header(observed)
+            break
+        time.sleep(.15)
+    else:
+        raise RuntimeError("Clicking the Files scrollbar did not move the file rows")
+    # Recover via the wheel as well; it must not scroll the outer workspace.
+    run("xdotool", "mousemove", "--window", window, "700", "470", "click", "--repeat", "25", "4")
+    wait_for(window, image, "Anchor.txt")
+
     # Leave the pointer over one row region for both directions and for
     # additional upward events at the upper boundary.
     run("xdotool", "mousemove", "--window", window, "700", "470")
@@ -290,6 +338,8 @@ def main():
         for rel, size in {
             "Atlas/Beacon.txt": 4096, "Atlas/Boreal/North.txt": 8192,
             "Atlas/Boreal/Winter.png": 2048, "South.txt": 1024,
+            "CacheFixture/__pycache__/OverlayMarkerZ.cpython-312.pyc": 3000,
+            "CacheFixture/.cache/UnverifiedBrowserBinary": 5000,
         }.items():
             file = root / rel
             file.parent.mkdir(parents=True, exist_ok=True)
@@ -342,6 +392,12 @@ def main():
                     check_properties_escape_focus(window, image)
                 else:
                     check_page_scroll(window, image)
+                    click(window, wait_for(window, image, "Cleanup", region=lambda row: int(row["left"]) < 165))
+                    wait_for(window, image, "Python", absent="UnverifiedBrowserBinary")
+                    wait_for(window, image, "OverlayMarkerZ.cpython-312.pyc")
+                    click(window, wait_for(window, image, "Show", region=lambda row: int(row["left"]) > 680 and int(row["top"]) > 230))
+                    wait_for(window, image, "Copy", region=lambda row: int(row["left"]) > 200)
+                    click(window, wait_for(window, image, "Overview", region=lambda row: int(row["left"]) < 165))
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     # Folder exploration is the first Overview panel; the
                     # independent composition band can now be below this viewport.

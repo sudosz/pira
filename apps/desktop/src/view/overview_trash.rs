@@ -1,8 +1,5 @@
 use super::{Palette, heading, label, panel};
-use crate::{
-    typography,
-    workspace::{Page, Workspace},
-};
+use crate::{typography, workspace::Workspace};
 use gpui::{Context, FocusHandle, IntoElement, Pixels, Role, Window, div, prelude::*, px, rgb};
 use pira_core::{home_trash, human_bytes};
 use std::path::PathBuf;
@@ -73,9 +70,7 @@ pub(super) fn stage(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if this.page != Page::Overview
-        || this.picker_open
-        || this.cancel.is_some()
+    if !super::overview_files::can_review_file_action(this)
         || this.overview_trash.open()
         || this.overview_delete.open()
         || !this
@@ -114,7 +109,7 @@ pub(super) fn stage(
 }
 
 fn confirm(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if this.page != Page::Overview || this.picker_open || this.cancel.is_some() {
+    if !super::overview_files::can_review_file_action(this) {
         return;
     }
     let flow = &mut this.overview_trash;

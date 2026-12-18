@@ -3,6 +3,7 @@ mod cleanup_panel;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
 pub(crate) mod file_properties;
+pub(crate) mod files_interactions;
 mod health_capacity;
 #[cfg(target_os = "linux")]
 pub(crate) mod live_browse;
@@ -380,45 +381,6 @@ fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palet
                 .child(human_bytes(bytes)),
         )
 }
-fn table_header(p: Palette) -> Div {
-    div()
-        .flex()
-        .gap_3()
-        .pb_2()
-        .border_b_1()
-        .border_color(rgb(p.border))
-        .child(div().flex_1().min_w_0().child(label("NAME / PATH", p.dim)))
-        .child(
-            div()
-                .w(px(105.))
-                .flex_none()
-                .child(label("CATEGORY", p.dim)),
-        )
-        .child(
-            div()
-                .w(px(104.))
-                .flex_none()
-                .text_right()
-                .child(label("LOGICAL SIZE", p.dim)),
-        )
-}
-
-fn indexed_modified(secs: Option<u64>) -> String {
-    secs.and_then(|value| i64::try_from(value).ok())
-        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
-        .map_or_else(
-            || "Unavailable".into(),
-            |value| {
-                format!(
-                    "{} {:02}:{:02} UTC",
-                    value.date(),
-                    value.hour(),
-                    value.minute()
-                )
-            },
-        )
-}
-
 fn file_details_button(
     entry: &Entry,
     selected: bool,
@@ -471,6 +433,45 @@ fn file_details_button(
                 .justify_center()
                 .text_size(px(11.))
                 .child("i"),
+        )
+}
+
+fn table_header(p: Palette) -> Div {
+    div()
+        .flex()
+        .gap_3()
+        .pb_2()
+        .border_b_1()
+        .border_color(rgb(p.border))
+        .child(div().flex_1().min_w_0().child(label("NAME / PATH", p.dim)))
+        .child(
+            div()
+                .w(px(105.))
+                .flex_none()
+                .child(label("CATEGORY", p.dim)),
+        )
+        .child(
+            div()
+                .w(px(104.))
+                .flex_none()
+                .text_right()
+                .child(label("LOGICAL SIZE", p.dim)),
+        )
+}
+
+fn indexed_modified(secs: Option<u64>) -> String {
+    secs.and_then(|value| i64::try_from(value).ok())
+        .and_then(|value| time::OffsetDateTime::from_unix_timestamp(value).ok())
+        .map_or_else(
+            || "Unavailable".into(),
+            |value| {
+                format!(
+                    "{} {:02}:{:02} UTC",
+                    value.date(),
+                    value.hour(),
+                    value.minute()
+                )
+            },
         )
 }
 
@@ -2742,7 +2743,7 @@ fn indexed_folder_row(
         .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(p.active)))
-        .child(div().w(px(32.)).flex_none().child(label("›", p.muted)))
+        .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
         .on_click(cx.listener(move |this, _, window, cx| {
             window.focus(&this.focus, cx);
             this.set_files_folder(Some(target.clone()), cx);
@@ -3262,6 +3263,7 @@ impl Render for Workspace {
                                     this.duplicate_review.reset();
                                 }
                                 this.largest_file_menu = None;
+                                this.file_selection = Default::default();
                                 #[cfg(target_os = "linux")]
                                 if this.page == Page::Files {
                                     this.live_browse.close();
@@ -3584,6 +3586,7 @@ impl Render for Workspace {
                             .gap_2()
                             .child(folder_browser(self, s, p, cx))
                             .child(files_toolbar(self, p, cx))
+                            .child(files_interactions::toolbar(self, p, cx))
                             .child(label(
                                 match (folders, filtered) {
                                     (0, false) => format!("{count} files"),
@@ -3619,7 +3622,8 @@ impl Render for Workspace {
                                         Workspace::sort_files,
                                         cx,
                                     )
-                                    .child(div().w(px(32.)).flex_none()),
+                                    .child(div().w(px(72.)).flex_none())
+                                    .pr(px(files_interactions::RAIL_WIDTH)),
                                 )
                             })
                             .when(count == 0, |panel| {
@@ -3642,6 +3646,7 @@ impl Render for Workspace {
                             })
                             .when(rows != 0, |panel| {
                                 panel.child(
+                                    div().flex().flex_1().min_h_0().w_full().child(
                                     uniform_list(
                                         "files",
                                         rows,
@@ -3658,26 +3663,14 @@ impl Render for Workspace {
                                                             let info = this.folders.as_ref()?.get(path)?;
                                                             return Some(indexed_folder_row(path, info.total.bytes, row, p, cx).into_any_element());
                                                         }
-                                                        let e = this.visible_file_index(row - folders)
-                                                            .and_then(|index| s.files.get(index))?;
-                                                        Some(file_row_with_name(
-                                                            explorer_name_cell(
-                                                                e.path.strip_prefix(&s.root).unwrap_or(&e.path),
-                                                                false,
-                                                                p,
-                                                            ),
-                                                            table_order::category_label(e.category).to_owned(),
-                                                            e.bytes,
-                                                            p,
-                                                        )
-                                                        .hover(move |row| row.bg(rgb(p.active)))
-                                                        .child(file_details_button(
-                                                            e,
-                                                            this.file_inspection.as_ref().is_some_and(|d| d.item.path() == e.path),
-                                                            p,
-                                                            cx,
-                                                        ))
-                                                        .into_any_element())
+                                                        let index = row - folders;
+                                                        let id = this.visible_file_index(index)?;
+                                                        let entry = s.files.get(id)?;
+                                                        Some(files_interactions::row(
+                                                            this, id, index, entry,
+                                                            entry.path.strip_prefix(&s.root).unwrap_or(&entry.path),
+                                                            p, cx,
+                                                        ).into_any_element())
                                                     })
                                                     .collect::<Vec<_>>()
                                             },
@@ -3686,7 +3679,8 @@ impl Render for Workspace {
                                     .track_scroll(&self.files_scroll)
                                     .flex_1()
                                     .min_h_0()
-                                    .w_full(),
+                                    .min_w_0(),
+                                    ).child(files_interactions::scrollbar(self.files_scroll.0.borrow().base_handle.clone(), p)),
                                 )
                             }),
                     );
@@ -3848,12 +3842,18 @@ impl Render for Workspace {
         }
         // A fixed ID reuses GPUI's outer scroll state across pages, so a
         // scrolled Overview can hide the title and controls on entry to Files.
+        let page_rail = match self.page {
+            Page::Overview => Some(&self.overview_scroll),
+            Page::Cleanup => Some(&self.cleanup_scroll),
+            _ => None,
+        };
         let workspace_scroll = div()
             .id(("workspace-scroll", self.page as usize))
             .flex_1()
             .min_h_0()
             .when(files_page, |workspace| workspace.overflow_hidden())
-            .when(!files_page, |workspace| workspace.overflow_y_scroll());
+            .when(!files_page, |workspace| workspace.overflow_y_scroll())
+            .when_some(page_rail, |workspace, rail| workspace.track_scroll(rail));
         #[cfg(target_os = "linux")]
         let workspace_scroll = workspace_scroll.when(self.page == Page::Duplicates, |scroll| {
             scroll.track_scroll(&self.duplicate_review.scroll)
@@ -3925,7 +3925,7 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     this.close_add_server(window, cx);
                 }
-                if this.page == Page::Overview
+                if matches!(this.page, Page::Files | Page::Overview)
                     && event.keystroke.key == "escape"
                     && event.keystroke.modifiers.number_of_modifiers() == 0
                     && let Some((_, previous)) = this.largest_file_menu.take()
@@ -4029,7 +4029,17 @@ impl Render for Workspace {
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .child(workspace_scroll.child(body))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(workspace_scroll.min_w_0().child(body))
+                            .when_some(page_rail, |row, rail| {
+                                row.child(files_interactions::scrollbar(rail.clone(), p))
+                            }),
+                    )
                     .child(
                         div()
                             .h(px(35.))
