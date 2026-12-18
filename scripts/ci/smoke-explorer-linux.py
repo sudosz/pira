@@ -159,6 +159,46 @@ def check_page_scroll(window, image):
     wait_for(window, image, "Overview", region=title)
 
 
+def indexed_folder_word(rows, word):
+    """Return an actual folder row, never a breadcrumb or file path."""
+    label = normalize(word)
+    kinds = [row for row in rows if normalize(row["text"] or "") == "folder"]
+    for row in rows:
+        if normalize(row["text"] or "") != label:
+            continue
+        x, y = int(row["left"]), int(row["top"])
+        if y < 180:
+            continue
+        mid_y = y + int(row["height"]) / 2
+        if any(int(kind["left"]) - x > 120
+               and abs(int(kind["top"]) + int(kind["height"]) / 2 - mid_y) <= 7
+               for kind in kinds):
+            return row
+    return None
+
+
+def wait_indexed_folder(window, image, word, *, content=None):
+    expiry = time.monotonic() + 18
+    previous = None
+    rows = []
+    while time.monotonic() < expiry:
+        rows = words(window, image)
+        texts = " ".join(row["text"] for row in rows if row["text"])
+        pending = any(phrase in normalize(texts)
+                      for phrase in ("updatingfileresults", "preparingresults", "nomatches"))
+        row = indexed_folder_word(rows, word)
+        if row and not pending and (content is None or find(rows, normalize(content))):
+            point = (int(row["left"]), int(row["top"]))
+            if previous and all(abs(a - b) <= 3 for a, b in zip(previous, point, strict=True)):
+                return row
+            previous = point
+        else:
+            previous = None
+        time.sleep(.18)
+    observed = " ".join(row["text"] for row in rows if row["text"])
+    raise RuntimeError(f"Expected stable indexed folder {word!r} with {content!r}; last window text: {observed}")
+
+
 def check_folder_hotkey_focus(window, image):
     click(window, wait_for(window, image, "Atlas"))
     click(window, wait_for(window, image, "Boreal"))
@@ -172,8 +212,9 @@ def check_folder_hotkey_focus(window, image):
     wait_for(window, image, "matches")
 
     run("xdotool", "key", "ctrl+a", "BackSpace")
-    click(window, wait_for(window, image, "Atlas"))
-    wait_for(window, image, "Boreal")
+    click(window, wait_indexed_folder(window, image, "Atlas", content="South.txt"))
+    wait_for(window, image, "Beacon.txt", absent="South.txt")
+    wait_indexed_folder(window, image, "Boreal", content="Beacon.txt")
     run("xdotool", "key", "ctrl+f", "alt+Up")
     wait_for(window, image, "South.txt", absent="Beacon.txt")
     # If search owned focus before moving up, it should still accept typing.
@@ -231,6 +272,8 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--screenshots", type=Path,
                         help="save the last synthetic window frame to a new or empty directory")
+    parser.add_argument("--properties-only", action="store_true",
+                        help="check native Properties in an independent fresh session")
     args = parser.parse_args()
     if args.screenshots is not None:
         try:
@@ -289,55 +332,63 @@ def main():
                 if not window:
                     raise RuntimeError("Pira did not open an X11 window")
                 run("xdotool", "windowfocus", "--sync", window)
-                check_page_scroll(window, image)
-                run("xdotool", "windowsize", "--sync", window, "1160", "850")
-                # Folder exploration is the first Overview panel; the
-                # independent composition band can now be below this viewport.
-                click(window, wait_for(window, image, "Atlas", scroll=True))
-                run("xdotool", "mousemove", "--window", window, "1120", "300",
-                    "click", "4", "click", "4", "click", "4")
-                wait_for(window, image, "Beacon.txt", absent="North.txt")
-                click_subfolders(window, image)
-                wait_for(window, image, "North.txt", absent="South.txt")
-                wait_for(window, image, "Beacon.txt", absent="South.txt")
-                run("xdotool", "key", "ctrl+f")
-                run("xdotool", "type", "winter")
-                wait_for(window, image, "Winter.png", absent="Beacon.txt")
-                run("xdotool", "key", "ctrl+a", "BackSpace")
-                click_subfolders(window, image)
-                wait_for(window, image, "Beacon.txt", absent="North.txt")
-                click(window, wait_for(window, image, "Boreal"))
-                wait_for(window, image, "North.txt", absent="Beacon.txt")
-                click(window, wait_for(window, image, "Back"))
-                wait_for(window, image, "Beacon.txt", absent="North.txt")
-                run("xdotool", "key", "alt+Right")
-                wait_for(window, image, "North.txt", absent="Beacon.txt")
-                run("xdotool", "key", "ctrl+f", "alt+Left")
-                wait_for(window, image, "Beacon.txt", absent="North.txt")
-                run("xdotool", "type", "quartz")
-                wait_for(window, image, "matches")
-                run("xdotool", "key", "ctrl+a", "BackSpace")
-                click(window, wait_for(window, image, "Forward"))
-                wait_for(window, image, "North.txt", absent="Beacon.txt")
-                run("xdotool", "key", "ctrl+f")
-                run("xdotool", "type", "winter")
-                wait_for(window, image, "Winter.png", absent="North.txt")
-                run("xdotool", "key", "ctrl+a", "BackSpace")
-                wait_for(window, image, "North.txt")
-                click(window, wait_for(window, image, "categories"))
-                click(window, wait_for(window, image, "Document"))
-                wait_for(window, image, "North.txt", absent="Winter.png")
-                click(window, wait_for(window, image, "Document"))
-                click(window, wait_for(window, image, "categories"))
-                wait_for(window, image, "Winter.png")
-                click(window, wait_for(window, image, "Up"))
-                wait_for(window, image, "Beacon.txt", absent="North.txt")
-                click(window, wait_for(window, image, "Root"))
-                wait_for(window, image, "South.txt", absent="Beacon.txt")
-                check_folder_hotkey_focus(window, image)
-                run("xdotool", "key", "ctrl+a", "BackSpace")
-                wait_for(window, image, "South.txt")
-                check_properties_escape_focus(window, image)
+                if args.properties_only:
+                    run("xdotool", "windowsize", "--sync", window, "1160", "850")
+                    click(window, wait_for(window, image, "Files",
+                                           region=lambda row: int(row["left"]) < 160))
+                    click(window, wait_for(window, image, "Folders", region=lambda row:
+                                           int(row["left"]) > 185 and int(row["top"]) < 160))
+                    wait_for(window, image, "South.txt", absent="Beacon.txt")
+                    check_properties_escape_focus(window, image)
+                else:
+                    check_page_scroll(window, image)
+                    run("xdotool", "windowsize", "--sync", window, "1160", "850")
+                    # Folder exploration is the first Overview panel; the
+                    # independent composition band can now be below this viewport.
+                    click(window, wait_for(window, image, "Atlas", scroll=True))
+                    run("xdotool", "mousemove", "--window", window, "1120", "300",
+                        "click", "4", "click", "4", "click", "4")
+                    wait_for(window, image, "Beacon.txt", absent="North.txt")
+                    click_subfolders(window, image)
+                    wait_for(window, image, "North.txt", absent="South.txt")
+                    wait_for(window, image, "Beacon.txt", absent="South.txt")
+                    run("xdotool", "key", "ctrl+f")
+                    run("xdotool", "type", "winter")
+                    wait_for(window, image, "Winter.png", absent="Beacon.txt")
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    click_subfolders(window, image)
+                    wait_for(window, image, "Beacon.txt", absent="North.txt")
+                    click(window, wait_for(window, image, "Boreal"))
+                    wait_for(window, image, "North.txt", absent="Beacon.txt")
+                    click(window, wait_for(window, image, "Back"))
+                    wait_for(window, image, "Beacon.txt", absent="North.txt")
+                    run("xdotool", "key", "alt+Right")
+                    wait_for(window, image, "North.txt", absent="Beacon.txt")
+                    run("xdotool", "key", "ctrl+f", "alt+Left")
+                    wait_for(window, image, "Beacon.txt", absent="North.txt")
+                    run("xdotool", "type", "quartz")
+                    wait_for(window, image, "matches")
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    click(window, wait_for(window, image, "Forward"))
+                    wait_for(window, image, "North.txt", absent="Beacon.txt")
+                    run("xdotool", "key", "ctrl+f")
+                    run("xdotool", "type", "winter")
+                    wait_for(window, image, "Winter.png", absent="North.txt")
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    wait_for(window, image, "North.txt")
+                    click(window, wait_for(window, image, "categories"))
+                    click(window, wait_for(window, image, "Document"))
+                    wait_for(window, image, "North.txt", absent="Winter.png")
+                    click(window, wait_for(window, image, "Document"))
+                    click(window, wait_for(window, image, "categories"))
+                    wait_for(window, image, "Winter.png")
+                    click(window, wait_for(window, image, "Up"))
+                    wait_for(window, image, "Beacon.txt", absent="North.txt")
+                    click(window, wait_for(window, image, "Root"))
+                    wait_for(window, image, "South.txt", absent="Beacon.txt")
+                    check_folder_hotkey_focus(window, image)
+                    run("xdotool", "key", "ctrl+a", "BackSpace")
+                    wait_for(window, image, "South.txt")
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
                 save_frame(image, args.screenshots, "success")
@@ -354,7 +405,10 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    print("Overview scroll and fixed Files viewport, wheel down/up and upper boundary, Explorer drill-down, history, subfolder search, category, parent, root and Properties keyboard re-entry passed without fixture changes.")
+    if args.properties_only:
+        print("Properties, permissions, Escape and immediate re-entry passed in both motion modes.")
+    else:
+        print("Overview scroll, fixed Files viewport, drill-down, history, search, category and parent/root passed.")
 
 
 if __name__ == "__main__":

@@ -50,7 +50,13 @@ jobs:
             if ! xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
               python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
                 --screenshots /tmp/pira-smoke-artifacts/explorer; then
-              echo 'Explorer and Properties did not pass.'
+              echo 'Explorer did not pass.'
+              outcome=1
+            fi
+            if ! xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
+              python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
+                --properties-only --screenshots /tmp/pira-smoke-artifacts/properties; then
+              echo 'Properties did not pass.'
               outcome=1
             fi
             if ! /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
