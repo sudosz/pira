@@ -110,17 +110,28 @@ def check_page_scroll(window, image):
     def sidebar(row):
         return int(row["left"]) < 160
 
-    def scroll_down():
-        run("xdotool", "mousemove", "--window", window, "877", "432",
-            *(["click", "5"] * 13))
-        time.sleep(.35)
+    def overview_content(row):
+        return int(row["left"]) > 185 and int(row["top"]) < 450
 
     run("xdotool", "windowsize", "--sync", window, "890", "550")
-    wait_for(window, image, "Overview", region=title)
     wait_for(window, image, "Logical")
-    scroll_down()
-    if find(words(window, image), "overview", region=title):
-        raise RuntimeError("Could not scroll Overview away from its heading before navigating")
+    run("xdotool", "mousemove", "--window", window, "760", "430",
+        "click", "--repeat", "30", "4")
+    # “Composition” was recognized in the failed frame even when the
+    # Overview title was scrolled out. “Atlas” is in the panel above it.
+    rows = words(window, image)
+    marker = next((token for token in ("composition", "atlas")
+                   if find(rows, token, region=overview_content)), None)
+    if marker is None:
+        raise RuntimeError("Could not identify an Overview-only scroll marker")
+    origin = find(rows, marker, region=overview_content)
+    print("Overview initial scroll position detected.", flush=True)
+    run("xdotool", "mousemove", "--window", window, "760", "430",
+        "click", "--repeat", "13", "5")
+    time.sleep(.35)
+    scrolled = find(words(window, image), marker, region=overview_content)
+    if scrolled and abs(int(scrolled["top"]) - int(origin["top"])) <= 3:
+        raise RuntimeError("The Overview scroll position did not change before navigating")
     click(window, wait_for(window, image, "Files", region=sidebar))
     heading = wait_for(window, image, "Files", region=title)
     click(window, wait_for(window, image, "Folders"))
@@ -227,7 +238,7 @@ def check_page_scroll(window, image):
         raise RuntimeError("Upward wheel events at the list boundary moved the Files content")
     click(window, wait_for(window, image, "Root"))
     click(window, wait_for(window, image, "Overview", region=sidebar))
-    wait_for(window, image, "Overview", region=title)
+    wait_for(window, image, "Logical", region=lambda row: int(row["left"]) > 185)
 
 
 def indexed_folder_word(rows, word):
