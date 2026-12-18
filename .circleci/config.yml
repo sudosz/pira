@@ -117,7 +117,9 @@ jobs:
       image: ubuntu-2404:2026.05.1
     resource_class: medium
     steps:
-      - checkout
+      # Avoid a second lazy blob fetch before independent package verification.
+      - checkout:
+          method: full
       - attach_workspace:
           at: /tmp/pira-debian-workspace
       - run:
