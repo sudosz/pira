@@ -43,7 +43,7 @@ jobs:
             export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS=2
             bash scripts/ci/circle-rust.sh desktop
       - run:
-          name: Exercise Explorer, Properties, Verify and Cut
+          name: Exercise Explorer, Transfer and first-run Help
           command: |
             set -euo pipefail
             umask 077
@@ -81,6 +81,11 @@ jobs:
             if ! /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
                 --report --screenshots /tmp/pira-smoke-artifacts/transfer-report; then
               echo 'Transfer private report did not pass.'
+              outcome=1
+            fi
+            if ! python3 scripts/ci/smoke-quick-start-linux.py target/debug/pira-desktop \
+                --screenshots /tmp/pira-smoke-artifacts/quick-start; then
+              echo 'First-run sample, keyboard Help or Skip did not pass.'
               outcome=1
             fi
             exit "$outcome"
