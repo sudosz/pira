@@ -12,7 +12,7 @@ case "${1:-native}" in
   native) packages=("${build[@]}" "${smoke[@]}" mesa-vulkan-drivers) ;;
   platform) packages=("${build[@]}" "${smoke[@]}" mesa-vulkan-drivers restic) ;;
   package) packages=("${build[@]}") ;;
-  explorer) packages=(imagemagick tesseract-ocr) ;;
+  explorer) packages=(imagemagick tesseract-ocr xclip) ;;
   transfer-verify) packages=(imagemagick tesseract-ocr dbus-daemon python3-gi) ;;
   consumer)
     dir=${2:?pass the verified artifact directory}

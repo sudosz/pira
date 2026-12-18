@@ -455,10 +455,31 @@ def main():
                 else:
                     check_page_scroll(window, image)
                     click(window, wait_for(window, image, "Cleanup", region=lambda row: int(row["left"]) < 165))
-                    wait_for(window, image, "Python", absent="UnverifiedBrowserBinary")
-                    wait_for(window, image, "OverlayMarkerZ.cpython-312.pyc")
-                    click(window, wait_for(window, image, "Show", region=lambda row: int(row["left"]) > 680 and int(row["top"]) > 230))
-                    wait_for(window, image, "Copy", region=lambda row: int(row["left"]) > 200)
+                    wait_for(window, image, "Unverified", absent="UnverifiedBrowserBinary")
+                    cleanup_summary = normalize(" ".join(
+                        row["text"] for row in words(window, image) if row["text"]
+                    ))
+                    if "showing1of1" not in cleanup_summary or "python" not in cleanup_summary:
+                        raise RuntimeError("Expected exactly one CPython Cleanup candidate")
+                    # Narrow rows intentionally elide long names. Expand the
+                    # visible suggestion and verify the exact clipboard data,
+                    # not the OCR rendition of the compact filename.
+                    click(window, wait_for(window, image, "Show", region=lambda row:
+                                           int(row["left"]) > 680 and 230 < int(row["top"]) < 470))
+                    click(window, wait_for(window, image, "Copy", region=lambda row:
+                                           int(row["left"]) > 200))
+                    expected = root / "CacheFixture/__pycache__/OverlayMarkerZ.cpython-312.pyc"
+                    for _ in range(10):
+                        result = subprocess.run(
+                            ["xclip", "-selection", "clipboard", "-o"],
+                            capture_output=True, timeout=3,
+                        )
+                        if result.returncode == 0 and result.stdout == os.fsencode(expected):
+                            break
+                        time.sleep(.15)
+                    else:
+                        raise RuntimeError("Cleanup did not copy the exact approved fixture path")
+                    print("Cleanup shows only the recognized fixture and copies its exact path.", flush=True)
                     click(window, wait_for(window, image, "Overview", region=lambda row: int(row["left"]) < 165))
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     # Folder exploration is the first Overview panel; the
