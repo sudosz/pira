@@ -59,6 +59,50 @@ def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     raise RuntimeError(f"Expected {word!r}, absent={absent!r}; last window text: {observed}")
 
 
+def treemap_tile(image, footer):
+    """Recognize Atlas inside the painted chart, never the same-named legend."""
+    left = max(0, int(footer["left"]) - 2)
+    top = max(0, int(footer["top"]) - 248)
+    crop = image.with_name("treemap-label-ocr.png")
+    run("convert", str(image), "-crop", f"240x100+{left}+{top}", "+repage",
+        "-colorspace", "Gray", "-normalize", "-resize", "300%", str(crop))
+    row = find(image_words(crop), "atlas")
+    if row is None:
+        raise RuntimeError("Treemap Atlas label was not readable inside the chart crop")
+    return (left + (int(row["left"]) + int(row["width"]) // 2) // 3,
+            top + (int(row["top"]) + int(row["height"]) // 2) // 3)
+
+
+def treemap_files_action(image, switch):
+    """Isolate and read the bright breadcrumb action in the dark fixture."""
+    left = max(0, int(switch["left"]) - 24)
+    top = int(switch["top"]) + 20
+    width, height = 800, 65
+    data = run("convert", str(image), "-crop", f"{width}x{height}+{left}+{top}",
+               "+repage", "-depth", "8", "rgb:-", capture_output=True).stdout
+    if len(data) != width * height * 3:
+        raise RuntimeError("Unexpected breadcrumb crop geometry")
+    # The primary action fill spans at least 90 pixels; OCR the individual
+    # control instead of trying to read light and dark controls as one line.
+    choices = []
+    for y in range(height):
+        row = data[y * width * 3:(y + 1) * width * 3]
+        for m in re.finditer(rb"(?:\xe8\xe8\xe8){90,180}", row):
+            if m.start() % 3 == 0 and m.end() % 3 == 0:
+                choices.append((m.end() - m.start(), m.start() // 3, m.end() // 3, y))
+    if not choices:
+        raise RuntimeError("Could not locate a bright primary breadcrumb action")
+    _, start, end, _ = max(choices)
+    x = left + start
+    crop = image.with_name("treemap-breadcrumb-ocr.png")
+    run("convert", str(image), "-crop", f"{end-start}x{height}+{x}+{top}", "+repage",
+        "-colorspace", "Gray", "-normalize", "-resize", "300%", str(crop))
+    words = image_words(crop)
+    if not all(find(words, token) for token in ("view", "files", "here")):
+        raise RuntimeError("The bright breadcrumb control was not View files here")
+    return x + (end - start) // 2, top + height // 2
+
+
 def subfolder_word(rows):
     # Small neighboring words can be joined by sparse OCR. Accept only the
     # switch's exact distinctive label, with its actual adjacent words.
@@ -429,6 +473,10 @@ def main():
             "LIBGL_ALWAYS_SOFTWARE": "1",
         }
         env.pop("WAYLAND_DISPLAY", None)
+        if args.treemap_only:
+            config = temp / "config" / "pira"
+            config.mkdir(parents=True)
+            (config / "appearance.json").write_text('{"theme_mode":"dark","motion":false}')
         image = temp / "screen.png"
         with (temp / "desktop.log").open("w+") as log:
             app = subprocess.Popen([str(args.binary.resolve()), str(root)], env=env,
@@ -454,16 +502,17 @@ def main():
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     click(window, wait_for(window, image, "Treemap", scroll=True,
                                            region=lambda row: int(row["left"]) > 185))
-                    wait_for(window, image, "Rectangle")
-                    click(window, wait_for(window, image, "Atlas", region=lambda row:
-                                           185 < int(row["left"]) < 560))
+                    footer = wait_for(window, image, "Rectangle")
+                    x, y = treemap_tile(image, footer)
+                    run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
                     wait_for(window, image, "below")
                     save_frame(image, args.screenshots, "treemap-drilled-scope")
-                    click(window, wait_for(window, image, "Rings", region=lambda row:
-                                           int(row["left"]) > 185))
+                    switch = wait_for(window, image, "Rings", region=lambda row:
+                                      int(row["left"]) > 185)
+                    click(window, switch)
                     wait_for(window, image, "outer")
-                    click(window, wait_for(window, image, "View", region=lambda row:
-                                           int(row["left"]) > 185))
+                    x, y = treemap_files_action(image, switch)
+                    run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
                     wait_for(window, image, "Beacon.txt", absent="South.txt")
                     print("Treemap opens Atlas and mode switching preserves the indexed scope.", flush=True)
                 elif args.properties_only:
