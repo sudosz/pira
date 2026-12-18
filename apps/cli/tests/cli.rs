@@ -1227,6 +1227,41 @@ fn cli_organizer_batch_round_trips_exact_names_and_never_overwrites() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cli_duplicate_discovery_preserves_access_times_and_collapses_aliases() {
+    use std::{fs::FileTimes, time::SystemTime};
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let first = root.join("first");
+    let second = root.join("copy");
+    let alias = root.join("another-name");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+    for name in [&first, &second] {
+        let mut file = fs::File::create(name).unwrap();
+        std::io::Write::write_all(&mut file, b"fixture content").unwrap();
+        file.set_times(FileTimes::new().set_accessed(old)).unwrap();
+    }
+    fs::hard_link(&first, &alias).unwrap();
+    let outcome = json(run(&["duplicates", path(root)]));
+    assert_eq!(outcome["scan_complete"], true);
+    assert!(outcome["errors"].as_array().unwrap().is_empty());
+    let groups = outcome["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    let names = groups[0]["paths"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(names.iter().any(|name| name.as_str() == second.to_str()));
+    assert!(
+        names
+            .iter()
+            .any(|name| name.as_str() == first.to_str() || name.as_str() == alias.to_str())
+    );
+    for name in [&first, &second, &alias] {
+        assert_eq!(fs::metadata(name).unwrap().accessed().unwrap(), old);
+    }
+    assert_eq!(fs::read_dir(root).unwrap().count(), 3);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn cli_keeper_review_requires_selected_exact_live_bytes_from_candidate_group() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

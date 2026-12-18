@@ -303,6 +303,12 @@ pira clean /path/to/folder --dry-run
 pira compare /path/to/first /path/to/second
 ```
 
+On Linux, duplicate discovery reads regular local files within the selected
+filesystem without updating their access times. If it cannot make that read,
+Pira reports partial coverage instead of silently opting into a less restricted
+read. Multiple names for one inode count as one candidate. Matching
+fingerprints do not authorize deletion.
+
 Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
 
 Run `pira --help` for all commands. See [optional tools and safety](docs/optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
