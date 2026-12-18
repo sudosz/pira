@@ -1,11 +1,12 @@
 use super::{Palette, action, explorer_name_cell, file_row_with_name, label, overview_files};
 use crate::{table_order, workspace::Workspace};
 use gpui::{
-    Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Role, ScrollHandle,
-    Toggled, canvas, div, fill, point, prelude::*, px, rgb, size,
+    Bounds, Context, DispatchPhase, Div, HitboxBehavior, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, Toggled, canvas, div, fill, point,
+    prelude::*, px, rgb, size,
 };
 use pira_core::scan::Entry;
-use std::collections::BTreeSet;
+use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 const SELECTION_LIMIT: usize = 4096;
 pub(super) const RAIL_WIDTH: f32 = 12.;
@@ -241,40 +242,57 @@ fn scrollbar_geometry(height: Pixels, maximum: Pixels, offset: Pixels) -> Option
     Some(((height - grip) * progress, grip))
 }
 
-fn seek(handle: &ScrollHandle, y: Pixels, window: &mut gpui::Window) {
-    let viewport = handle.bounds();
+fn thumb_grab(y: Pixels, top: Pixels, grip: Pixels) -> (Pixels, bool) {
+    let within = (top..top + grip).contains(&y);
+    (if within { y - top } else { grip / 2. }, within)
+}
+
+fn scroll_offset(height: Pixels, max: Pixels, grip: Pixels, target: Pixels) -> Option<Pixels> {
+    let travel = height - grip;
+    (travel > px(0.) && max > px(0.)).then(|| -max * (target / travel).clamp(0., 1.))
+}
+
+fn seek(
+    handle: &ScrollHandle,
+    bounds: Bounds<Pixels>,
+    y: Pixels,
+    grab: Pixels,
+    window: &mut gpui::Window,
+) {
     let max = handle.max_offset().y;
-    let Some((_, grip)) = scrollbar_geometry(viewport.size.height, max, handle.offset().y) else {
+    let Some((_, grip)) = scrollbar_geometry(bounds.size.height, max, handle.offset().y) else {
         return;
     };
-    let travel = viewport.size.height - grip;
-    if travel > px(0.) {
-        let fraction = ((y - viewport.origin.y - grip / 2.) / travel).clamp(0., 1.);
-        handle.set_offset(point(handle.offset().x, -max * fraction));
+    if let Some(offset) = scroll_offset(bounds.size.height, max, grip, y - bounds.origin.y - grab)
+        && offset != handle.offset().y
+    {
+        handle.set_offset(point(handle.offset().x, offset));
         window.refresh();
     }
 }
 
 pub(super) fn scrollbar(handle: ScrollHandle, p: Palette) -> impl IntoElement {
-    let clicking = handle.clone();
-    let dragging = handle.clone();
     div()
         .id("files-scrollbar")
         .flex_none()
         .w(px(RAIL_WIDTH))
         .h_full()
-        .on_mouse_down(MouseButton::Left, move |event, window, _| {
-            seek(&clicking, event.position.y, window)
-        })
-        .on_mouse_move(move |event: &MouseMoveEvent, window, _| {
-            if event.dragging() {
-                seek(&dragging, event.position.y, window);
-            }
-        })
         .child(
             canvas(
-                |_, _, _| (),
-                move |bounds, (), window, _| {
+                |bounds, window, cx| {
+                    let state = window.use_keyed_state("thumb-grab", cx, |_, _| {
+                        Rc::new(Cell::new(None::<Pixels>))
+                    });
+                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                    (state.read(cx).clone(), hitbox)
+                },
+                move |bounds, (grab, hitbox), window, _| {
+                    let dragging = grab.clone();
+                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                            grab.set(None);
+                        }
+                    });
                     let Some((top, grip)) = scrollbar_geometry(
                         bounds.size.height,
                         handle.max_offset().y,
@@ -282,6 +300,32 @@ pub(super) fn scrollbar(handle: ScrollHandle, p: Palette) -> impl IntoElement {
                     ) else {
                         return;
                     };
+                    let clicking = dragging.clone();
+                    let scroll = handle.clone();
+                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && event.button == MouseButton::Left
+                            && hitbox.is_hovered(window)
+                        {
+                            let (offset, inside) =
+                                thumb_grab(event.position.y - bounds.origin.y, top, grip);
+                            clicking.set(Some(offset));
+                            if !inside {
+                                seek(&scroll, bounds, event.position.y, offset, window);
+                            }
+                            cx.stop_propagation();
+                        }
+                    });
+                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                        if phase != DispatchPhase::Capture {
+                            return;
+                        }
+                        if event.pressed_button != Some(MouseButton::Left) {
+                            dragging.set(None);
+                        } else if let Some(offset) = dragging.get() {
+                            seek(&handle, bounds, event.position.y, offset, window);
+                        }
+                    });
                     let x = bounds.origin.x + px(3.);
                     window.paint_quad(fill(
                         Bounds::new(point(x, bounds.origin.y), size(px(6.), bounds.size.height)),
@@ -311,6 +355,25 @@ mod tests {
         assert_eq!(s.items, [9, 24].into());
         s.range(1, |i| [12, 17, 24, 87, 9].get(i).copied());
         assert_eq!(s.items, [17, 24, 87].into());
+    }
+
+    #[test]
+    fn grabbing_the_thumb_edge_preserves_the_view_until_dragging() {
+        let (height, max, initial) = (px(100.), px(900.), px(-450.));
+        let (top, grip) = scrollbar_geometry(height, max, initial).unwrap();
+        let pointer = top + px(3.);
+        let (grab, inside) = thumb_grab(pointer, top, grip);
+        assert!(inside);
+        assert_eq!(grab, px(3.));
+        assert_eq!(
+            scroll_offset(height, max, grip, pointer - grab),
+            Some(initial)
+        );
+        assert!(scroll_offset(height, max, grip, pointer - grab + px(5.)).unwrap() < initial);
+        let (grab, inside) = thumb_grab(px(99.), top, grip);
+        assert!(!inside);
+        assert_eq!(grab, grip / 2.);
+        assert_eq!(scroll_offset(height, max, grip, px(99.) - grab), Some(-max));
     }
 
     #[test]
