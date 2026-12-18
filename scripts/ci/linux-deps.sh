@@ -13,7 +13,7 @@ case "${1:-native}" in
   platform) packages=("${build[@]}" "${smoke[@]}" mesa-vulkan-drivers restic) ;;
   package) packages=("${build[@]}") ;;
   explorer) packages=(imagemagick tesseract-ocr xclip) ;;
-  transfer-verify) packages=(imagemagick tesseract-ocr dbus-daemon python3-gi) ;;
+  transfer-verify) packages=(imagemagick tesseract-ocr dbus-daemon python3-gi gir1.2-atspi-2.0) ;;
   consumer)
     dir=${2:?pass the verified artifact directory}
     shopt -s nullglob

@@ -88,6 +88,10 @@ jobs:
               echo 'First-run sample, keyboard Help or Skip did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop; then
+              echo 'Desktop accessibility navigation did not pass.'
+              outcome=1
+            fi
             exit "$outcome"
       - store_artifacts:
           path: /tmp/pira-smoke-artifacts
