@@ -78,6 +78,11 @@ jobs:
               echo 'Transfer Cut and undo did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-transfer-verify-linux.py target/debug/pira-desktop \
+                --report --screenshots /tmp/pira-smoke-artifacts/transfer-report; then
+              echo 'Transfer private report did not pass.'
+              outcome=1
+            fi
             exit "$outcome"
       - store_artifacts:
           path: /tmp/pira-smoke-artifacts

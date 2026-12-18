@@ -64,7 +64,7 @@ def managed_process(command, log):
                     process.wait(timeout=4)
 
 
-def serve_portal(root, cut):
+def serve_portal(root, mode):
     from gi.repository import Gio, GLib
 
     conn = Gio.bus_get_sync(Gio.BusType.SESSION, None)
@@ -75,18 +75,40 @@ def serve_portal(root, cut):
         <arg type="s" direction="in"/><arg type="s" direction="in"/>
         <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
       </method>
+      <method name="SaveFile">
+        <arg type="s" direction="in"/><arg type="s" direction="in"/>
+        <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/>
+      </method>
     </interface></node>
     """)
-    picks = iter(CUT_PICKS if cut else [(title, path, False) for title, path in PICKS])
+    cut = mode == "cut"
+    report = mode == "report"
+    if report:
+        fixture_picks = [
+            ("OpenFile", "Add files to copy", ["first.txt", "equal.txt"], False, True),
+            ("OpenFile", "Choose destination folder", ["target"], True, False),
+            ("SaveFile", None, ["report.json"], False, False),
+        ]
+    else:
+        fixture_picks = [("OpenFile", title, [path], directory, False)
+                         for title, path, directory in
+                         (CUT_PICKS if cut else [(title, path, False) for title, path in PICKS])]
+    picks = iter(fixture_picks)
 
     def request(connection, sender, _path, _interface, method, parameters, invocation):
         _parent, title, options = parameters.unpack()
         expected = next(picks, None)
         token = options.get("handle_token", "")
         accept = options.get("accept_label")
-        if (method != "OpenFile" or title not in (("Open File", "Open Folder") if cut else ("Open File",)) or expected is None
-                or bool(options.get("directory", False)) != expected[2]
-                or options.get("multiple", False) or accept != expected[0] or not re.fullmatch("[A-Za-z0-9_]{1,128}", token)):
+        valid = expected is not None and method == expected[0] and re.fullmatch("[A-Za-z0-9_]{1,128}", token)
+        if valid and method == "OpenFile":
+            valid = (title == ("Open Folder" if expected[3] else "Open File")
+                     and bool(options.get("directory", False)) == expected[3]
+                     and bool(options.get("multiple", False)) == expected[4]
+                     and accept == expected[1])
+        elif valid:
+            valid = title == "Save File" and options.get("current_name") == "pira-transfer-report.json"
+        if not valid:
             print(f"Unexpected FileChooser request: {title!r}, {options!r}", flush=True)
             invocation.return_dbus_error(
                 "org.freedesktop.portal.Error.Failed", "Unexpected fixture picker request"
@@ -97,13 +119,16 @@ def serve_portal(root, cut):
         invocation.return_value(GLib.Variant("(o)", (response_path,)))
 
         def deliver():
-            uri = (root / "fixtures" / expected[1]).as_uri()
+            uris = [(root / "fixtures" / name).as_uri() for name in expected[2]]
             connection.emit_signal(
                 sender, response_path, "org.freedesktop.portal.Request", "Response",
-                GLib.Variant("(ua{sv})", (0, {"uris": GLib.Variant("as", [uri])})),
+                GLib.Variant("(ua{sv})", (0, {"uris": GLib.Variant("as", uris)})),
             )
             with (root / "picks.jsonl").open("a") as out:
-                print(json.dumps(expected if cut else expected[:2]), file=out)
+                chosen = expected[0] if report else (
+                    (expected[1], expected[2][0], expected[3]) if cut else (expected[1], expected[2][0])
+                )
+                print(json.dumps(chosen), file=out)
             return GLib.SOURCE_REMOVE
 
         GLib.timeout_add(120, deliver)
@@ -328,16 +353,18 @@ def fixture_state(directory):
     return result
 
 
-def exercise(binary, root, screenshots, cut):
+def exercise(binary, root, screenshots, cut, report):
     script = Path(__file__).resolve()
     fixtures = root / "fixtures"
     fixtures.mkdir(mode=0o700)
-    if cut:
+    if cut or report:
         (fixtures / "target").mkdir(mode=0o700)
+    if report:
+        (fixtures / "target" / "equal.txt").write_bytes(b"untouched existing destination")
     for name, contents in FIXTURES.items():
         (fixtures / name).write_bytes(contents)
-    before = None if cut else fixture_state(fixtures)
-    with managed_process([sys.executable, str(script), "--portal", str(root), "cut" if cut else "verify"],
+    before = None if cut or report else fixture_state(fixtures)
+    with managed_process([sys.executable, str(script), "--portal", str(root), "cut" if cut else "report" if report else "verify"],
                          root / "portal.log") as portal:
         wait_until(lambda: (root / "portal-ready").exists() or portal.poll() is not None,
                    "The test portal did not start")
@@ -362,6 +389,9 @@ def exercise(binary, root, screenshots, cut):
             try:
                 if cut:
                     exercise_cut(screen, fixtures, root, screenshots)
+                    return
+                if report:
+                    exercise_report(screen, fixtures, root, screenshots)
                     return
                 screen.want("Verify only", click=True)
                 screen.want("First file")
@@ -393,7 +423,7 @@ def exercise(binary, root, screenshots, cut):
                 if screenshots and screen.image.is_file():
                     # Only the most recent successful capture of the private
                     # synthetic window, never a host desktop or OCR derivative.
-                    shutil.copyfile(screen.image, screenshots / ("cut-last.png" if cut else "verify-last.png"))
+                    shutil.copyfile(screen.image, screenshots / ("cut-last.png" if cut else "report-last.png" if report else "verify-last.png"))
                 raise
     print("Native Verify-only: match and same-size difference, old result cleared, fixture unchanged.")
 
@@ -435,15 +465,49 @@ def exercise_cut(screen, fixtures, root, screenshots):
     print("Native Cut: read-only review, receipt-backed move, explicit undo, same inode and bytes.")
 
 
+def exercise_report(screen, fixtures, root, screenshots):
+    screen.want("Add files", click=True)
+    screen.want("Choose destination", click=True)
+    screen.want("Review copy", click=True, primary_footer=True)
+    screen.want("Copy verify", click=True, primary_footer=True)
+    screen.want("Transfer incomplete")
+    screen.want("Save private report", click=True)
+    screen.want("Private transfer report saved")
+    path = fixtures / "report.json"
+    if path.lstat().st_mode & 0o777 != 0o600:
+        raise RuntimeError("The report did not have a private owner-only mode")
+    outcome = json.loads(path.read_bytes())
+    rows = {Path(os.fsdecode(bytes.fromhex(item["source"]))).name: item
+            for item in outcome["files"]}
+    if (outcome["kind"] != "pira-transfer-report" or set(rows) != {"first.txt", "equal.txt"}
+            or rows["first.txt"]["status"] != "copied"
+            or rows["first.txt"]["verified_blake3"] != "644a9bc57c6063e2ba4028fa73ed585170ae7db8ac7723d32be49c021a0225f5"
+            or rows["equal.txt"]["status"] != "destination_exists"
+            or rows["equal.txt"]["verified_blake3"] is not None):
+        raise RuntimeError("The exported report did not distinguish verified copy from conflict")
+    if ((fixtures / "target" / "first.txt").read_bytes() != b"alpha"
+            or (fixtures / "target" / "equal.txt").read_bytes() != b"untouched existing destination"
+            or any((fixtures / name).read_bytes() != value for name, value in FIXTURES.items())):
+        raise RuntimeError("The copy modified an existing destination or source")
+    prompts = [json.loads(row) for row in (root / "picks.jsonl").read_text().splitlines()]
+    if prompts != ["OpenFile", "OpenFile", "SaveFile"]:
+        raise RuntimeError(f"Unexpected report picker sequence: {prompts!r}")
+    if screenshots:
+        shutil.copyfile(screen.image, screenshots / "report-private-saved.png")
+    print("Native copy conflict and private result export passed.", flush=True)
+
+
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut"):
-        serve_portal(Path(sys.argv[2]), sys.argv[3] == "cut")
+    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut", "report"):
+        serve_portal(Path(sys.argv[2]), sys.argv[3])
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--screenshots", type=Path, help="Create a new directory for fixture images")
     parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--cut", action="store_true", help="Exercise explicit Cut and undo instead of Verify")
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--cut", action="store_true", help="Exercise explicit Cut and undo instead of Verify")
+    modes.add_argument("--report", action="store_true", help="Exercise private copy result export")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     if args.inside is not None:
@@ -453,7 +517,7 @@ def main():
                 or not re.fullmatch(r":\d+(?:\.\d+)?", os.environ.get("DISPLAY", ""))
                 or not os.environ.get("DBUS_SESSION_BUS_ADDRESS")):
             parser.error("internal runner requires its private X11 and D-Bus session")
-        exercise(binary, root, args.screenshots, args.cut)
+        exercise(binary, root, args.screenshots, args.cut, args.report)
         return
     screenshots = args.screenshots.resolve() if args.screenshots else None
     if screenshots:
@@ -482,6 +546,8 @@ def main():
             command.extend(("--screenshots", str(screenshots)))
         if args.cut:
             command.append("--cut")
+        elif args.report:
+            command.append("--report")
         with subprocess.Popen(command, env=env, start_new_session=True) as process:
             try:
                 status = process.wait(timeout=115)

@@ -551,6 +551,10 @@ def main():
                     else:
                         raise RuntimeError("Cleanup did not copy the exact approved fixture path")
                     print("Cleanup shows only the recognized fixture and copies its exact path.", flush=True)
+                    click(window, wait_for(window, image, "Inspect", region=lambda row: int(row["left"]) > 185))
+                    wait_for(window, image, "allocated", region=lambda row: int(row["left"]) > 185)
+                    wait_for(window, image, "filesystem", region=lambda row: int(row["left"]) > 185)
+                    save_frame(image, args.screenshots, "cleanup-space-inspected")
                     click(window, wait_for(window, image, "Overview", region=lambda row: int(row["left"]) < 165))
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     # Folder exploration is the first Overview panel; the
