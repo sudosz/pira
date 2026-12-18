@@ -15,7 +15,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     let mut card = panel(p)
         .child(heading("Cleanup suggestions", p))
         .child(label(
-            "Read-only. Sizes show file contents, not space you can reclaim.",
+            "Read-only review of recognized build and package artifacts. Browser data is not suggested.",
             p.muted,
         ));
     if !plan.scan_complete {
@@ -31,7 +31,10 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         ));
     }
     if group.count == 0 {
-        return card.child(label("No suggestions in the scanned files.", p.muted));
+        return card.child(label(
+            "No recognized cleanup artifacts in the scanned files.",
+            p.muted,
+        ));
     }
     card =
         card.child(
@@ -82,7 +85,9 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         );
     card = card.child(label(
         format!(
-            "{} of file contents · largest first",
+            "Showing {} of {} · largest first · {} in file contents (not guaranteed recoverable)",
+            group.rows.len(),
+            group.count,
             human_bytes(group.bytes)
         ),
         p.text,

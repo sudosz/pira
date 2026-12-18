@@ -31,8 +31,10 @@ fn cli_clean_category_narrows_hints_without_suggesting_loose_temporary_files() {
     let fixture = [
         (".cache/hint.TMP", "temporary"),
         (".cache/keep.txt", "document"),
+        (".cache/ms-playwright/chromium/chrome", "browser"),
         ("package/Cargo.toml", "[package]"),
-        ("package/target/debug/hint.tmp", "build temporary"),
+        ("package/target/debug/deps/module.d", "dependency record"),
+        ("package/target/debug/hint.tmp", "unrecognized"),
         ("outside.tmp", "not a candidate"),
         (".cache/.pira-organizer/receipt.tmp", "recovery"),
     ];
@@ -41,27 +43,29 @@ fn cli_clean_category_narrows_hints_without_suggesting_loose_temporary_files() {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, bytes).unwrap();
     }
-    let report = json(run(&["clean", path(root), "--category", "temporary"]));
-    assert_eq!(report["candidate_logical_bytes"], 24);
-    assert_eq!(report["candidates"].as_array().unwrap().len(), 2);
+    let temporary = json(run(&["clean", path(root), "--category", "temporary"]));
+    assert_eq!(temporary["candidate_logical_bytes"], 0);
+    assert!(temporary["candidates"].as_array().unwrap().is_empty());
+    let generic_cache = json(run(&["clean", path(root), "--kind", "cache-directory"]));
+    assert!(generic_cache["candidates"].as_array().unwrap().is_empty());
     let filtered = json(run(&[
         "clean",
         path(root),
         "--dry-run",
         "--category",
-        "temporary",
+        "other",
         "--kind",
-        "cache-directory",
+        "cargo",
     ]));
     assert_eq!(filtered["executable"], false);
-    assert_eq!(filtered["candidate_logical_bytes"], 9);
+    assert_eq!(filtered["candidate_logical_bytes"], 17);
     let rows = filtered["candidates"].as_array().unwrap();
     assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0]["file_category"], "temporary");
-    assert_eq!(rows[0]["kind"], "cache_directory");
+    assert_eq!(rows[0]["file_category"], "other");
+    assert_eq!(rows[0]["kind"], "cargo");
     assert_eq!(rows[0]["selected"], false);
     assert_eq!(rows[0]["risk"], "unverified");
-    assert!(rows[0]["path"].as_str().unwrap().ends_with("hint.TMP"));
+    assert!(rows[0]["path"].as_str().unwrap().ends_with("module.d"));
     for (name, bytes) in fixture {
         assert_eq!(fs::read(root.join(name)).unwrap(), bytes.as_bytes());
     }
@@ -241,9 +245,13 @@ fn cli_clean_filters_cache_hints_and_preserves_every_file() {
         ("pkg/__pycache__/module.cpython-312.pyc", "bytecode"),
         ("pkg/__pycache__/notes.txt", "not bytecode"),
         ("pkg/external.pyc", "not a cache directory"),
-        (".npm/_cacache/content-v2/sha512/ab/data", "npm data"),
+        (
+            ".npm/_cacache/content-v2/sha1/ab/cd/0123456789abcdef0123456789abcdef0123",
+            "npm data",
+        ),
+        (".npm/_cacache/content-v2/sha512/ab/data", "npm lookalike"),
         (".npm/_cacache/index-v5/ab/index", "npm index"),
-        ("ignored/__pycache__/ignored.pyc", "excluded"),
+        ("ignored/__pycache__/ignored.cpython-312.pyc", "excluded"),
         (".cache", "ordinary file"),
     ];
     for (name, content) in files {

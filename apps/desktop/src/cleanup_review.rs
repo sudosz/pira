@@ -3,22 +3,14 @@ use pira_core::plan::{CandidateKind, CleanupPlan};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const LIMIT: usize = 50;
-pub const FILTERS: [&str; 6] = [
-    "All suggestions",
-    "Cargo",
-    "Python",
-    "npm",
-    "Firefox",
-    "Other cache",
-];
+pub const FILTERS: [&str; 4] = ["All suggestions", "Cargo", "CPython", "npm"];
 
-fn group(kind: CandidateKind) -> usize {
+fn group(kind: CandidateKind) -> Option<usize> {
     match kind {
-        CandidateKind::Cargo => 1,
-        CandidateKind::PythonBytecode => 2,
-        CandidateKind::NpmContent => 3,
-        CandidateKind::FirefoxHttp => 4,
-        CandidateKind::CacheDirectory => 5,
+        CandidateKind::Cargo => Some(1),
+        CandidateKind::PythonBytecode => Some(2),
+        CandidateKind::NpmContent => Some(3),
+        CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => None,
     }
 }
 
@@ -43,7 +35,10 @@ impl CleanupReview {
         let mut groups = std::array::from_fn(|_| Group::default());
         let mut heaps: [BinaryHeap<_>; FILTERS.len()] = std::array::from_fn(|_| BinaryHeap::new());
         for (index, item) in plan.candidates.iter().enumerate() {
-            for bucket in [0, group(item.kind)] {
+            let Some(bucket) = group(item.kind) else {
+                continue;
+            };
+            for bucket in [0, bucket] {
                 let group = &mut groups[bucket];
                 group.count += 1;
                 group.bytes = group.bytes.saturating_add(item.logical_bytes);
@@ -104,7 +99,7 @@ mod tests {
             .map(|index| Candidate {
                 path: format!("/fixture/{index}").into(),
                 logical_bytes: index,
-                kind: CandidateKind::FirefoxHttp,
+                kind: CandidateKind::NpmContent,
                 file_category: Category::Other,
                 reason: "fixture only",
                 risk: "unverified",
@@ -120,9 +115,19 @@ mod tests {
             risk: "unverified",
             selected: false,
         });
+        // Even an explicit CLI-only browser candidate is never shown by the desktop.
+        candidates.push(Candidate {
+            path: "/fixture/browser".into(),
+            logical_bytes: 999,
+            kind: CandidateKind::FirefoxHttp,
+            file_category: Category::Other,
+            reason: "fixture only",
+            risk: "unverified",
+            selected: false,
+        });
         let mut review = CleanupReview::new(CleanupPlan {
             root: "/fixture".into(),
-            candidate_logical_bytes: (0..55).sum::<u64>() + 99,
+            candidate_logical_bytes: (0..55).sum::<u64>() + 1098,
             candidates,
             executable: false,
             scan_complete: false,
@@ -130,15 +135,15 @@ mod tests {
         });
         assert_eq!(review.groups[0].count, 56);
         assert_eq!(review.groups[0].rows[0], 55);
-        assert_eq!(review.groups[4].count, 55);
-        assert_eq!(review.groups[4].bytes, (0..55).sum::<u64>());
-        assert_eq!(review.groups[4].rows, (5..55).rev().collect::<Vec<_>>());
+        assert_eq!(review.groups[3].count, 55);
+        assert_eq!(review.groups[3].bytes, (0..55).sum::<u64>());
+        assert_eq!(review.groups[3].rows, (5..55).rev().collect::<Vec<_>>());
         assert!(!review.plan.scan_complete);
         assert_eq!(review.plan.excluded_directories, 2);
-        review.select(4);
+        review.select(3);
         review.select(1);
         review.select(usize::MAX);
-        assert_eq!(review.selected, 4);
+        assert_eq!(review.selected, 3);
         review.select(0);
         assert_eq!(review.selected, 0);
     }

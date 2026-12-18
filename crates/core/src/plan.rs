@@ -16,6 +16,7 @@ pub enum CandidateKind {
     PythonBytecode,
     NpmContent,
     FirefoxHttp,
+    /// Legacy filter retained for callers; arbitrary cache directories no longer yield candidates.
     CacheDirectory,
 }
 
@@ -79,6 +80,101 @@ fn is_recovery_directory(name: &OsStr) -> bool {
     name == QUARANTINE_DIR || name == RECOVERY_DIR || is_move_receipt_component(name)
 }
 
+// Only recognize CPython's conventional cache basename. A .pyc file copied or
+// renamed elsewhere is not evidence of a generated cache.
+fn python_bytecode(path: &Path) -> bool {
+    if path.parent().and_then(Path::file_name) != Some(OsStr::new("__pycache__")) {
+        return false;
+    }
+    let Some((base, tag)) = path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .and_then(|name| name.strip_suffix(".pyc"))
+        .and_then(|stem| stem.rsplit_once(".cpython-"))
+    else {
+        return false;
+    };
+    let version = tag
+        .strip_suffix(".opt-1")
+        .or_else(|| tag.strip_suffix(".opt-2"))
+        .unwrap_or(tag);
+    !base.is_empty()
+        && matches!(version.len(), 2 | 3)
+        && version.starts_with('3')
+        && version.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+// npm cacache splits a hex digest across two 2-character directories and
+// the remaining basename. Index files, package metadata and arbitrary content-
+// v2 children must not appear as suggestions.
+fn npm_content_entry(path: &Path) -> bool {
+    let mut parts = path.components().rev().map(|part| part.as_os_str());
+    let (Some(rest), Some(second), Some(first), Some(algorithm)) = (
+        parts.next().and_then(OsStr::to_str),
+        parts.next().and_then(OsStr::to_str),
+        parts.next().and_then(OsStr::to_str),
+        parts.next().and_then(OsStr::to_str),
+    ) else {
+        return false;
+    };
+    let digest_len = match algorithm {
+        "sha1" => 40,
+        "sha256" => 64,
+        "sha384" => 96,
+        "sha512" => 128,
+        _ => return false,
+    };
+    rest.len() == digest_len - 4
+        && first.len() == 2
+        && second.len() == 2
+        && [rest, second, first]
+            .iter()
+            .all(|part| part.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && parts.next() == Some(OsStr::new("content-v2"))
+        && parts.next() == Some(OsStr::new("_cacache"))
+        && parts.next() == Some(OsStr::new(".npm"))
+}
+
+fn cargo_project(path: &Path) -> Option<&Path> {
+    if path.extension()? != OsStr::new("d") || path.file_stem()?.is_empty() {
+        return None;
+    }
+    let mut profile = path.parent()?;
+    if profile.file_name()? == OsStr::new("deps") {
+        profile = profile.parent()?;
+    }
+    if !matches!(profile.file_name()?.to_str()?, "debug" | "release") {
+        return None;
+    }
+    let target = profile.parent()?;
+    if target.file_name()? == OsStr::new("target") {
+        target.parent()
+    } else {
+        None
+    }
+}
+
+// In particular, Playwright installs actual browser binaries under .cache.
+// Profiles and managed browsers stay outside the default review even when a
+// child resembles a build artifact. This affects suggestions, not scanning.
+fn is_browser_scope(name: &OsStr) -> bool {
+    name.to_str().is_some_and(|name| {
+        [
+            "ms-playwright",
+            "mozilla",
+            "firefox",
+            "google-chrome",
+            "chromium",
+            "bravesoftware",
+            "microsoft-edge",
+            "microsoft edge",
+            ".zen",
+        ]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+    })
+}
+
 fn propose_with_probe(
     scan: &Scan,
     filter: ProposalFilter,
@@ -92,24 +188,17 @@ fn propose_with_probe(
         scan_complete: !scan.truncated && !scan.cancelled && scan.error_count == 0,
         excluded_directories: scan.excluded_directories,
     };
-    // Cache hints only use names; preserve the scan root's cache context without
-    // rewalking its ancestors for every file. Never use it for Cargo probes.
-    let (mut root_cache, mut root_npm_content) = (false, false);
-    let (mut root_previous, mut root_penultimate) = (None, None);
-    for component in scan.root.components() {
+    // Firefox inspection is still available to an explicit CLI caller; it is
+    // not part of the default plan (including the desktop view).
+    let inspect_firefox = filter.kind == Some(CandidateKind::FirefoxHttp);
+    if scan.root.components().any(|component| {
         let name = component.as_os_str();
-        if is_recovery_directory(name) {
-            return plan;
-        }
-        root_cache |= name == ".cache";
-        root_npm_content |= root_penultimate == Some(OsStr::new(".npm"))
-            && root_previous == Some(OsStr::new("_cacache"))
-            && name == "content-v2";
-        root_penultimate = root_previous;
-        root_previous = Some(name);
+        is_recovery_directory(name) || (!inspect_firefox && is_browser_scope(name))
+    }) {
+        return plan;
     }
     let mut project_hints = HashMap::<&Path, bool>::new();
-    'entries: for entry in &scan.files {
+    for entry in &scan.files {
         if filter
             .file_category
             .is_some_and(|category| entry.category != category)
@@ -119,77 +208,49 @@ fn propose_with_probe(
         let Ok(relative) = entry.path.strip_prefix(&scan.root) else {
             continue;
         };
-        let (mut target, mut cache, mut npm_content) = (false, root_cache, root_npm_content);
-        let (mut previous, mut penultimate) = (root_previous, root_penultimate);
         let Some(parent) = relative.parent() else {
             continue;
         };
-        for component in parent.components() {
+        if parent.components().any(|component| {
             let name = component.as_os_str();
-            if is_recovery_directory(name) {
-                // Recovery files still occupy disk, but are never cleanup suggestions.
-                continue 'entries;
-            }
-            target |= name == "target";
-            cache |= name == ".cache";
-            npm_content |= penultimate == Some(OsStr::new(".npm"))
-                && previous == Some(OsStr::new("_cacache"))
-                && name == "content-v2";
-            penultimate = previous;
-            previous = Some(name);
+            is_recovery_directory(name) || (!inspect_firefox && is_browser_scope(name))
+        }) {
+            continue;
         }
-        let python_bytecode = entry.path.extension().is_some_and(|ext| ext == "pyc")
-            && entry
-                .path
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|name| name == "__pycache__");
-        let kind = if target {
-            CandidateKind::Cargo
-        } else if python_bytecode {
-            CandidateKind::PythonBytecode
-        } else if npm_content {
-            CandidateKind::NpmContent
-        } else if firefox_http_entry(&entry.path) {
-            CandidateKind::FirefoxHttp
-        } else if cache {
-            CandidateKind::CacheDirectory
+        let (kind, reason) = if inspect_firefox && firefox_http_entry(&entry.path) {
+            (
+                CandidateKind::FirefoxHttp,
+                "Possible Firefox HTTP entry; browser activity has not been checked",
+            )
+        } else if python_bytecode(&entry.path) {
+            (
+                CandidateKind::PythonBytecode,
+                "Possible CPython bytecode; source and active use have not been checked",
+            )
+        } else if npm_content_entry(&entry.path) {
+            (
+                CandidateKind::NpmContent,
+                "Possible npm content entry; package-manager activity has not been checked",
+            )
+        } else if let Some(project) = cargo_project(&entry.path) {
+            if filter.kind.is_some_and(|kind| kind != CandidateKind::Cargo)
+                || !project.starts_with(&scan.root)
+                || !*project_hints
+                    .entry(project)
+                    .or_insert_with(|| is_file(&project.join("Cargo.toml")))
+            {
+                continue;
+            }
+            (
+                CandidateKind::Cargo,
+                "Possible Cargo dependency record; active builds have not been checked",
+            )
         } else {
             continue;
         };
         if filter.kind.is_some_and(|selected| selected != kind) {
             continue;
         }
-        let reason = match kind {
-            CandidateKind::Cargo => {
-                let ancestor = entry
-                    .path
-                    .ancestors()
-                    .find(|p| p.file_name().is_some_and(|n| n == "target"));
-                let verified_hint = ancestor.and_then(Path::parent).is_some_and(|p| {
-                    p.starts_with(&scan.root)
-                        && *project_hints
-                            .entry(p)
-                            .or_insert_with(|| is_file(&p.join("Cargo.toml")))
-                });
-                if !verified_hint {
-                    continue;
-                }
-                "Possible Cargo build output; verify project configuration and active builds"
-            }
-            CandidateKind::PythonBytecode => {
-                "Possible Python bytecode cache; source and active use have not been checked"
-            }
-            CandidateKind::NpmContent => {
-                "Possible npm content cache; package-manager activity has not been checked"
-            }
-            CandidateKind::FirefoxHttp => {
-                "Possible Firefox HTTP cache entry; browser activity has not been checked"
-            }
-            CandidateKind::CacheDirectory => {
-                "Cache-directory hint; owner, purpose and active use must be verified"
-            }
-        };
         plan.candidate_logical_bytes = plan.candidate_logical_bytes.saturating_add(entry.bytes);
         plan.candidates.push(Candidate {
             path: entry.path.clone(),
@@ -211,30 +272,23 @@ mod tests {
     use std::{fs, sync::atomic::AtomicBool};
 
     #[test]
-    fn probes_each_project_once_and_keeps_nested_roots_separate() {
+    fn probes_each_in_scope_cargo_project_once_and_only_for_dependency_records() {
         let dir = tempfile::tempdir().unwrap();
         for path in [
-            "project/target",
-            "project/target/nested/target",
-            "project/target/debug/.pira-quarantine/receipt-id",
-            "other/target",
-            "project/.cache/.pira-organizer",
-        ] {
-            fs::create_dir_all(dir.path().join(path)).unwrap();
-        }
-        for path in [
             "project/Cargo.toml",
-            "project/target/a",
-            "project/target/b",
-            "project/target/nested/target/a",
+            "project/target/debug/crate.d",
+            "project/target/debug/deps/hash.d",
+            "project/target/release/crate.d",
             "project/target/debug/.pira-quarantine/receipt-id/payload",
-            "project/target/debug/.pira-quarantine/receipt-id/receipt.json",
-            "other/target/a",
-            "other/target/b",
-            "project/.cache/item",
-            "project/.cache/.pira-organizer/hold-payload",
+            "project/target/debug/db.sqlite",
+            "project/target/debug/runtime",
+            "project/target/other.d",
+            "other/target/debug/manifestless.d",
+            "arbitrary/.cache/item",
         ] {
-            fs::write(dir.path().join(path), b"one").unwrap();
+            let file = dir.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"one").unwrap();
         }
         let inventory = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
         let mut calls = Vec::new();
@@ -242,32 +296,74 @@ mod tests {
             calls.push(manifest.to_owned());
             manifest.is_file()
         });
-        assert_eq!(calls.len(), 3);
-        assert!(
-            inventory
-                .files
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls
                 .iter()
-                .any(|entry| entry.path.ends_with("payload"))
+                .filter(|path| path.ends_with("project/Cargo.toml"))
+                .count(),
+            1
         );
-        assert!(
-            inventory
-                .files
-                .iter()
-                .any(|entry| entry.path.ends_with("hold-payload"))
-        );
-        assert!(plan.candidates.iter().all(|candidate| {
-            !candidate
-                .path
-                .components()
-                .any(|part| is_recovery_directory(part.as_os_str()))
-        }));
-        calls.sort();
-        calls.dedup();
-        assert_eq!(calls.len(), 3);
         assert_eq!(plan.candidates.len(), 3);
         assert_eq!(plan.candidate_logical_bytes, 9);
         assert!(!plan.executable);
-        assert!(plan.candidates.iter().all(|c| !c.selected));
+        assert!(
+            plan.candidates
+                .iter()
+                .all(|c| !c.selected && c.kind == CandidateKind::Cargo)
+        );
+    }
+
+    #[test]
+    fn default_review_excludes_generic_cache_browsers_and_lookalikes_even_when_selected_as_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let hash = "0123456789ABCDEF0123456789ABCDEF01234567";
+        for leaf in [
+            ".cache/ms-playwright/chromium/chrome".to_owned(),
+            ".cache/ms-playwright/chromium/__pycache__/shim.cpython-312.pyc".to_owned(),
+            ".cache/copilot/node".to_owned(),
+            ".cache/cliphist/db".to_owned(),
+            ".cache/project/unverified.tmp".to_owned(),
+            ".cache/project/__pycache__/important.pyc".to_owned(),
+            ".npm/_cacache/content-v2/sha512/aa/bb/database.sqlite".to_owned(),
+            format!(".cache/mozilla/firefox/test.default/cache2/entries/{hash}"),
+        ] {
+            let file = dir.path().join(leaf);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, b"preserve").unwrap();
+            let local = scan(
+                file.parent().unwrap(),
+                &ScanOptions::default(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(propose(&local).candidates.is_empty());
+            assert_eq!(fs::read(file).unwrap(), b"preserve");
+        }
+        let full = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        assert_eq!(full.files.len(), 8);
+        assert!(propose(&full).candidates.is_empty());
+        assert!(
+            propose_filtered(
+                &full,
+                ProposalFilter {
+                    kind: Some(CandidateKind::CacheDirectory),
+                    ..ProposalFilter::default()
+                }
+            )
+            .candidates
+            .is_empty()
+        );
+        let firefox = propose_filtered(
+            &full,
+            ProposalFilter {
+                kind: Some(CandidateKind::FirefoxHttp),
+                ..ProposalFilter::default()
+            },
+        );
+        assert_eq!(firefox.candidates.len(), 1);
+        assert!(firefox.candidates[0].path.ends_with(hash));
+        assert!(!firefox.executable);
     }
 
     #[test]
@@ -275,9 +371,11 @@ mod tests {
         use crate::transfer::MOVE_RECEIPT_DIR;
 
         let temp = tempfile::tempdir().unwrap();
-        let control = temp.path().join("public/.cache/public.bin");
+        let control = temp
+            .path()
+            .join("public/__pycache__/public.cpython-312.pyc");
         fs::create_dir_all(control.parent().unwrap()).unwrap();
-        fs::write(&control, b"visible hint").unwrap();
+        fs::write(&control, b"fixture cache").unwrap();
 
         let namespaces = [
             MOVE_RECEIPT_DIR,
@@ -288,7 +386,7 @@ mod tests {
         for (index, namespace) in namespaces.into_iter().enumerate() {
             let journal = temp.path().join(index.to_string()).join(namespace);
             let nested = journal.join("inner");
-            let evidence = nested.join(".cache/evidence.bin");
+            let evidence = nested.join("__pycache__/evidence.cpython-312.pyc");
             fs::create_dir_all(evidence.parent().unwrap()).unwrap();
             fs::write(&evidence, b"private evidence").unwrap();
             for root in [&journal, &nested] {
@@ -313,7 +411,7 @@ mod tests {
         assert!(
             plan.candidates[0]
                 .path
-                .ends_with("public/.cache/public.bin")
+                .ends_with("public/__pycache__/public.cpython-312.pyc")
         );
     }
 
@@ -321,7 +419,6 @@ mod tests {
     fn selecting_cache_roots_directly_keeps_read_only_suggestions() {
         let temp = tempfile::tempdir().unwrap();
         let cases = [
-            (".cache", "nested/item", CandidateKind::CacheDirectory),
             (
                 "project/__pycache__",
                 "demo.cpython-312.pyc",
@@ -329,7 +426,7 @@ mod tests {
             ),
             (
                 ".npm/_cacache/content-v2",
-                "sha512/aa/entry",
+                "sha1/aa/bb/0123456789abcdef0123456789abcdef0123",
                 CandidateKind::NpmContent,
             ),
         ];
@@ -359,9 +456,9 @@ mod tests {
 
         let project = temp.path().join("cargo-project");
         let target = project.join("target");
-        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(target.join("debug")).unwrap();
         fs::write(project.join("Cargo.toml"), b"[package]").unwrap();
-        fs::write(target.join("build-output"), b"untouched").unwrap();
+        fs::write(target.join("debug/build-output.d"), b"untouched").unwrap();
         let inventory = scan(&target, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
         let plan = propose_with_probe(&inventory, ProposalFilter::default(), |_| {
             panic!("manifest outside the selected root must not be probed")

@@ -44,11 +44,15 @@ fn proposals_never_select_or_execute() {
     let d = tempdir().unwrap();
     fs::create_dir_all(d.path().join(".cache")).unwrap();
     fs::create_dir_all(d.path().join("target")).unwrap();
-    fs::write(d.path().join(".cache/a"), b"cache").unwrap();
+    fs::write(d.path().join(".cache/a"), b"unclassified").unwrap();
+    fs::create_dir(d.path().join("__pycache__")).unwrap();
+    let candidate = d.path().join("__pycache__/example.cpython-312.pyc");
+    fs::write(&candidate, b"fixture").unwrap();
     fs::write(d.path().join("target/b"), b"not a Rust project").unwrap();
     fs::write(d.path().join("important.tmp"), b"important").unwrap();
     let p = plan::propose(&scan_dir(d.path()));
     assert_eq!(p.candidates.len(), 1);
+    assert_eq!(p.candidates[0].path, candidate);
     assert!(!p.executable);
     assert!(!p.candidates[0].selected);
     assert!(d.path().join("important.tmp").exists());
