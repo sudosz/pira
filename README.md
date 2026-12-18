@@ -76,7 +76,11 @@ separate window. Use **Add files** and **Add folders** under **Source** to
 build one selection, then **Choose destination**. Choose **Review copy** before
 **Copy & verify**. Reviewed folders keep their hierarchy, including empty
 folders. Pira does not merge existing folders; if you cancel, folders already
-created may remain. Opening the window never starts a copy. Optional Linux
+created may remain. In a multi-file copy, **Pause after file** waits for
+the current file attempt to finish, including verification if it succeeds.
+**Resume** continues with the next file; **Cancel** also works while paused.
+A pause keeps the current job open, not a byte offset you can reopen later.
+Opening the window never starts a copy. Optional Linux
 file-manager actions pass selected paths into that
 same review flow; they do not replace your file manager’s usual Copy/Paste.
 

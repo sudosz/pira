@@ -24,6 +24,9 @@ use std::{
     time::Duration,
 };
 
+#[path = "transfer_pause.rs"]
+mod pause;
+
 #[cfg(target_os = "linux")]
 #[path = "transfer_cut_ui.rs"]
 mod cut_ui;
@@ -136,6 +139,8 @@ pub(crate) fn open(files: Vec<PathBuf>, fonts: bool, cx: &mut App) {
 
 struct Running {
     cancel: AtomicBool,
+    pause: pause::CopyPause,
+    files: usize,
     progress: Mutex<Option<CopyProgress>>,
 }
 
@@ -196,7 +201,7 @@ struct TransferWindow {
 impl Drop for TransferWindow {
     fn drop(&mut self) {
         if let Some(job) = &self.job {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.pause.cancel(&job.cancel);
         }
         if let Some(job) = &self.verify_job {
             job.store(true, Ordering::Relaxed);
@@ -571,6 +576,8 @@ impl TransferWindow {
         };
         let signal = Arc::new(Running {
             cancel: AtomicBool::new(false),
+            pause: pause::CopyPause::default(),
+            files: reviewed.file_count(),
             progress: Mutex::new(None),
         });
         self.job = Some(signal.clone());
@@ -582,6 +589,7 @@ impl TransferWindow {
                 if let Ok(mut latest) = runner.progress.lock() {
                     *latest = Some(progress);
                 }
+                runner.pause.checkpoint(progress, &runner.cancel);
             })
         });
         cx.spawn(async move |weak, cx| {
@@ -598,6 +606,7 @@ impl TransferWindow {
         // Progress is sampled, not rerendered per I/O chunk. All file operations
         // stay in the background executor on every platform.
         cx.spawn(async move |weak, cx| {
+            let mut last_pause = pause::PauseState::Running;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
@@ -607,6 +616,9 @@ impl TransferWindow {
                     .lock()
                     .ok()
                     .and_then(|mut latest| latest.take());
+                let pause = signal.pause.state();
+                let pause_changed = pause != last_pause;
+                last_pause = pause;
                 if !weak
                     .update(cx, |this, cx| {
                         if this
@@ -618,6 +630,8 @@ impl TransferWindow {
                         }
                         if let Some(next) = next {
                             this.progress = Some(next);
+                        }
+                        if next.is_some() || pause_changed {
                             cx.notify();
                         }
                         true
@@ -632,9 +646,18 @@ impl TransferWindow {
         cx.notify();
     }
 
+    fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        if let Some(job) = &self.job
+            && job.files > 1
+        {
+            job.pause.toggle(&job.cancel);
+            cx.notify();
+        }
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if let Some(job) = &self.job {
-            job.cancel.store(true, Ordering::Relaxed);
+            job.pause.cancel(&job.cancel);
         }
         if let Some(job) = &self.verify_job {
             job.store(true, Ordering::Relaxed);
@@ -774,6 +797,16 @@ impl Render for TransferWindow {
         let p = Palette::new(self.appearance.theme_mode.is_dark(window.appearance()));
         let running = self.job.as_ref();
         let cancelling = running.is_some_and(|job| job.cancel.load(Ordering::Relaxed));
+        let pause = running.map_or(pause::PauseState::Running, |job| job.pause.state());
+        let can_pause = running.is_some_and(|job| {
+            !cancelling
+                && job.files > 1
+                && (pause != pause::PauseState::Running
+                    || self
+                        .progress
+                        .is_none_or(|progress| progress.index + 1 < job.files))
+        });
+
         #[cfg(target_os = "linux")]
         let cut_content = self.cut_selected().then(|| self.cut_panel(p, cx));
         #[cfg(not(target_os = "linux"))]
@@ -893,7 +926,13 @@ impl Render for TransferWindow {
                             if cancelling {
                                 "Cancelling…".into()
                             } else {
-                                status
+                                match pause {
+                                    pause::PauseState::Running => status,
+                                    pause::PauseState::Requested => {
+                                        "Pause requested · finishing current file".into()
+                                    }
+                                    pause::PauseState::Paused => "Paused between files".into(),
+                                }
                             },
                             p.text,
                         ))
@@ -1218,6 +1257,20 @@ impl Render for TransferWindow {
                         #[cfg(target_os = "linux")]
                         let row = self.cut_footer(row, p, cx);
                         row
+                    })
+                    .when(can_pause, |row| {
+                        row.child(button(
+                            "transfer-pause",
+                            match pause {
+                                pause::PauseState::Running => "Pause after file",
+                                pause::PauseState::Requested => "Keep copying",
+                                pause::PauseState::Paused => "Resume",
+                            },
+                            p,
+                            false,
+                            |this, _, _, cx| this.toggle_pause(cx),
+                            cx,
+                        ))
                     })
                     .when(
                         (running.is_some() && !cancelling)
