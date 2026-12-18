@@ -102,6 +102,53 @@ def click(window, row, *, scale=1):
     run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
 
 
+def rail_thumb(image):
+    """Find the solid thumb and track at the right edge of the file pane."""
+    raw = run("convert", str(image), "-crop", "33x375+848+175",
+              "-depth", "8", "rgb:-", capture_output=True).stdout
+    if len(raw) != 33 * 375 * 3:
+        raise RuntimeError("Unexpected size for file rail observation")
+    for x in range(33):
+        for thumb, track in ((b"\x56\x56\x56", b"\xd7\xd6\xcf"),
+                             (b"\xb0\xb0\xb0", b"\x34\x34\x31")):
+            column = [raw[i:i+3] for i in range(x * 3, len(raw), 33 * 3)]
+            for top in (y for y, rgb in enumerate(column)
+                        if rgb == thumb and (not y or column[y-1] != thumb)):
+                end = top
+                while end < len(column) and column[end] == thumb:
+                    end += 1
+                if end - top >= 20 and column[end:end+8] == [track] * 8:
+                    return 848 + x, 175 + top
+    raise RuntimeError("Could not locate a solid thumb and track in Files")
+
+
+def check_rail_grab(window, image):
+    wait_for(window, image, "Anchor.txt")
+    x, top = rail_thumb(image)
+    run("xdotool", "mousemove", "--window", window, str(x), str(top + 3),
+        "mousedown", "1")
+    try:
+        if not find(words(window, image), "anchortxt"):
+            raise RuntimeError("Pressing the edge of the thumb jumped away before drag")
+        run("xdotool", "mousemove", "--window", window, str(x - 24), str(top + 70))
+        for _ in range(8):
+            rows = words(window, image)
+            if not find(rows, "anchortxt") and any(
+                normalize(row["text"] or "").startswith("scrollrow") for row in rows
+            ):
+                break
+        else:
+            raise RuntimeError("Scrollbar drag stopped when the pointer left the rail")
+    finally:
+        run("xdotool", "mouseup", "1")
+    run("xdotool", "mousemove", "--window", window, str(x), str(top + 3))
+    if find(words(window, image), "anchortxt"):
+        raise RuntimeError("Scrollbar followed pointer after an off-rail release")
+    run("xdotool", "click", "1")
+    wait_for(window, image, "Anchor.txt")
+    print("Off-center thumb grab, off-rail drag and release passed.", flush=True)
+
+
 def check_page_scroll(window, image):
     def title(row):
         return (185 < int(row["left"]) < 570
@@ -217,6 +264,7 @@ def check_page_scroll(window, image):
     run("xdotool", "mousemove", "--window", window, "868", str(int(first["top"]) - 8), "click", "1")
     wait_for(window, image, "Anchor.txt")
     print("Scrollbar returned to the top.", flush=True)
+    check_rail_grab(window, image)
 
     # Leave the pointer over one row region for both directions and for
     # additional upward events at the upper boundary.
