@@ -4,7 +4,7 @@ members = ["crates/core", "apps/cli", "apps/desktop"]
 default-members = ["crates/core", "apps/cli"]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/sudosz/pira"

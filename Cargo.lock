@@ -3878,7 +3878,7 @@ dependencies = [
 
 [[package]]
 name = "pira-cli"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "clap",
  "pira-core",
@@ -3888,7 +3888,7 @@ dependencies = [
 
 [[package]]
 name = "pira-core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "blake3",
  "caseless",
@@ -3907,7 +3907,7 @@ dependencies = [
 
 [[package]]
 name = "pira-desktop"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "dirs",
  "gpui",
