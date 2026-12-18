@@ -68,7 +68,7 @@ its AWS public mirror.
 The normal alpha rehearsal does not claim an upgrade: all current CI packages have the same Debian version. For a newer candidate, use an authentic, independently verified older amd64 Pira `.deb` and its trusted SHA-256. Do not repack a candidate under a lower version.
 
 - Inspect the pair without installing: `bash scripts/ci/verify-linux-upgrade.sh review BASELINE_DEB BASELINE_SHA256 CANDIDATE_DIR FULL_COMMIT_SHA` from the candidate checkout.
-- Run the same command with `accept` only as root in a fresh disposable Ubuntu 24.04 amd64 container, with `PIRA_TEST_DISPOSABLE=1`. This uses APT to install the baseline and replace it in place, verifies the exact installed files and launches each version as an unprivileged test user. It checks that synthetic preferences survive the upgrade and purge.
+- Run the same command with `accept` only as root in a fresh disposable Ubuntu 24.04 amd64 container, with `PIRA_TEST_DISPOSABLE=1`. This uses APT to install the baseline and replace it in place, verifies the exact installed files and launches each version as an unprivileged test user. It launches both versions with separate legacy Light/reduced-motion and explicit System/reduced-motion fixtures, verifying both preference files stay byte-for-byte unchanged through upgrade and purge.
 
 The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing.
 

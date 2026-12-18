@@ -63,8 +63,8 @@ done
 umask 077
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/packages" "$work/user"
-chown nobody:nogroup "$work/user"
+mkdir "$work/packages" "$work/legacy-user" "$work/system-user"
+chown nobody:nogroup "$work/legacy-user" "$work/system-user"
 chmod 0711 "$work"
 chmod 0755 "$work/packages"
 # Use private copies of the reviewed bytes. The candidate digest is read from
@@ -97,26 +97,34 @@ assert_package_files() {
   done
 }
 lifecycle="$script/verify-linux-install.sh"
-fixture="$work/user"
-as_test_user() { runuser -u nobody -- bash "$lifecycle" "$1" "$fixture"; }
+legacy="$work/legacy-user"
+system="$work/system-user"
+as_test_user() { runuser -u nobody -- bash "$lifecycle" "$1" "$2"; }
+launch_and_check_preferences() {
+  local home
+  for home in "$legacy" "$system"; do
+    as_test_user desktop "$home"
+    as_test_user retained "$home"
+  done
+}
 
 export DEBIAN_FRONTEND=noninteractive
-as_test_user prepare
+as_test_user prepare "$legacy"
+as_test_user prepare-system "$system"
 apt-get update
 apt-get -y --no-remove install "$work/packages/baseline.deb"
 dpkg_status_version "$old_version" || fail 'APT did not install the exact baseline version.'
 assert_package_files "$work/packages/baseline.deb"
-as_test_user cli
+as_test_user cli "$legacy"
 apt-get -y --no-install-recommends install xvfb xauth xdotool desktop-file-utils libglib2.0-bin
 bash "$lifecycle" prepare-x11
-as_test_user desktop
-as_test_user retained
+launch_and_check_preferences
 apt-get -y --no-remove install "$work/packages/candidate.deb"
 dpkg_status_version "$new_version" || fail 'APT did not replace the baseline with the exact candidate version.'
 assert_package_files "$work/packages/candidate.deb"
-as_test_user cli
-as_test_user desktop
-as_test_user retained
+as_test_user cli "$legacy"
+launch_and_check_preferences
 bash "$lifecycle" purge
-as_test_user retained
+as_test_user retained "$legacy"
+as_test_user retained "$system"
 printf '%s\n' 'APT upgraded Pira in place; installed bytes, unprivileged CLI and launcher, synthetic preferences, and purge passed.'

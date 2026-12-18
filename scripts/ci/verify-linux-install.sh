@@ -67,12 +67,17 @@ prepare_candidate() {
 desktop=/usr/share/applications/io.github.sudosz.pira.desktop
 icon=/usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg
 case "$phase" in
-  prepare)
+  prepare|prepare-system)
+    [[ $# == 1 ]] || fail 'Supply exactly one empty synthetic fixture directory.'
     fixture_env "$@"
     [[ ! -e "$HOME" ]] || fail 'Refusing to overwrite an existing user home.'
     mkdir -p "$XDG_CONFIG_HOME/pira" "$fixture/scan"
     install -d -m 0700 "$XDG_RUNTIME_DIR"
-    printf '{"dark":false,"motion":false}\n' > "$XDG_CONFIG_HOME/pira/appearance.json"
+    if [[ "$phase" == prepare-system ]]; then
+      printf '{"theme_mode":"system","motion":false}\n' > "$XDG_CONFIG_HOME/pira/appearance.json"
+    else
+      printf '{"dark":false,"motion":false}\n' > "$XDG_CONFIG_HOME/pira/appearance.json"
+    fi
     printf 'fixture' > "$fixture/scan/report.txt"
     (cd "$HOME" && sha256sum .config/pira/appearance.json) > "$fixture/preferences.sha256"
     ;;
