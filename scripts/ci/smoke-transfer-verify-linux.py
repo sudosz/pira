@@ -466,7 +466,8 @@ def exercise_cut(screen, fixtures, root, screenshots):
 
 
 def exercise_report(screen, fixtures, root, screenshots):
-    screen.want("Add files", click=True)
+    # The same words also appear in the source hint above the button.
+    screen.want("Add files", duplicates=2, occurrence=1, click=True)
     screen.want("Choose destination", click=True)
     screen.want("Review copy", click=True, primary_footer=True)
     screen.want("Copy verify", click=True, primary_footer=True)

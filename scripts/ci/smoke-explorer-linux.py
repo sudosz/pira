@@ -59,6 +59,28 @@ def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     raise RuntimeError(f"Expected {word!r}, absent={absent!r}; last window text: {observed}")
 
 
+def wait_for_palette_result(window, image, word):
+    """Read the result below the dialog heading, never the sidebar label."""
+    expire = time.monotonic() + 18
+    crop = image.with_name("palette-result-ocr.png")
+    while time.monotonic() < expire:
+        heading = find(words(window, image), "section",
+                       region=lambda row: int(row["left"]) > 300)
+        if heading:
+            # A single matching result sits below the heading and query.
+            left = int(heading["left"]) - 50
+            top = int(heading["top"]) + 76
+            run("convert", str(image), "-crop", f"160x36+{left}+{top}", "+repage",
+                "-colorspace", "Gray", "-negate", "-normalize", "-resize", "400%",
+                "-bordercolor", "white", "-border", "12", str(crop))
+            line = run("tesseract", str(crop), "stdout", "--psm", "7",
+                       capture_output=True, text=True, encoding="utf-8").stdout
+            if normalize(line) == normalize(word):
+                return
+        time.sleep(.18)
+    raise RuntimeError(f"Expected {word!r} in the Go to dialog result")
+
+
 def treemap_tile(image, footer):
     """Recognize Atlas inside the painted chart, never the same-named legend."""
     left = max(0, int(footer["left"]) - 2)
@@ -612,7 +634,7 @@ def main():
                     run("xdotool", "key", "ctrl+k")
                     wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
                     run("xdotool", "type", "SMART")
-                    wait_for(window, image, "Health", region=lambda row: int(row["left"]) > 300)
+                    wait_for_palette_result(window, image, "Health")
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     run("xdotool", "type", "zzzzaliasmiss")
                     wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 300)
@@ -620,7 +642,7 @@ def main():
                     run("xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-i",
                         input="سلامت دیسک".encode())
                     run("xdotool", "key", "ctrl+v")
-                    wait_for(window, image, "Health", region=lambda row: int(row["left"]) > 300)
+                    wait_for_palette_result(window, image, "Health")
                     run("xdotool", "key", "Escape")
                     wait_for(window, image, "matches")
                     run("xdotool", "key", "ctrl+a", "BackSpace")
