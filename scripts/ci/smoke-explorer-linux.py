@@ -384,6 +384,8 @@ def main():
                         help="save the last synthetic window frame to a new or empty directory")
     parser.add_argument("--properties-only", action="store_true",
                         help="check native Properties in an independent fresh session")
+    parser.add_argument("--treemap-only", action="store_true",
+                        help="check the native indexed Treemap in a fresh session")
     args = parser.parse_args()
     if args.screenshots is not None:
         try:
@@ -406,6 +408,10 @@ def main():
             file = root / rel
             file.parent.mkdir(parents=True, exist_ok=True)
             file.write_bytes(b"x" * size)
+        if args.treemap_only:
+            # Give Atlas a clearly readable rectangle rather than selecting a
+            # legend label or relying on OCR in a sub-pixel tile.
+            (root / "Atlas/Beacon.txt").write_bytes(b"b" * (1024 * 1024))
         # Test wheel motion in its own directly indexed folder so this never
         # depends on whether the root view includes descendants.
         overflow = root / "ScrollFixture"
@@ -444,7 +450,23 @@ def main():
                 if not window:
                     raise RuntimeError("Pira did not open an X11 window")
                 run("xdotool", "windowfocus", "--sync", window)
-                if args.properties_only:
+                if args.treemap_only:
+                    run("xdotool", "windowsize", "--sync", window, "1160", "850")
+                    click(window, wait_for(window, image, "Treemap", scroll=True,
+                                           region=lambda row: int(row["left"]) > 185))
+                    wait_for(window, image, "Rectangle")
+                    click(window, wait_for(window, image, "Atlas", region=lambda row:
+                                           185 < int(row["left"]) < 560))
+                    wait_for(window, image, "below")
+                    save_frame(image, args.screenshots, "treemap-drilled-scope")
+                    click(window, wait_for(window, image, "Rings", region=lambda row:
+                                           int(row["left"]) > 185))
+                    wait_for(window, image, "outer")
+                    click(window, wait_for(window, image, "View", region=lambda row:
+                                           int(row["left"]) > 185))
+                    wait_for(window, image, "Beacon.txt", absent="South.txt")
+                    print("Treemap opens Atlas and mode switching preserves the indexed scope.", flush=True)
+                elif args.properties_only:
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     click(window, wait_for(window, image, "Files",
                                            region=lambda row: int(row["left"]) < 160))
@@ -560,7 +582,9 @@ def main():
                     except subprocess.TimeoutExpired:
                         app.kill()
                         app.wait(timeout=5)
-    if args.properties_only:
+    if args.treemap_only:
+        print("Native folder area map and read-only mode switching passed.")
+    elif args.properties_only:
         print("Properties, permissions, Escape and immediate re-entry passed in both motion modes.")
     else:
         print("Fixed Files viewport, drill-down, history, search, category and parent/root passed.")
