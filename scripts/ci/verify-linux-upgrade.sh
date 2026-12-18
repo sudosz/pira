@@ -78,6 +78,19 @@ install -m 644 -- "$candidate" "$work/packages/candidate.deb"
   printf '%s  baseline.deb\n%s  candidate.deb\n' "$baseline_pin" "$recorded" |
     sha256sum --strict --check
 )
+# Check the copies APT will actually open. No maintainer scripts or other
+# control members are needed for either version of this application.
+for pkg in "$work/packages/baseline.deb" "$work/packages/candidate.deb"; do
+  python3 "$root/scripts/release/deb_control.py" "$pkg"
+done
+# Keep the portable pair in the same private staging area so the comparison
+# operates on checked bytes, not on filenames a caller can redirect later.
+portable="$bundle/pira-$workspace_version-linux-$arch.tar.gz"
+portable_pin=$(awk -v name="${portable##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
+[[ "$portable_pin" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified portable digest.'
+install -m 600 -- "$portable" "$work/portable.tar.gz"
+printf '%s  %s\n' "$portable_pin" "$work/portable.tar.gz" | sha256sum --strict --check --status
+python3 "$script/verify-linux-payload.py" "$work/packages/candidate.deb" "$work/portable.tar.gz"
 dpkg_status_version() {
   [[ $(dpkg-query -W -f='${db:Status-Status}' pira) == installed ]] &&
     [[ $(dpkg-query -W -f='${Version}' pira) == "$1" ]]
