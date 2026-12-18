@@ -16,15 +16,52 @@ pub(crate) struct NavigationPalette {
     index: usize,
 }
 
+// This fold belongs only to the section picker. Never apply it to filenames,
+// paths, displayed text or the user's actual input buffer.
+fn search_terms(input: &str) -> String {
+    input
+        .chars()
+        .map(|ch| match ch {
+            'ي' | 'ى' => 'ی',
+            'ك' => 'ک',
+            '\u{200c}' => ' ',
+            _ => ch,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn aliases(page: Page) -> &'static str {
+    // Keep aliases lowercase and use the same Persian letter forms as the
+    // query fold. Joined spellings are intentional entries, not a global rule.
+    match page {
+        Page::Overview => "dashboard نمای کلی فضای دیسک",
+        Page::Files => "explorer فایل فایل ها فایلها پوشه مرور",
+        Page::Cleanup => "declutter clean junk پاک سازی پاکسازی پاک کردن فایل های موقت",
+        Page::Duplicates => "duplicate فایل های تکراری فایلهای تکراری فایل تکراری",
+        Page::Compare => "diff مقایسه تفاوت",
+        Page::Health => "smart s.m.a.r.t. nvme sata سلامت دیسک دما",
+        Page::Tools => "utilities ابزار ابزارها",
+        Page::Catalog => "inventory index فهرست کاتالوگ ایندکس",
+        Page::Backups => "backup restic بکاپ پشتیبان پشتیبان گیری پشتیبانگیری",
+        Page::Remote => "sftp سرور اتصال راه دور",
+        Page::Organizer => "rename دسته بندی دستهبندی مرتب سازی تغییر نام",
+        Page::History => "timeline تاریخچه سابقه فضای ذخیره سازی",
+    }
+}
+
 fn matches(input: &str) -> Vec<Page> {
-    let lowercase = input.to_lowercase();
-    let terms = lowercase.split_whitespace().collect::<Vec<_>>();
+    let normalized = search_terms(input);
+    let terms = normalized.split_whitespace().collect::<Vec<_>>();
     STORAGE_PAGES
         .into_iter()
         .chain(MORE_PAGES)
         .filter(|page| {
             let haystack = format!("{} {}", page.title(), page.description()).to_lowercase();
-            terms.iter().all(|term| haystack.contains(term))
+            let aliases = aliases(*page);
+            terms
+                .iter()
+                .all(|term| haystack.contains(term) || aliases.contains(term))
         })
         .collect()
 }
@@ -191,6 +228,31 @@ mod tests {
         assert!(matches("space HISTORY") == vec![Page::History]);
         assert!(matches("no realistic match here").is_empty());
     }
+    #[test]
+    fn persian_aliases_match_without_rewriting_the_input_or_page_order() {
+        for (query, page) in [
+            ("SMART", Page::Health),
+            ("سلامت دیسک", Page::Health),
+            ("پاک\u{200c}سازی", Page::Cleanup),
+            ("پاکسازی", Page::Cleanup),
+            ("فايل هاي تكراري", Page::Duplicates),
+            ("فایل\u{200c}های تکراری", Page::Duplicates),
+            ("SFTP", Page::Remote),
+            ("سرور SSH", Page::Remote),
+            ("بکاپ", Page::Backups),
+            ("تغییر نام", Page::Organizer),
+        ] {
+            assert!(
+                matches(query) == vec![page],
+                "unexpected results for {query}"
+            );
+        }
+        assert!(matches("چیزی‌که‌نیست").is_empty());
+        assert!(matches("سلامت Backup").is_empty());
+        assert!(matches("\u{200c}\t") == matches(""));
+        assert!(matches(" فایل ").first() == Some(&Page::Files));
+    }
+
     #[test]
     fn cursor_wraps_and_handles_filtered_empty_sets() {
         assert_eq!(step(0, 0, true), 0);
