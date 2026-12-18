@@ -33,7 +33,7 @@ use crate::{
     workspace::{Page, Workspace, catalog_clipboard_path},
 };
 use gpui::{
-    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
+    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding, Role,
     Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
 use pira_core::{
@@ -234,6 +234,8 @@ fn action(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .role(Role::Button)
+        .aria_label(text)
         .tab_index(0)
         .border_1()
         .border_color(transparent_black())
@@ -3369,6 +3371,8 @@ impl Render for Workspace {
             .child(div().h(px(if compact { 8. } else { 18. })).flex_none());
         let mut links = div()
             .id("workspace-navigation")
+            .role(Role::Navigation)
+            .aria_label("Workspace sections")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -3384,6 +3388,9 @@ impl Render for Workspace {
                 links = links.child(
                     div()
                         .id(("nav", page as usize))
+                        .role(Role::Button)
+                        .aria_label(page.title())
+                        .when(self.page == page, |item| item.aria_description("Current section"))
                         .flex_none()
                         .tab_index(0)
                         .border_1()

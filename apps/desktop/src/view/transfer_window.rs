@@ -1305,7 +1305,14 @@ impl Render for TransferWindow {
                     .py_3()
                     .border_t_1()
                     .border_color(rgb(p.border))
-                    .child(label(footer.to_owned(), if report_feedback.is_some() { p.text } else { p.muted }).flex_1().min_w_0())
+                    .child(
+                        label(footer.to_owned(), if report_feedback.is_some() { p.text } else { p.muted })
+                            .id("transfer-footer-status")
+                            .role(Role::Status)
+                            .aria_label(footer.to_owned())
+                            .flex_1()
+                            .min_w_0(),
+                    )
                     .when(self.cut_selected(), |row| {
                         #[cfg(target_os = "linux")]
                         let row = self.cut_footer(row, p, cx);
