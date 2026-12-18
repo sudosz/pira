@@ -21,6 +21,10 @@ candidate_version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\([^"]*
 dpkg --compare-versions "${baseline_version/-alpha./~alpha.}" lt "${candidate_version/-alpha./~alpha.}" ||
   { echo 'Candidate is not a newer Debian version.' >&2; exit 1; }
 git merge-base --is-ancestor "$baseline_commit" "$candidate_commit"
+# The consumer has only runtime libraries. Rebuilding the pinned baseline
+# also needs the same development headers installed by the producer job.
+bash scripts/ci/linux-deps.sh package
+pkg-config --exists fontconfig
 mkdir "$work/baseline-source" "$work/baseline-out"
 git archive --format=tar "$baseline_commit" | tar -xf - -C "$work/baseline-source"
 (
