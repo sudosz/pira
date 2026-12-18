@@ -43,6 +43,12 @@ Use **Go to** (Ctrl+K, or ⌘K on macOS) to search workspace sections. Move with
 
 Pira is an early alpha. The desktop is tested on Linux; check [platform support](docs/platform-support.md) for exact build and packaging evidence. Overview offers **Rings** for up to three indexed levels and **Treemap** for a compact view of the current folder. A rectangle’s area represents indexed logical bytes, not physical allocation. Click a folder segment or tile, or use the keyboard to select and open it, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Expand **All indexed subfolders** to open a child too small for its own chart segment. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. Files normally shows scan results. On Linux, **Browse live** (or **Browse without scanning** before any scan) opens one explicitly chosen directory tree in a separate read-only view. It lists up to 256 direct entries at a time, including empty folders, and does not follow links or cross into nested mounts. Folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
 
+On Linux, open **Show path → Inspect space used** on a Cleanup suggestion
+to compare its current logical size with filesystem-reported allocation. It
+reads metadata only and may be unavailable on some filesystems. It does not
+estimate free space gained: other names, shared blocks and snapshots can retain
+data, and same-volume Trash does not free it.
+
 ### Inspect, reveal, or remove a large file
 
 Open **⋮** on an Overview **Largest files** row to open the same **Properties**

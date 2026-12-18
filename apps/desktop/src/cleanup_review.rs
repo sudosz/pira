@@ -1,6 +1,6 @@
 //! Bounded, read-only cleanup review over the completed inventory. Never a move plan.
 use pira_core::plan::{CandidateKind, CleanupPlan};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 const LIMIT: usize = 50;
 pub const FILTERS: [&str; 4] = ["All suggestions", "Cargo", "CPython", "npm"];
@@ -21,6 +21,14 @@ pub struct Group {
     pub rows: Vec<usize>,
 }
 
+#[derive(Clone, Copy, Default)]
+pub enum Impact {
+    #[default]
+    Idle,
+    Loading,
+    Finished(Option<pira_core::cleanup_impact::SpaceImpact>),
+}
+
 pub struct CleanupReview {
     pub plan: CleanupPlan,
     pub groups: [Group; FILTERS.len()],
@@ -28,6 +36,8 @@ pub struct CleanupReview {
     pub shown_path: Option<usize>,
     pub copied_path: bool,
     pub path_epoch: u64,
+    pub impact: Impact,
+    instance: Arc<()>,
 }
 
 impl CleanupReview {
@@ -66,6 +76,8 @@ impl CleanupReview {
             shown_path: None,
             copied_path: false,
             path_epoch: 0,
+            impact: Impact::Idle,
+            instance: Arc::new(()),
         }
     }
 
@@ -74,6 +86,7 @@ impl CleanupReview {
             if self.selected != index {
                 self.shown_path = None;
                 self.copied_path = false;
+                self.impact = Impact::Idle;
             }
             self.selected = index;
         }
@@ -84,8 +97,62 @@ impl CleanupReview {
             self.shown_path = (self.shown_path != Some(index)).then_some(index);
             self.copied_path = false;
             self.path_epoch = self.path_epoch.wrapping_add(1);
+            self.impact = Impact::Idle;
         }
     }
+}
+
+pub fn inspect_impact(
+    this: &mut crate::workspace::Workspace,
+    index: usize,
+    cx: &mut gpui::Context<crate::workspace::Workspace>,
+) {
+    use gpui::AppContext as _;
+    let Some(review) = this.cleanup.as_mut() else {
+        return;
+    };
+    if review.shown_path != Some(index) || !matches!(review.impact, Impact::Idle) {
+        return;
+    }
+    let Some(candidate) = review.plan.candidates.get(index) else {
+        return;
+    };
+    let (path, root, kind, bytes) = (
+        candidate.path.clone(),
+        review.plan.root.clone(),
+        candidate.kind,
+        candidate.logical_bytes,
+    );
+    let epoch = review.path_epoch;
+    let instance = review.instance.clone();
+    review.impact = Impact::Loading;
+    cx.notify();
+    let work_path = path.clone();
+    let read = cx.background_spawn(async move {
+        pira_core::cleanup_impact::inspect(&root, &work_path, kind, bytes)
+    });
+    cx.spawn(async move |owner, cx| {
+        let result = read.await;
+        let _ = owner.update(cx, |this, cx| {
+            let Some(review) = this.cleanup.as_mut() else {
+                return;
+            };
+            if Arc::ptr_eq(&review.instance, &instance)
+                && review.path_epoch == epoch
+                && review.shown_path == Some(index)
+                && matches!(review.impact, Impact::Loading)
+                && review
+                    .plan
+                    .candidates
+                    .get(index)
+                    .is_some_and(|candidate| candidate.path == path)
+            {
+                review.impact = Impact::Finished(result);
+                cx.notify();
+            }
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]

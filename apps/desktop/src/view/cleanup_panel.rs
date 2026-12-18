@@ -2,7 +2,11 @@ use super::{
     Palette, chart_button, empty, explorer_name_cell, file_properties, file_row_with_name, heading,
     label, panel, reveal,
 };
-use crate::{cleanup_review::FILTERS, typography, workspace::Workspace};
+use crate::{
+    cleanup_review::{self, FILTERS, Impact},
+    typography,
+    workspace::Workspace,
+};
 use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
 use pira_core::human_bytes;
 
@@ -150,6 +154,20 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                         .bg(rgb(p.bg))
                         .p_2()
                         .child(label(typography::path_label(&path), p.text).whitespace_normal())
+                        .when(cfg!(target_os = "linux"), |section| match review.impact {
+                            Impact::Idle => section.child(div().flex().child(chart_button(
+                                ("cleanup-space-use", index), p,
+                                move |this, _, _, cx| cleanup_review::inspect_impact(this, index, cx), cx,
+                            ).hover(move |style| style.bg(rgb(p.active))).child(label("Inspect space used", p.text)))),
+                            Impact::Loading => section.child(label("Reading file metadata…", p.muted)),
+                            Impact::Finished(None) => section.child(label("Current allocation unavailable. The scan size is not a reclaim estimate.", p.muted)),
+                            Impact::Finished(Some(sample)) => section
+                                .child(label(format!("At this path now: {} logical · {} allocated by the filesystem",
+                                    human_bytes(sample.logical_bytes), human_bytes(sample.allocated_bytes)), p.text))
+                                .when(sample.hard_links > 1, |section| section.child(label(
+                                    format!("This file has {} names. Removing one does not remove its data.", sample.hard_links), p.muted)))
+                                .child(label("Allocated bytes are not guaranteed free space. Moving to Trash on the same volume retains the data.", p.muted)),
+                        })
                         .when(file_properties::can_copy(&path), |section| {
                             let copy = chart_button(
                                 ("cleanup-copy-path", index),
