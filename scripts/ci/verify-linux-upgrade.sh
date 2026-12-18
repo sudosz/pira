@@ -5,14 +5,14 @@ export LC_ALL=C
 script=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd -- "$script/../.." && pwd)
 fail() { printf '%s\n' "$*" >&2; exit 1; }
-[[ $# == 5 ]] || fail 'Usage: verify-linux-upgrade.sh review|accept BASELINE_DEB BASELINE_SHA256 CANDIDATE_DIR CANDIDATE_COMMIT'
+[[ $# == 5 ]] || fail 'Usage: verify-linux-upgrade.sh review|preflight|accept BASELINE_DEB BASELINE_SHA256 CANDIDATE_DIR CANDIDATE_COMMIT'
 phase=$1
 baseline=$2
 baseline_pin=$3
 bundle=$4
 commit=$5
 case "$phase" in
-  review) ;;
+  review|preflight) ;;
   accept)
     [[ ${PIRA_TEST_DISPOSABLE:-} == 1 && $EUID == 0 &&
        ( -f /.dockerenv || -f /run/.containerenv ) ]] &&
@@ -20,7 +20,7 @@ case "$phase" in
       grep -Fxq 'VERSION_ID="24.04"' /etc/os-release ||
       fail 'Upgrade acceptance requires an explicitly disposable Ubuntu 24.04 container.'
     ;;
-  *) fail 'Expected review or accept.' ;;
+  *) fail 'Expected review, preflight or accept.' ;;
 esac
 [[ "$baseline_pin" =~ ^[0-9a-f]{64}$ && ! -L "$baseline" && -f "$baseline" && -s "$baseline" ]] ||
   fail 'Expected a regular baseline package and its independently obtained SHA-256.'
@@ -48,9 +48,42 @@ old_version=$(package_version "$baseline")
 dpkg --compare-versions "$old_version" lt "$new_version" ||
   fail 'The authentic baseline must be strictly older; a reinstall is not an upgrade.'
 printf 'Reviewed Pira amd64 package pair: %s -> %s.\n' "$old_version" "$new_version"
+[[ "$phase" != review ]] || exit 0
+
+# Preflight checks the exact staged pair without APT or a user lookup.
+umask 077
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+mkdir "$work/packages"
+staged_candidate="$work/packages/${candidate##*/}"
+# Use private copies of the reviewed bytes. The candidate digest is read from
+# the exact allowlisted manifest verified above, never used as a path.
+recorded=$(awk -v name="${candidate##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
+[[ "$recorded" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified candidate digest.'
+install -m 644 -- "$baseline" "$work/packages/baseline.deb"
+install -m 644 -- "$candidate" "$staged_candidate"
+(
+  cd -- "$work/packages"
+  printf '%s  baseline.deb\n%s  %s\n' "$baseline_pin" "$recorded" "${staged_candidate##*/}" |
+    sha256sum --strict --check
+)
+# Check the copies APT will actually open. No maintainer scripts or other
+# control members are needed for either version of this application.
+for pkg in "$work/packages/baseline.deb" "$staged_candidate"; do
+  python3 "$root/scripts/release/deb_control.py" "$pkg"
+done
+# Keep the portable pair in the same private staging area so the comparison
+# operates on checked bytes, not on filenames a caller can redirect later.
+portable="$bundle/pira-$workspace_version-linux-$arch.tar.gz"
+portable_pin=$(awk -v name="${portable##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
+[[ "$portable_pin" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified portable digest.'
+staged_portable="$work/${portable##*/}"
+install -m 600 -- "$portable" "$staged_portable"
+printf '%s  %s\n' "$portable_pin" "$staged_portable" | sha256sum --strict --check --status
+python3 "$script/verify-linux-payload.py" "$staged_candidate" "$staged_portable"
 [[ "$phase" == accept ]] || exit 0
 
-# This phase calls APT only inside the guarded disposable container.
+# Only disposable acceptance makes the checked copies available to APT.
 paths=(usr/bin/pira usr/bin/pira-desktop
        usr/share/applications/io.github.sudosz.pira.desktop
        usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg)
@@ -59,38 +92,10 @@ paths=(usr/bin/pira usr/bin/pira-desktop
 for path in "${paths[@]}"; do
   [[ ! -e "/$path" && ! -L "/$path" ]] || fail "Pira files already exist: /$path"
 done
-
-umask 077
-work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/packages" "$work/legacy-user" "$work/system-user"
+mkdir "$work/legacy-user" "$work/system-user"
 chown nobody:nogroup "$work/legacy-user" "$work/system-user"
 chmod 0711 "$work"
 chmod 0755 "$work/packages"
-# Use private copies of the reviewed bytes. The candidate digest is read from
-# the exact allowlisted manifest verified above, never used as a path.
-recorded=$(awk -v name="${candidate##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
-[[ "$recorded" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified candidate digest.'
-install -m 644 -- "$baseline" "$work/packages/baseline.deb"
-install -m 644 -- "$candidate" "$work/packages/candidate.deb"
-(
-  cd -- "$work/packages"
-  printf '%s  baseline.deb\n%s  candidate.deb\n' "$baseline_pin" "$recorded" |
-    sha256sum --strict --check
-)
-# Check the copies APT will actually open. No maintainer scripts or other
-# control members are needed for either version of this application.
-for pkg in "$work/packages/baseline.deb" "$work/packages/candidate.deb"; do
-  python3 "$root/scripts/release/deb_control.py" "$pkg"
-done
-# Keep the portable pair in the same private staging area so the comparison
-# operates on checked bytes, not on filenames a caller can redirect later.
-portable="$bundle/pira-$workspace_version-linux-$arch.tar.gz"
-portable_pin=$(awk -v name="${portable##*/}" '$2 == name { print $1 }' "$bundle/SHA256SUMS")
-[[ "$portable_pin" =~ ^[0-9a-f]{64}$ ]] || fail 'Missing verified portable digest.'
-install -m 600 -- "$portable" "$work/portable.tar.gz"
-printf '%s  %s\n' "$portable_pin" "$work/portable.tar.gz" | sha256sum --strict --check --status
-python3 "$script/verify-linux-payload.py" "$work/packages/candidate.deb" "$work/portable.tar.gz"
 dpkg_status_version() {
   [[ $(dpkg-query -W -f='${db:Status-Status}' pira) == installed ]] &&
     [[ $(dpkg-query -W -f='${Version}' pira) == "$1" ]]
@@ -132,9 +137,9 @@ as_test_user cli "$legacy"
 apt-get -y --no-install-recommends install xvfb xauth xdotool desktop-file-utils libglib2.0-bin
 bash "$lifecycle" prepare-x11
 launch_and_check_preferences
-apt-get -y --no-remove install "$work/packages/candidate.deb"
+apt-get -y --no-remove install "$staged_candidate"
 dpkg_status_version "$new_version" || fail 'APT did not replace the baseline with the exact candidate version.'
-assert_package_files "$work/packages/candidate.deb"
+assert_package_files "$staged_candidate"
 as_test_user cli "$legacy"
 launch_and_check_preferences
 bash "$lifecycle" purge
