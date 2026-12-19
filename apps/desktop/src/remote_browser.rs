@@ -313,16 +313,29 @@ impl RemoteBrowser {
             keys_focus: cx.focus_handle(),
             cancel_server_focus: cx.focus_handle(),
             review_server_focus: cx.focus_handle(),
-            server_host: cx.new(|cx| SearchInput::with_placeholder(dark, "server.example.com", cx)),
-            server_user: cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. alex", cx)),
-            server_port: cx.new(|cx| SearchInput::with_placeholder(dark, "22", cx)),
+            server_host: cx.new(|cx| {
+                SearchInput::with_placeholder(dark, "server.example.com", cx)
+                    .with_accessible_name("Hostname or IP")
+            }),
+            server_user: cx.new(|cx| {
+                SearchInput::with_placeholder(dark, "e.g. alex", cx)
+                    .with_accessible_name("SSH username")
+            }),
+            server_port: cx.new(|cx| {
+                SearchInput::with_placeholder(dark, "22", cx)
+                    .with_accessible_name("Port (optional)")
+            }),
             server_pins: None,
             config: None,
             pins: None,
-            input: cx
-                .new(|cx| SearchInput::with_placeholder(dark, "Absolute folder (default: /)", cx)),
-            bookmark_name: cx
-                .new(|cx| SearchInput::with_placeholder(dark, "e.g. Studio archive", cx)),
+            input: cx.new(|cx| {
+                SearchInput::with_placeholder(dark, "Absolute folder (default: /)", cx)
+                    .with_accessible_name("Starting folder (optional)")
+            }),
+            bookmark_name: cx.new(|cx| {
+                SearchInput::with_placeholder(dark, "e.g. Studio archive", cx)
+                    .with_accessible_name("Bookmark name")
+            }),
             bookmarks: None,
             remove_bookmark: None,
             profiles: Vec::new(),

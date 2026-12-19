@@ -182,6 +182,62 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False):
          "return to Overview after choosing from the modal")
     print("AT-SPI actions changed views through Files and Go to, and changed all three appearance modes.")
 
+    windows = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                              "--pid", str(pid), "--name", "^Pira$"],
+                             capture_output=True, text=True, check=True, timeout=5).stdout.split()
+    if len(windows) != 1:
+        die("Expected exactly one Pira window on the private display")
+    subprocess.run(["xdotool", "windowfocus", "--sync", windows[0]], check=True, timeout=5)
+
+    def press(key):
+        subprocess.run(["xdotool", "key", "--clearmodifiers", key], check=True, timeout=5)
+
+    def control(name, role, *, modal=True, focused=False):
+        try:
+            root_node = app()
+            if modal:
+                root_node = next(
+                    (node for node in tree(root_node)
+                     if node.get_role() == Atspi.Role.DIALOG and node.get_name() == "Add server"),
+                    None,
+                )
+            return next((node for node in tree(root_node)
+                         if node.get_role() == role and node.get_name() == name
+                         and (not focused or node.get_state_set().contains(Atspi.StateType.FOCUSED))), None)
+        except GLib.Error:
+            return None
+
+    def focus_is(name, role=Atspi.Role.ENTRY, *, modal=True):
+        wait(lambda: control(name, role, modal=modal, focused=True), f"focus on {name}")
+
+    click(wait(lambda: find("Remote"), "Remote sidebar button"))
+    wait(lambda: current("Remote"), "active Remote section")
+    trigger = "+ Add server"
+    click(wait(lambda: control(trigger, Atspi.Role.PUSH_BUTTON, modal=False), "Add server button"))
+    wait(lambda: control("Add server", Atspi.Role.DIALOG), "Add server dialog")
+    focus_is("Hostname or IP")
+    assert control("SSH username", Atspi.Role.ENTRY), "SSH username is not an entry"
+    assert not control("Port (optional)", Atspi.Role.ENTRY), "Advanced port is expanded by default"
+    press("shift+Tab")
+    focus_is("Review server", Atspi.Role.PUSH_BUTTON)
+    press("Tab")
+    focus_is("Hostname or IP")
+    press("Tab")
+    focus_is("SSH username")
+    press("Tab")
+    focus_is("Advanced connection options", Atspi.Role.PUSH_BUTTON)
+    press("Return")
+    wait(lambda: control("Port (optional)", Atspi.Role.ENTRY), "expanded port entry")
+    press("Tab")
+    focus_is("Port (optional)")
+    press("Tab")
+    focus_is("Starting folder (optional)")
+    press("Escape")
+    wait(lambda: not control("Add server", Atspi.Role.DIALOG), "Add server dismissed")
+    focus_is(trigger, Atspi.Role.PUSH_BUTTON, modal=False)
+    print("Remote named its blank entries and passed Tab wrap, Advanced and Escape without a connection.")
+
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

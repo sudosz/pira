@@ -41,6 +41,7 @@ pub struct SearchInput {
     focus_handle: FocusHandle,
     content: SharedString,
     placeholder: SharedString,
+    accessible_name: Option<&'static str>,
     selected_range: Range<usize>,
     selection_reversed: bool,
     marked_range: Option<Range<usize>>,
@@ -62,6 +63,7 @@ impl SearchInput {
             focus_handle: cx.focus_handle(),
             content: "".into(),
             placeholder: placeholder.into(),
+            accessible_name: None,
             selected_range: 0..0,
             selection_reversed: false,
             marked_range: None,
@@ -79,6 +81,11 @@ impl SearchInput {
         let mut input = Self::with_placeholder(dark, placeholder, cx);
         input.exact_path = true;
         input
+    }
+
+    pub fn with_accessible_name(mut self, name: &'static str) -> Self {
+        self.accessible_name = Some(name);
+        self
     }
 
     pub fn query(&self) -> &str {
@@ -707,7 +714,7 @@ impl Element for TextElement {
 impl Render for SearchInput {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let dark = self.dark;
-        div()
+        let field = div()
             .flex()
             .key_context("SearchInput")
             .track_focus(&self.focus_handle(cx))
@@ -747,7 +754,16 @@ impl Render for SearchInput {
                     .mx(px(9.))
                     .overflow_hidden()
                     .child(TextElement { input: cx.entity() }),
-            )
+            );
+        if let Some(name) = self.accessible_name {
+            field
+                .id("named-text-input")
+                .role(gpui::Role::TextInput)
+                .aria_label(name)
+                .into_any_element()
+        } else {
+            field.into_any_element()
+        }
     }
 }
 
