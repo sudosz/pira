@@ -29,7 +29,12 @@ pub(super) fn scan_card(page: Page, ready: bool, p: Palette, cx: &Context<Worksp
 
     panel(p)
         .child(caption("LOCAL SCAN", p))
-        .child(heading(title, p))
+        .child(
+            heading(title, p)
+                .id("start-scan-title")
+                .role(gpui::Role::Heading)
+                .aria_label(title),
+        )
         .child(label(detail, p.muted))
         .when(ready, |card| {
             card.child(div().flex().child(action(

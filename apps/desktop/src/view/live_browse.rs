@@ -173,6 +173,16 @@ fn row(
     let path = base.join(&relative);
     let folder = item.kind == Kind::Folder;
     let copied = browse.copied_path.as_ref() == Some(&path);
+    let key = (browse.list_serial as usize)
+        .wrapping_mul(ROW_LIMIT)
+        .wrapping_add(index);
+    let kind = match item.kind {
+        Kind::Folder if !browse.pending => "Open folder  ›",
+        Kind::Folder => "Folder",
+        Kind::File => "File",
+        Kind::Link => "Link · not followed",
+        Kind::Other => "Other / unknown",
+    };
     let content = div()
         .flex()
         .items_center()
@@ -185,24 +195,18 @@ fn row(
         .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
         .child(
             label(
-                match item.kind {
-                    Kind::Folder if !browse.pending => "Open folder  ›",
-                    Kind::Folder => "Folder",
-                    Kind::File => "File",
-                    Kind::Link => "Link · not followed",
-                    Kind::Other => "Other / unknown",
-                },
+                kind,
                 if folder && !browse.pending {
                     p.text
                 } else {
                     p.muted
                 },
             )
+            .id(("live-item-kind", key))
+            .role(gpui::Role::Label)
+            .aria_label(kind)
             .flex_none(),
         );
-    let key = (browse.list_serial as usize)
-        .wrapping_mul(ROW_LIMIT)
-        .wrapping_add(index);
     let row = div()
         .flex()
         .flex_none()
@@ -231,7 +235,14 @@ fn row(
         row.child(content)
     };
     if !file_properties::can_copy(&path) {
-        return row.child(label("Path unavailable as text", p.dim).flex_none().px_3());
+        return row.child(
+            label("Path unavailable as text", p.dim)
+                .id(("live-no-copy", key))
+                .role(gpui::Role::Label)
+                .aria_label("Path unavailable as text")
+                .flex_none()
+                .px_3(),
+        );
     }
     let description = typography::path_label(&path);
     row.child(
@@ -273,7 +284,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(heading("Live folder", p).flex_1())
+                .child(
+                    heading("Live folder", p)
+                        .id("live-folder-title")
+                        .role(gpui::Role::Heading)
+                        .aria_label("Live folder")
+                        .flex_1(),
+                )
                 .child(action(
                     "files-live-close",
                     if this.scan.is_some() {

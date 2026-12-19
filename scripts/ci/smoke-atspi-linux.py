@@ -118,13 +118,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
                  "browse from post-intro Overview")
             frame("no-scan-overview")
             click(wait(lambda: find("Open Health"), "Health shortcut without a folder"))
-            wait(lambda: find("Folder volume"), "Health view without a folder")
-            assert not find("Cancel"), "Opening Health started a folder scan"
+            wait(lambda: (node := find("Health")) and node.get_description() == "Current section",
+                 "Health view without a folder")
+            assert not find("Scan activity"), "Opening Health started a folder scan"
             click(wait(lambda: find("Overview"), "return to Overview without a folder"))
             click(wait(lambda: find("Browse files"), "browse from post-intro Overview"))
             wait(lambda: find("Browse without scanning"), "live folder choice on unscanned Files")
             wait(lambda: find("Scan a folder"), "indexed folder choice on unscanned Files")
-            assert not find("Cancel"), "Opening unscanned Files started an operation"
+            assert not find("Scan activity"), "Opening unscanned Files started a folder scan"
             frame("no-scan-files")
             click(wait(lambda: find("Cleanup"), "Cleanup link"))
             wait(lambda: find("Find cleanup candidates"), "pre-scan cleanup explanation")
