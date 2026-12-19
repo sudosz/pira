@@ -151,8 +151,13 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
         wait(lambda: current("Files"), "active Files section")
         click(wait(lambda: find("Browse without scanning"), "scan-free Browse action"))
         wait(lambda: find("Live folder"), "explicit live folder")
-        wait(lambda: find("Link · not followed"), "link left unresolved")
-        wait(lambda: find("Path unavailable as text"), "non-UTF-8 path not offered for clipboard")
+        wait(lambda: next((row for row in tree(app())
+                          if (row.get_name() or "").startswith("Link · not followed:")), None),
+             "link left unresolved")
+        excluded = wait(lambda: next((row for row in tree(app())
+                                     if row.get_description() == "Path unavailable as text"), None),
+                        "non-UTF-8 path not offered for clipboard")
+        assert not find("Copy path", under=excluded), "non-text path had a clipboard action"
         file = fixture / "گزارش-2026.txt"
         name = "nested fixture"
 

@@ -167,7 +167,7 @@ fn row(
     item: &pira_core::live_browse::Item,
     p: Palette,
     cx: &Context<Workspace>,
-) -> Div {
+) -> impl IntoElement {
     let name = typography::path_label(Path::new(&item.name));
     let relative = browse.relative.join(&item.name);
     let path = base.join(&relative);
@@ -202,12 +202,18 @@ fn row(
                     p.muted
                 },
             )
-            .id(("live-item-kind", key))
-            .role(gpui::Role::Label)
-            .aria_label(kind)
             .flex_none(),
         );
+    let exact_text_available = file_properties::can_copy(&path);
     let row = div()
+        .id(("live-item", key))
+        .role(gpui::Role::Group)
+        .aria_label(format!("{kind}: {name}"))
+        .aria_description(if exact_text_available {
+            "Exact path can be copied"
+        } else {
+            "Path unavailable as text"
+        })
         .flex()
         .flex_none()
         .items_center()
@@ -234,15 +240,8 @@ fn row(
     } else {
         row.child(content)
     };
-    if !file_properties::can_copy(&path) {
-        return row.child(
-            label("Path unavailable as text", p.dim)
-                .id(("live-no-copy", key))
-                .role(gpui::Role::Label)
-                .aria_label("Path unavailable as text")
-                .flex_none()
-                .px_3(),
-        );
+    if !exact_text_available {
+        return row.child(label("Path unavailable as text", p.dim).flex_none().px_3());
     }
     let description = typography::path_label(&path);
     row.child(

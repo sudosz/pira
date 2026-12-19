@@ -73,6 +73,8 @@ pub(super) fn render(
     } else {
         marker.left(relative(0.38)).into_any_element()
     };
+    let phase = title(progress, stopping);
+    let observed = counts(progress);
     panel(p)
         .id("scan-activity")
         .role(Role::Group)
@@ -93,8 +95,18 @@ pub(super) fn render(
                 .child(
                     div()
                         .min_w_0()
-                        .child(heading(title(progress, stopping), p))
-                        .child(label(counts(progress), p.muted)),
+                        .child(
+                            heading(phase, p)
+                                .id("scan-activity-phase")
+                                .role(Role::Heading)
+                                .aria_label(phase),
+                        )
+                        .child(
+                            label(observed.clone(), p.muted)
+                                .id("scan-activity-counts")
+                                .role(Role::Group)
+                                .aria_label(observed),
+                        ),
                 )
                 .when(!stopping && !progress.walk_finished, |row| {
                     row.child(action(

@@ -4291,8 +4291,8 @@ impl Render for Workspace {
                             .px_4()
                             .border_t_1()
                             .border_color(rgb(p.border))
-                            .child(div().flex_1().min_w_0().truncate().child(label(
-                                if self.scan_activity.is_some() {
+                            .child({
+                                let status = if self.scan_activity.is_some() {
                                     "Read-only metadata scan. Nothing is being changed.".into()
                                 } else if self.page == Page::Remote {
                                     self.remote
@@ -4308,9 +4308,14 @@ impl Render for Workspace {
                                         .clone()
                                 } else {
                                     self.message.clone()
-                                },
-                                p.muted,
-                            )))
+                                };
+                                div().flex_1().min_w_0().truncate().child(
+                                    label(status.clone(), p.muted)
+                                        .id("workspace-footer-status")
+                                        .role(gpui::Role::Status)
+                                        .aria_label(status),
+                                )
+                            })
                             .child(label(
                                 if self.page == Page::Remote {
                                     "READ-ONLY SFTP"
