@@ -24,11 +24,11 @@ def wait(callback, name):
 
 
 def fixture_state(folder):
-    return [(p.name, hashlib.sha256(p.read_bytes()).hexdigest())
-            for p in sorted(folder.iterdir())]
+    return [(str(p.relative_to(folder)), hashlib.sha256(p.read_bytes()).hexdigest())
+            for p in sorted(folder.rglob("*")) if p.is_file()]
 
 
-def drive(pid, stage, quick=None, screenshots=None):
+def drive(pid, stage, quick=None, screenshots=None, cleanup=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -120,6 +120,41 @@ def drive(pid, stage, quick=None, screenshots=None):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
 
+    if cleanup:
+        fixture = stage / "fixture"
+        click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
+        wait(lambda: current("Cleanup"), "active Cleanup section")
+        clip = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
+        def clipboard_is(expected):
+            result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
+            return result.returncode == 0 and result.stdout == expected
+
+        for folder in ("نمونه-Beta", "نمونه-Alpha"):
+            relative = f"{folder}/__pycache__/module.cpython-312.pyc"
+            def row_button():
+                for node in tree(app()):
+                    description = node.get_description() or ""
+                    if (node.get_name() == "Show full path"
+                            and folder in description
+                            and "module.cpython-312.pyc" in description):
+                        return node
+                return None
+
+            canary = f"synthetic clipboard before {folder}".encode()
+            subprocess.run(clip + ["-in", "-silent"], input=canary, check=True, timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            wait(lambda: clipboard_is(canary), "fresh synthetic clipboard value")
+            click(wait(row_button, f"the distinct cleanup row for {folder}"))
+            wait(lambda: find("Inspect space used"), "named allocation inspection button")
+            copy = wait(lambda: find("Copy path"), "named Cleanup Copy path button")
+            assert folder in (copy.get_description() or ""), "wrong file described by Copy path"
+            click(copy)
+            wait(lambda: find("Copied"), "confirmation after copying the Cleanup path")
+            wait(lambda: clipboard_is(os.fsencode(fixture / relative)),
+                 f"exact clipboard bytes for {folder}")
+        print("Cleanup details identify each row; named controls copied both exact paths.")
+        return
+
     def theme(mode):
         import json
         path = stage / "config/pira/appearance.json"
@@ -148,8 +183,11 @@ def main():
     parser.add_argument("binary", type=lambda x: Path(x).resolve(strict=True))
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quick-start", action="store_true")
+    parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
+    if args.quick_start and args.cleanup:
+        parser.error("Choose either --quick-start or --cleanup")
     if not args.inside:
         env = os.environ.copy()
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
@@ -165,6 +203,8 @@ def main():
                        str(Path(__file__).resolve()), str(args.binary), "--inside"]
             if args.quick_start:
                 command.append("--quick-start")
+            if args.cleanup:
+                command.append("--cleanup")
             if args.screenshots:
                 command.extend(["--screenshots", str(args.screenshots)])
             subprocess.run(command, env=env, check=True, timeout=120)
@@ -189,7 +229,13 @@ def main():
     (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
     fixture = stage / "fixture"
     fixture.mkdir(mode=0o700)
-    (fixture / "read-only.txt").write_bytes(b"not a user file\n")
+    if args.cleanup:
+        for folder in ("نمونه-Alpha", "نمونه-Beta"):
+            file = fixture / folder / "__pycache__/module.cpython-312.pyc"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(f"synthetic fixture: {folder}\n".encode())
+    else:
+        (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)
 
     # Org setting is set only on the private session bus selected above.
@@ -203,7 +249,7 @@ def main():
             command = [str(args.binary)] if phase else [str(args.binary), str(fixture)]
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
-                drive(proc.pid, stage, phase, args.screenshots)
+                drive(proc.pid, stage, phase, args.screenshots, args.cleanup)
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
             except Exception:

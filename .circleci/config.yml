@@ -87,6 +87,10 @@ jobs:
               echo 'Desktop accessibility navigation did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --cleanup; then
+              echo 'Cleanup accessible actions or exact path clipboard did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop \
                 --quick-start --screenshots /tmp/pira-smoke-artifacts/quick-start; then
               echo 'First-run sample, keyboard Help or Skip did not pass.'
