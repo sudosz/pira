@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Drive the real accessibility tree in an isolated Linux session."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def fixture_state(folder):
             for p in sorted(folder.rglob("*")) if p.is_file()]
 
 
-def drive(pid, stage, quick=None, screenshots=None, cleanup=False):
+def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -119,6 +120,49 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False):
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if live_browse:
+        fixture = stage / "fixtures" / "browse"
+        click(wait(lambda: find("Files"), "Files sidebar button"))
+        wait(lambda: current("Files"), "active Files section")
+        click(wait(lambda: find("Browse without scanning"), "scan-free Browse action"))
+        wait(lambda: find("Live folder"), "explicit live folder")
+        wait(lambda: find("Link · not followed"), "link left unresolved")
+        wait(lambda: find("Path unavailable as text"), "non-UTF-8 path not offered for clipboard")
+        file = fixture / "گزارش-2026.txt"
+        name = "nested fixture"
+
+        def target(label, tail):
+            for node in tree(app()):
+                if node.get_name() == label and tail in (node.get_description() or ""):
+                    return node
+            return None
+
+        def copy_path(file):
+            clip = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
+            canary = b"pira disposable clipboard"
+            subprocess.run(clip + ["-in", "-silent"], input=canary, check=True, timeout=5,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+            def clipboard_is(expected):
+                result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
+                return result.returncode == 0 and result.stdout == expected
+
+            wait(lambda: clipboard_is(canary), "fresh synthetic clipboard")
+            click(wait(lambda: target("Copy path", file.name), f"Copy path for {file.name}"))
+            wait(lambda: target("Path copied", file.name), f"Copied acknowledgement for {file.name}")
+            wait(lambda: clipboard_is(os.fsencode(file)), "exact path in clipboard")
+
+        copy_path(file)
+        click(wait(lambda: find(f"Open folder \u2066{name}\u2069"), "actionable subfolder row"))
+        copy_path(fixture / name / "child.txt")
+        assert not target("Copy path", file.name), "root rows stayed in another folder"
+        click(wait(lambda: find("Up"), "Up to the explicitly chosen root"))
+        wait(lambda: target("Copy path", file.name), "fresh root rows")
+        assert not find("Up"), "Up was offered beyond the chosen root"
+        assert not target("Path copied", file.name), "copy feedback survived folder change"
+        print("Live Files opened a subfolder, copied both exact paths, and stopped at the chosen root.")
+        return
 
     if cleanup:
         fixture = stage / "fixture"
@@ -245,10 +289,11 @@ def main():
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--live-browse", action="store_true")
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if args.quick_start and args.cleanup:
-        parser.error("Choose either --quick-start or --cleanup")
+    if sum((args.quick_start, args.cleanup, args.live_browse)) > 1:
+        parser.error("Choose only one specialized smoke scenario")
     if not args.inside:
         env = os.environ.copy()
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
@@ -266,6 +311,8 @@ def main():
                 command.append("--quick-start")
             if args.cleanup:
                 command.append("--cleanup")
+            if args.live_browse:
+                command.append("--live-browse")
             if args.screenshots:
                 command.extend(["--screenshots", str(args.screenshots)])
             subprocess.run(command, env=env, check=True, timeout=120)
@@ -288,9 +335,15 @@ def main():
     prefs = stage / "config/pira"
     prefs.mkdir(mode=0o700)
     (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
-    fixture = stage / "fixture"
-    fixture.mkdir(mode=0o700)
-    if args.cleanup:
+    fixture = stage / "fixtures" / "browse" if args.live_browse else stage / "fixture"
+    fixture.mkdir(parents=args.live_browse, mode=0o700)
+    if args.live_browse:
+        (fixture / "nested fixture").mkdir()
+        (fixture / "nested fixture" / "child.txt").write_bytes(b"nested synthetic file")
+        (fixture / "گزارش-2026.txt").write_bytes(b"synthetic mixed-script file")
+        (fixture / "link to folder").symlink_to("nested fixture", target_is_directory=True)
+        (fixture / "invalid-\udcff.txt").write_bytes(b"synthetic non-UTF-8 name")
+    elif args.cleanup:
         for folder in ("نمونه-Alpha", "نمونه-Beta"):
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
             file.parent.mkdir(parents=True)
@@ -303,6 +356,12 @@ def main():
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)
+    observed_atimes = {}
+    if args.live_browse:
+        for name, _ in expected:
+            path = fixture / name
+            os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
+            observed_atimes[path] = path.stat().st_atime_ns
 
     # Org setting is set only on the private session bus selected above.
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
@@ -310,12 +369,40 @@ def main():
                     "org.a11y.Status", "IsEnabled", "<true>"], check=True, timeout=10)
     if args.screenshots is not None:
         args.screenshots.mkdir(mode=0o700)
+    with ExitStack() as portal_scope:
+        if args.live_browse:
+            portal_log = portal_scope.enter_context((stage / "portal.log").open("w+"))
+            portal = subprocess.Popen(
+                [sys.executable, str(Path(__file__).with_name("smoke-transfer-verify-linux.py")),
+                 "--portal", str(stage), "live-browse"],
+                stdout=portal_log, stderr=subprocess.STDOUT,
+            )
+
+            def close_portal():
+                if portal.poll() is None:
+                    portal.terminate()
+                    try:
+                        portal.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        portal.kill()
+                        portal.wait(timeout=5)
+
+            portal_scope.callback(close_portal)
+            wait(lambda: (stage / "portal-ready").is_file(), "private fixture FileChooser")
+        launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes)
+
+
+def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
     for phase in (("first", "relaunch") if args.quick_start else (None,)):
         with (stage / "application.log").open("w") as output:
-            command = [str(args.binary)] if phase else [str(args.binary), str(fixture)]
+            command = [str(args.binary)]
+            if not phase and not args.live_browse:
+                command.append(str(fixture))
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
-                drive(proc.pid, stage, phase, args.screenshots, args.cleanup)
+                drive(proc.pid, stage, phase, args.screenshots, args.cleanup, args.live_browse)
+                if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
+                    die("Live browse opened synthetic file content")
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
             except Exception:

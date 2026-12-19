@@ -1,5 +1,5 @@
 //! One explicitly opened folder tree, separate from indexed Files.
-use super::{Palette, action, heading, label, panel};
+use super::{Palette, action, chart_button, file_properties, heading, label, panel};
 use crate::{
     typography,
     workspace::{Page, Workspace},
@@ -21,6 +21,7 @@ pub(crate) struct Browse {
     epoch: u64,
     list_serial: u64,
     scroll: ScrollHandle,
+    copied_path: Option<PathBuf>,
 }
 
 impl Browse {
@@ -90,6 +91,7 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
                     browse.relative.clear();
                     browse.list_serial = browse.list_serial.wrapping_add(1);
                     browse.scroll = ScrollHandle::new();
+                    browse.copied_path = None;
                     browse.listing = Some(listing);
                 }
                 Err(_) => browse.unavailable = true,
@@ -132,6 +134,7 @@ fn visit(this: &mut Workspace, relative: PathBuf, cx: &mut Context<Workspace>) {
                         browse.scroll = ScrollHandle::new();
                     }
                     browse.relative = relative;
+                    browse.copied_path = None;
                     browse.listing = Some(listing);
                 }
                 Err(_) => browse.unavailable = true,
@@ -157,6 +160,103 @@ pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Di
         )))
 }
 
+fn row(
+    browse: &Browse,
+    base: &Path,
+    index: usize,
+    item: &pira_core::live_browse::Item,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    let name = typography::path_label(Path::new(&item.name));
+    let relative = browse.relative.join(&item.name);
+    let path = base.join(&relative);
+    let folder = item.kind == Kind::Folder;
+    let copied = browse.copied_path.as_ref() == Some(&path);
+    let content = div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .h(px(32.))
+        .px_2()
+        .min_w_0()
+        .flex_1()
+        .rounded(px(6.))
+        .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
+        .child(
+            label(
+                match item.kind {
+                    Kind::Folder if !browse.pending => "Open folder  ›",
+                    Kind::Folder => "Folder",
+                    Kind::File => "File",
+                    Kind::Link => "Link · not followed",
+                    Kind::Other => "Other / unknown",
+                },
+                if folder && !browse.pending {
+                    p.text
+                } else {
+                    p.muted
+                },
+            )
+            .flex_none(),
+        );
+    let key = (browse.list_serial as usize)
+        .wrapping_mul(ROW_LIMIT)
+        .wrapping_add(index);
+    let row = div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap_2()
+        .h(px(38.))
+        .px_1()
+        .border_b_1()
+        .border_color(rgb(p.border));
+    let row = if folder && !browse.pending {
+        row.child(
+            content
+                .id(("live-folder", key))
+                .role(gpui::Role::Button)
+                .aria_label(format!("Open folder {name}"))
+                .tab_index(0)
+                .cursor_pointer()
+                .hover(move |style| style.bg(rgb(p.active)))
+                .focus_visible(move |style| style.bg(rgb(p.active)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    window.focus(&this.focus, cx);
+                    visit(this, relative.clone(), cx);
+                })),
+        )
+    } else {
+        row.child(content)
+    };
+    if !file_properties::can_copy(&path) {
+        return row.child(label("Path unavailable as text", p.dim).flex_none().px_3());
+    }
+    let description = typography::path_label(&path);
+    row.child(
+        chart_button(
+            ("live-copy-path", key),
+            p,
+            move |this, _, _, cx| {
+                if file_properties::copy_path(&path, cx) {
+                    this.live_browse.copied_path = Some(path.clone());
+                    cx.notify();
+                }
+            },
+            cx,
+        )
+        .h(px(30.))
+        .w(px(88.))
+        .justify_center()
+        .px_1()
+        .aria_label(if copied { "Path copied" } else { "Copy path" })
+        .aria_description(description)
+        .hover(move |style| style.bg(rgb(p.active)))
+        .child(label(if copied { "Copied" } else { "Copy path" }, p.text)),
+    )
+}
+
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let browse = &this.live_browse;
     let Some((path, _)) = &browse.location else {
@@ -164,7 +264,6 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
     };
     let here = typography::path_label(&path.join(&browse.relative));
     let up = browse.relative.parent().map(Path::to_path_buf);
-    let muted = p.muted;
     let mut surface = panel(p)
         .flex_1()
         .min_h_0()
@@ -248,42 +347,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                         .min_w_0()
                         .flex_1()
                         .min_h_0()
-                        .children(listing.items.iter().enumerate().map(|(index, item)| {
-                            let name = typography::path_label(Path::new(&item.name));
-                            let kind = match item.kind {
-                                Kind::Folder => "Folder",
-                                Kind::File => "File",
-                                Kind::Link => "Link · not followed",
-                                Kind::Other => "Other / unknown",
-                            };
-                            let row = div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .h(px(32.))
-                                .px_2()
-                                .border_b_1()
-                                .border_color(rgb(p.border))
-                                .child(label(name.clone(), p.text).truncate().min_w_0().flex_1())
-                                .child(label(kind, muted));
-                            if item.kind == Kind::Folder && !browse.pending {
-                                let relative = browse.relative.join(&item.name);
-                                row.id(("live-folder", index))
-                                    .role(gpui::Role::Button)
-                                    .aria_label(format!("Open folder {name}"))
-                                    .tab_index(0)
-                                    .cursor_pointer()
-                                    .hover(move |style| style.bg(rgb(p.active)))
-                                    .focus_visible(move |style| style.bg(rgb(p.active)))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        window.focus(&this.focus, cx);
-                                        visit(this, relative.clone(), cx);
-                                    }))
-                                    .into_any_element()
-                            } else {
-                                row.into_any_element()
-                            }
-                        })),
+                        .children(
+                            listing
+                                .items
+                                .iter()
+                                .enumerate()
+                                .map(|(index, item)| row(browse, path, index, item, p, cx)),
+                        ),
                 )
                 .child(super::files_interactions::scrollbar(
                     browse.scroll.clone(),
