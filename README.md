@@ -631,7 +631,7 @@ its own index.
 - **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.
 - **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Expand the coverage details in Overview for grouped error counts and a bounded sample of paths relative to the scanned folder. Files flags incomplete results separately from device health. This is not an ACL audit; scans do not follow symbolic links by default.
 - **Compare** checks paths and sizes. An equal size does not prove equal contents. Inventory snapshots are metadata, not backups.
-- **Cleanup suggestions** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine (desktop Cleanup and CLI) moves one top-level Cargo debug `.d` artifact after explicit review. It does not reclaim space. Save the receipt to restore the file in the same project after reopening. Restore will not overwrite a replacement.
+- **[Cleanup suggestions](docs/cleanup-design.md)** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine (desktop Cleanup and CLI) moves one top-level Cargo debug `.d` artifact after explicit review. It does not reclaim space. Save the receipt to restore the file in the same project after reopening. Restore will not overwrite a replacement.
 
 ## Development
 

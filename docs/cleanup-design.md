@@ -1,0 +1,19 @@
+# Cleanup safety and scope
+
+Pira's ordinary Cleanup view and `pira clean` propose possible generated files. They do not select, move, or delete them. A path match is a hint, not proof that a file is disposable or that an application is idle. The observed sizes are not a promise of free space.
+
+| Reference | Takeaway for Pira | What we do not adopt |
+| --- | --- | --- |
+| [Ballast](https://github.com/reloadlife/ballast/tree/2c213b24765d214d97cdb9db1e12b57702b7c53a) | Explain why each artifact appeared, prefer project evidence over folder names, and make blocked and review-only states obvious. | Preselecting candidates, blanket browser-cache cleanup, automatic or permanent purge, and generic tool commands. |
+| [BleachBit](https://github.com/bleachbit/bleachbit) and [CleanerML](https://docs.bleachbit.org/cml/cleanerml/) | Preview before action and apply exclusions consistently. Keep proposed detector rules declarative and versioned. | Executable or downloaded cleaner scripts and an optional approval step. |
+| [Mole](https://github.com/tw93/Mole/blob/main/docs/SECURITY_DESIGN.md) | Separate developer tools and system data, with a fail-closed scope. | Emptying Trash as part of general cleaning. |
+| [Czkawka](https://github.com/qarmin/czkawka/blob/master/instructions/FAQ.md) | Keep duplicate detection and actual byte verification separate from ordinary cleanup; preserve a chosen reference copy. | Falling back to permanent deletion when Trash is unavailable. |
+| [CCleaner Custom Clean](https://support.ccleaner.com/articles/en_US/Master_Article/custom-clean-s-analysis-and-results-function) | Summarize candidate counts and sizes by category, then let users inspect exact items. | A drive wiper or registry cleaner inside Cleanup. |
+
+## Implemented versus planned
+
+- **Now:** Cleanup recognizes a narrow set of Cargo, CPython and npm layouts. It omits known browser, version-control metadata, key and Trash namespaces from normal review. This protection is based on known names, not detection of every relocated application profile. The separate explicit Firefox inspection is read-only and is not in the desktop Cleanup view.
+- **Now:** On supported Linux filesystems, inspect the logical and allocated size of a specific suggestion. Allocated bytes are not guaranteed reclaimable; multiple hard links, shared extents and snapshots matter. The manual Linux Hold flow keeps the data on disk and does not free space.
+- **Next:** Expand read-only detection only when there is positive platform or project evidence. Show why an item was skipped. Before enabling an action, add an exact per-item plan and explicit approval, current identity and active-use checks where reliable, a durable recovery receipt, and post-action reporting. Keep unsupported cases blocked, not silently permanent.
+
+[Media sanitization](https://csrc.nist.gov/pubs/sp/800/88/r2/final) is separate from storage cleanup, ordinary permanent deletion, and moving to Trash. Pira Cleanup neither sends drive erase commands nor promises secure erasure or recovery. Copy-on-write, flash wear-leveling and inaccessible device regions make overwrite-based claims inappropriate for a generic cleaner.
