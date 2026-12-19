@@ -3898,6 +3898,14 @@ impl Render for Workspace {
                 } else {
                     body = if self.cleanup.is_none() && self.scan.is_none() {
                         body.child(start_routes::scan_card(self.page, scan_idle, p, cx))
+                    } else if self.cleanup.is_none() {
+                        let message = "Cleanup suggestions weren’t prepared for this scan. Scan the folder again to review candidates.";
+                        body.child(
+                            empty(message, p)
+                                .id("cleanup-unprepared")
+                                .role(Role::Status)
+                                .aria_label(message),
+                        )
                     } else {
                         body.child(cleanup_panel::suggestions(self, p, cx))
                     };

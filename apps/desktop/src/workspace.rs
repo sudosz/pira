@@ -26,6 +26,16 @@ use std::{
     },
 };
 
+// An interrupted walk can still produce a useful inventory. Do not turn those
+// captured results into a new set of filesystem probes after Stop.
+fn prepare_cleanup<T>(
+    scan: &Scan,
+    cancel: &AtomicBool,
+    prepare: impl FnOnce(&Scan) -> T,
+) -> Option<T> {
+    (!scan.cancelled && !cancel.load(Ordering::Relaxed)).then(|| prepare(scan))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Overview,
@@ -924,7 +934,9 @@ impl Workspace {
             )
             .map(|s| (s, ()));
             scanned.map(|(s, capture)| {
-                let p = crate::cleanup_review::CleanupReview::new(plan::propose(&s));
+                let p = prepare_cleanup(&s, &cancel, |scan| {
+                    crate::cleanup_review::CleanupReview::new(plan::propose(scan))
+                });
                 let folders = Arc::new(Folders::from_scan(&s));
                 (Arc::new(s), p, folders, capture)
             })
@@ -964,7 +976,7 @@ impl Workspace {
                         this.scan = Some(s);
                         this.folders = Some(folders);
                         this.filter_files(cx);
-                        this.cleanup = Some(p);
+                        this.cleanup = p;
                     }
                     Err(e) => this.message = format!("Scan failed: {e}"),
                 }
@@ -1687,6 +1699,50 @@ pub fn run() {
             .detach_and_log_err(cx);
             cx.activate(true);
         });
+}
+
+#[cfg(test)]
+mod stopped_cleanup_tests {
+    use super::*;
+    use std::{cell::Cell, fs};
+
+    #[test]
+    fn stopped_inventory_is_kept_without_entering_the_cleanup_planner() {
+        let root = tempfile::tempdir().unwrap();
+        for path in [
+            "project/Cargo.toml",
+            "project/target/debug/crate.d",
+            "project/target/debug/deps/hash.d",
+            "ordinary.txt",
+        ] {
+            let file = root.path().join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, b"synthetic fixture").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let complete =
+            pira_core::scan::scan(root.path(), &ScanOptions::default(), &cancel).unwrap();
+        let mut stopped = complete.clone();
+        stopped.cancelled = true;
+
+        let planner_calls = Cell::new(0);
+        let planner = |scan: &Scan| {
+            planner_calls.set(planner_calls.get() + 1);
+            plan::propose(scan)
+        };
+        assert!(prepare_cleanup(&stopped, &cancel, planner).is_none());
+        assert_eq!(stopped.files.len(), 4);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(prepare_cleanup(&complete, &cancel, planner).is_none());
+        assert_eq!(planner_calls.get(), 0);
+
+        cancel.store(false, Ordering::Relaxed);
+        let review = prepare_cleanup(&complete, &cancel, planner).unwrap();
+        assert_eq!(planner_calls.get(), 1);
+        assert_eq!(review.candidates.len(), 2);
+        assert!(review.scan_complete);
+        assert!(!review.executable);
+    }
 }
 
 #[cfg(test)]
