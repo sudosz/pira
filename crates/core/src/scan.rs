@@ -91,8 +91,42 @@ impl Default for ScanOptions {
 // Bound work even for directory-only trees or walks returning repeated errors.
 const MAX_WALK_ITEMS: usize = 2_000_000;
 
+/// Read-only totals seen so far, never an estimate of the folder's full size.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanProgress {
+    pub files: usize,
+    pub directories: u64,
+    pub logical_bytes: u64,
+    pub errors: u64,
+    /// The walk is over; the existing sort and result preparation may still be running.
+    pub walk_finished: bool,
+}
+
+impl ScanProgress {
+    fn observed(scan: &Scan, walk_finished: bool) -> Self {
+        Self {
+            files: scan.files.len(),
+            directories: scan.directories,
+            logical_bytes: scan.logical_bytes,
+            errors: scan.error_count,
+            walk_finished,
+        }
+    }
+}
+
 pub fn scan(root: &Path, options: &ScanOptions, cancel: &AtomicBool) -> io::Result<Scan> {
-    scan_bounded(root, options, cancel, MAX_WALK_ITEMS)
+    scan_with_progress(root, options, cancel, |_| {})
+}
+
+/// Observe counts on the calling worker, without a second walk or per-path events.
+/// Deliver sparse snapshots during traversal and one last snapshot before sorting.
+pub fn scan_with_progress(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+    observe: impl FnMut(ScanProgress),
+) -> io::Result<Scan> {
+    scan_bounded(root, options, cancel, MAX_WALK_ITEMS, observe)
 }
 
 fn scan_bounded(
@@ -100,6 +134,7 @@ fn scan_bounded(
     options: &ScanOptions,
     cancel: &AtomicBool,
     walk_budget: usize,
+    mut observe: impl FnMut(ScanProgress),
 ) -> io::Result<Scan> {
     let excludes: HashSet<PathBuf> = options
         .exclude_directories
@@ -158,6 +193,7 @@ fn scan_bounded(
         .same_file_system(!options.cross_filesystems)
         .into_iter();
     let mut remaining = walk_budget;
+    observe(ScanProgress::default());
     loop {
         // Check cancellation before asking the walker for more filesystem I/O.
         if cancel.load(Ordering::Relaxed) {
@@ -167,6 +203,15 @@ fn scan_bounded(
         if remaining == 0 {
             result.truncated = true;
             break;
+        }
+        let visited = walk_budget - remaining;
+        if visited == 1 || (visited != 0 && visited.is_multiple_of(64)) {
+            observe(ScanProgress::observed(&result, false));
+            // The observer may request cancellation; do not start another read.
+            if cancel.load(Ordering::Relaxed) {
+                result.cancelled = true;
+                break;
+            }
         }
         let Some(item) = walk.next() else {
             break;
@@ -263,6 +308,7 @@ fn scan_bounded(
             category,
         });
     }
+    observe(ScanProgress::observed(&result, true));
     result
         .files
         .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
@@ -366,6 +412,7 @@ mod tests {
             &ScanOptions::default(),
             &AtomicBool::new(false),
             4,
+            |_| {},
         )
         .unwrap();
         assert!(limited.truncated);
@@ -377,11 +424,66 @@ mod tests {
             &ScanOptions::default(),
             &AtomicBool::new(true),
             4,
+            |_| {},
         )
         .unwrap();
         assert!(cancelled.cancelled);
         assert!(!cancelled.truncated);
         assert_eq!(cancelled.directories, 0);
+    }
+
+    #[test]
+    fn observer_reports_measured_partial_and_final_counts_without_changing_the_walk() {
+        let root = tempfile::tempdir().unwrap();
+        let child = root.path().join("child");
+        fs::create_dir(&child).unwrap();
+        for index in 0..130 {
+            fs::write(child.join(format!("{index}.txt")), b"data").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut observed = Vec::new();
+        let result = scan_with_progress(root.path(), &ScanOptions::default(), &cancel, |event| {
+            observed.push(event);
+        })
+        .unwrap();
+        assert_eq!(observed.first(), Some(&ScanProgress::default()));
+        assert_eq!(
+            observed.last(),
+            Some(&ScanProgress::observed(&result, true))
+        );
+        assert_eq!(observed.len(), 5); // initial, first entry, 64, 128 and final
+        assert!(observed[..4].iter().all(|event| !event.walk_finished));
+        assert!(observed[2].files > 0 && observed[2].files < result.files.len());
+        assert!(observed.windows(2).all(|pair| {
+            pair[0].files <= pair[1].files
+                && pair[0].directories <= pair[1].directories
+                && pair[0].logical_bytes <= pair[1].logical_bytes
+        }));
+        assert_eq!(result.files.len(), 130);
+        assert_eq!(result.directories, 2);
+        assert_eq!(result.logical_bytes, 520);
+        assert!(!result.cancelled);
+        let original = scan(root.path(), &ScanOptions::default(), &cancel).unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            serde_json::to_value(&original).unwrap(),
+        );
+    }
+
+    #[test]
+    fn observer_can_stop_before_the_next_filesystem_read() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("untouched.txt"), b"data").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = scan_with_progress(root.path(), &ScanOptions::default(), &cancel, |event| {
+            if event.directories == 1 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        })
+        .unwrap();
+        assert!(result.cancelled);
+        assert!(result.files.is_empty());
+        assert_eq!(result.directories, 1);
     }
 
     #[cfg(target_os = "linux")]

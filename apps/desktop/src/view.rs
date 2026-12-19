@@ -18,6 +18,7 @@ mod overview_files;
 pub(crate) mod overview_trash;
 pub(crate) mod quick_start;
 mod remote_panel;
+mod scan_activity;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
 mod smart_panel;
@@ -34,8 +35,9 @@ use crate::{
     workspace::{Page, Workspace, catalog_clipboard_path},
 };
 use gpui::{
-    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding, Role,
-    Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
+    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
+    Role, Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black,
+    uniform_list,
 };
 use pira_core::{
     classify::Category,
@@ -88,7 +90,11 @@ pub fn bind(cx: &mut App) {
         ("alt-left", "alt-right")
     };
     let browsing = Some("PiraFiles && !CategoryChooser && !FileDetails");
-    let go_to = if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" };
+    let go_to = if cfg!(target_os = "macos") {
+        "cmd-k"
+    } else {
+        "ctrl-k"
+    };
     cx.bind_keys([
         KeyBinding::new(go_to, ToggleNavigationPalette, Some("Pira && !QuickStart")),
         KeyBinding::new("f1", OpenWorkspaceHelp, Some("Pira")),
@@ -3249,8 +3255,7 @@ impl Workspace {
     fn navigate_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page && !self.add_server_open() {
             #[cfg(target_os = "linux")]
-            if self.organizer.actions.committing || self.manual_hold.committing
-            {
+            if self.organizer.actions.committing || self.manual_hold.committing {
                 return;
             }
             if self.page == Page::Remote {
@@ -3391,7 +3396,9 @@ impl Render for Workspace {
                         .id(("nav", page as usize))
                         .role(Role::Button)
                         .aria_label(page.title())
-                        .when(self.page == page, |item| item.aria_description("Current section"))
+                        .when(self.page == page, |item| {
+                            item.aria_description("Current section")
+                        })
                         .flex_none()
                         .tab_index(0)
                         .border_1()
@@ -3560,16 +3567,21 @@ impl Render for Workspace {
                             ))
                         },
                     )
-                    .when(self.cancel.is_some() && self.page != Page::Remote, |d| {
-                        d.child(action(
-                            "cancel",
-                            "Cancel",
-                            p,
-                            false,
-                            |this, _, _, cx| this.stop(cx),
-                            cx,
-                        ))
-                    })
+                    .when(
+                        self.cancel.is_some()
+                            && self.scan_activity.is_none()
+                            && self.page != Page::Remote,
+                        |d| {
+                            d.child(action(
+                                "cancel",
+                                "Cancel",
+                                p,
+                                false,
+                                |this, _, _, cx| this.stop(cx),
+                                cx,
+                            ))
+                        },
+                    )
                     .when(
                         !matches!(
                             self.page,
@@ -4268,6 +4280,9 @@ impl Render for Workspace {
                                 row.child(files_interactions::scrollbar(rail.clone(), p))
                             }),
                     )
+                    .when_some(self.scan_activity.as_ref(), |content, scan| {
+                        content.child(scan_activity::render(self, scan.progress, p, cx))
+                    })
                     .child(
                         div()
                             .h(px(35.))
@@ -4277,7 +4292,9 @@ impl Render for Workspace {
                             .border_t_1()
                             .border_color(rgb(p.border))
                             .child(div().flex_1().min_w_0().truncate().child(label(
-                                if self.page == Page::Remote {
+                                if self.scan_activity.is_some() {
+                                    "Read-only metadata scan. Nothing is being changed.".into()
+                                } else if self.page == Page::Remote {
                                     self.remote
                                         .busy
                                         .unwrap_or(

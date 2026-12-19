@@ -224,7 +224,9 @@ fn save_sample(
 #[cfg(target_os = "linux")]
 mod completed;
 #[cfg(target_os = "linux")]
-pub use completed::{CompleteCapture, RecordReview, scan_for_history};
+pub use completed::{
+    CompleteCapture, RecordReview, scan_for_history, scan_for_history_with_progress,
+};
 
 pub fn list(store: &Path, root: &Path) -> io::Result<Vec<Point>> {
     check_store(store)?;

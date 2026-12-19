@@ -16,12 +16,12 @@ use pira_core::{
     catalog,
     classify::Category,
     compare, duplicate, health, plan, providers,
-    scan::{Scan, ScanOptions},
+    scan::{Scan, ScanOptions, ScanProgress},
 };
 use std::{
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -190,6 +190,12 @@ pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
     root.join(candidate).into_os_string().into_string().ok()
 }
 
+pub struct ScanActivity {
+    /// Last displayed worker snapshot; sampled independently of render frames.
+    pub progress: ScanProgress,
+    latest: Arc<Mutex<ScanProgress>>,
+}
+
 pub struct Workspace {
     pub page: Page,
     pub intro_skipped: bool,
@@ -292,6 +298,7 @@ pub struct Workspace {
     pub smart_discovery: crate::smart_discovery::Discovery,
     health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
+    pub scan_activity: Option<ScanActivity>,
     pub message: String,
 }
 impl Workspace {
@@ -462,6 +469,7 @@ impl Workspace {
             smart_discovery: Default::default(),
             health_generation: 0,
             cancel: None,
+            scan_activity: None,
             message: "Choose a location to begin. No background scanning.".into(),
         }
     }
@@ -820,6 +828,32 @@ impl Workspace {
         false
     }
 
+    fn sample_scan_activity(latest: Arc<Mutex<ScanProgress>>, cx: &mut Context<Self>) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(180));
+        cx.spawn(async move |weak, cx| {
+            timer.await;
+            let _ = weak.update(cx, |this, cx| {
+                let Some(active) = this.scan_activity.as_mut() else {
+                    return;
+                };
+                // A timer started for an older scan cannot publish into a newer one.
+                if !Arc::ptr_eq(&active.latest, &latest) {
+                    return;
+                }
+                if let Ok(latest) = latest.try_lock()
+                    && active.progress != *latest
+                {
+                    active.progress = *latest;
+                    cx.notify();
+                }
+                Self::sample_scan_activity(latest, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn scan_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
         if self.cancel.is_some() {
             return;
@@ -866,12 +900,29 @@ impl Workspace {
         self.message = "Scanning selected location…".into();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
+        let latest = Arc::new(Mutex::new(ScanProgress::default()));
+        self.scan_activity = Some(ScanActivity {
+            progress: ScanProgress::default(),
+            latest: Arc::clone(&latest),
+        });
+        Self::sample_scan_activity(Arc::clone(&latest), cx);
         let job = cx.background_spawn(async move {
+            let observe = |progress| {
+                if let Ok(mut latest) = latest.lock() {
+                    *latest = progress;
+                }
+            };
             #[cfg(target_os = "linux")]
-            let scanned = pira_core::history::scan_for_history(&root, &cancel);
-            #[cfg(not(target_os = "linux"))]
             let scanned =
-                pira_core::scan::scan(&root, &ScanOptions::default(), &cancel).map(|s| (s, ()));
+                pira_core::history::scan_for_history_with_progress(&root, &cancel, observe);
+            #[cfg(not(target_os = "linux"))]
+            let scanned = pira_core::scan::scan_with_progress(
+                &root,
+                &ScanOptions::default(),
+                &cancel,
+                observe,
+            )
+            .map(|s| (s, ()));
             scanned.map(|(s, capture)| {
                 let p = crate::cleanup_review::CleanupReview::new(plan::propose(&s));
                 let folders = Arc::new(Folders::from_scan(&s));
@@ -882,6 +933,7 @@ impl Workspace {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
                 this.cancel = None;
+                this.scan_activity = None;
                 match result {
                     Ok((s, p, folders, capture)) => {
                         #[cfg(target_os = "linux")]
@@ -890,7 +942,13 @@ impl Workspace {
                         }
                         #[cfg(not(target_os = "linux"))]
                         let () = capture;
-                        this.message = if s.cancelled || s.truncated || s.error_count > 0 {
+                        this.message = if s.cancelled {
+                            format!(
+                                "Scan stopped · partial results · {} files · {} folders",
+                                s.files.len(),
+                                s.directories,
+                            )
+                        } else if s.truncated || s.error_count > 0 {
                             format!(
                                 "Partial scan · {} errors · {} files",
                                 s.error_count,

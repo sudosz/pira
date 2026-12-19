@@ -1,6 +1,6 @@
 //! Linux reviewed persistence of complete default-scan aggregates already in memory.
 use super::{Sample, sample_from_scan, sampled_time, save_sample, scope_identity};
-use crate::scan::{self, Scan, ScanOptions};
+use crate::scan::{self, Scan, ScanOptions, ScanProgress};
 use rustix::fs::{self as nix, CWD, Mode, OFlags, ResolveFlags};
 use std::{
     fs::{self, File},
@@ -66,8 +66,17 @@ pub fn scan_for_history(
     root: &Path,
     cancel: &AtomicBool,
 ) -> io::Result<(Scan, Option<CompleteCapture>)> {
+    scan_for_history_with_progress(root, cancel, |_| {})
+}
+
+/// Keeps the history capture checks identical to an ordinary desktop scan.
+pub fn scan_for_history_with_progress(
+    root: &Path,
+    cancel: &AtomicBool,
+    observe: impl FnMut(ScanProgress),
+) -> io::Result<(Scan, Option<CompleteCapture>)> {
     let pinned = Anchor::open(root, false).ok();
-    let scan = scan::scan(root, &ScanOptions::default(), cancel)?;
+    let scan = scan::scan_with_progress(root, &ScanOptions::default(), cancel, observe)?;
     let capture = pinned.and_then(|scope| {
         let current = Anchor::open(&scan.root, false).ok()?;
         let sample = sample_from_scan(&scan, sampled_time().ok()?, None);
