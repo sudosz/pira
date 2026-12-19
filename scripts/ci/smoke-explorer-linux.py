@@ -467,10 +467,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="pira-explorer-") as tmp:
         temp = Path(tmp)
         root = temp / "fixture"
+        # Force the expanded full path to wrap below the non-destructive actions.
+        cleanup_relative = "CacheFixture/__pycache__/" + "generated_" * 14 + "marker.cpython-312.pyc"
         for rel, size in {
             "Atlas/Beacon.txt": 4096, "Atlas/Boreal/North.txt": 8192,
             "Atlas/Boreal/Winter.png": 2048, "South.txt": 1024,
-            "CacheFixture/__pycache__/OverlayMarkerZ.cpython-312.pyc": 3000,
+            cleanup_relative: 3000,
             "CacheFixture/.cache/UnverifiedBrowserBinary": 5000,
         }.items():
             file = root / rel
@@ -549,6 +551,7 @@ def main():
                     check_properties_escape_focus(window, image)
                 else:
                     check_page_scroll(window, image)
+                    run("xdotool", "windowsize", "--sync", window, "880", "550")
                     click(window, wait_for(window, image, "Cleanup", region=lambda row: int(row["left"]) < 165))
                     wait_for(window, image, "Unverified", absent="UnverifiedBrowserBinary")
                     cleanup_summary = normalize(" ".join(
@@ -563,7 +566,7 @@ def main():
                                            int(row["left"]) > 680 and 230 < int(row["top"]) < 470))
                     click(window, wait_for(window, image, "Copy", region=lambda row:
                                            int(row["left"]) > 200))
-                    expected = root / "CacheFixture/__pycache__/OverlayMarkerZ.cpython-312.pyc"
+                    expected = root / cleanup_relative
                     for _ in range(10):
                         result = subprocess.run(
                             ["xclip", "-selection", "clipboard", "-o"],
@@ -576,6 +579,9 @@ def main():
                         raise RuntimeError("Cleanup did not copy the exact approved fixture path")
                     print("Cleanup shows only the recognized fixture and copies its exact path.", flush=True)
                     click(window, wait_for(window, image, "Inspect", region=lambda row: int(row["left"]) > 185))
+                    # Both controls above must be usable without scrolling at
+                    # 880×550; allow room for the separate outcome below them.
+                    run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     wait_for(window, image, "allocated", region=lambda row: int(row["left"]) > 185)
                     wait_for(window, image, "filesystem", region=lambda row: int(row["left"]) > 185)
                     save_frame(image, args.screenshots, "cleanup-space-inspected")

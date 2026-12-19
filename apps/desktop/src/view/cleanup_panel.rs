@@ -222,9 +222,9 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                         .border_color(rgb(p.border))
                         .bg(rgb(p.bg))
                         .p_2()
+                        .child(actions)
                         .child(label(typography::path_label(&c.path), p.text).whitespace_normal())
                         .child(label(removal_effect(c.kind), p.muted).whitespace_normal())
-                        .child(actions)
                         .when(cfg!(target_os = "linux"), |section| match review.impact {
                             Impact::Idle => section,
                             Impact::Loading => section.child(label("Reading file metadata…", p.muted)),
