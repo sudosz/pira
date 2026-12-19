@@ -15,8 +15,43 @@ pub struct ListedFile {
     path: String,
     logical_bytes: Option<u64>,
     server_modified: Option<String>,
+    #[serde(flatten)]
+    scope: InspectionScope,
+}
+
+// Review and result deliberately share one non-authorizing contract. A host
+// pin authenticates the server, not a path, an opened object, or a root policy.
+#[derive(Serialize)]
+struct InspectionScope {
+    operation: &'static str,
     identity_verified: bool,
+    confinement_verified: bool,
     content_read: bool,
+    transfer_authorized: bool,
+}
+
+const LISTING_ONLY: InspectionScope = InspectionScope {
+    operation: "parent_metadata_listing",
+    identity_verified: false,
+    confinement_verified: false,
+    content_read: false,
+    transfer_authorized: false,
+};
+
+#[derive(Serialize)]
+struct FileReview<'a> {
+    status: &'static str,
+    profile: &'a str,
+    account: &'a str,
+    host: &'a str,
+    port: u16,
+    path: &'a str,
+    list_parent: &'a str,
+    max_listing_bytes: u64,
+    listing_timeout_seconds: u64,
+    approval: String,
+    #[serde(flatten)]
+    scope: InspectionScope,
 }
 
 impl ReviewedFile {
@@ -44,17 +79,18 @@ impl ReviewedFile {
     }
 
     pub fn review(&self) -> Value {
-        json!({
-            "status": "review",
-            "profile": self.remote.name,
-            "account": self.remote.user(),
-            "host": self.remote.host(),
-            "port": self.remote.port(),
-            "path": self.path,
-            "list_parent": &self.path[..self.parent_end],
-            "max_listing_bytes": OUTPUT_LIMIT,
-            "listing_timeout_seconds": LISTING_TIMEOUT.as_secs(),
-            "approval": self.approval(),
+        json!(FileReview {
+            status: "review",
+            profile: &self.remote.name,
+            account: self.remote.user(),
+            host: self.remote.host(),
+            port: self.remote.port(),
+            path: &self.path,
+            list_parent: &self.path[..self.parent_end],
+            max_listing_bytes: OUTPUT_LIMIT,
+            listing_timeout_seconds: LISTING_TIMEOUT.as_secs(),
+            approval: self.approval(),
+            scope: LISTING_ONLY,
         })
     }
 
@@ -77,8 +113,7 @@ impl ReviewedFile {
             path: self.path,
             logical_bytes,
             server_modified,
-            identity_verified: false,
-            content_read: false,
+            scope: LISTING_ONLY,
         })
     }
 }

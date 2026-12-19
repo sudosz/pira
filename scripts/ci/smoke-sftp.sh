@@ -207,6 +207,9 @@ with open(sys.argv[1], encoding="utf-8") as result:
     review = json.load(result)
 assert review["status"] == "review" and review["profile"] == "fixture"
 assert review["path"] == sys.argv[2] and review["list_parent"] == sys.argv[3]
+assert review["operation"] == "parent_metadata_listing"
+for field in ("identity_verified", "confinement_verified", "content_read", "transfer_authorized"):
+    assert review[field] is False
 assert re.fullmatch(r"[0-9a-f]{64}", review["approval"])
 print(review["approval"])
 PYTHON
@@ -248,9 +251,14 @@ import sys
 
 with open(sys.argv[1], encoding="utf-8") as result:
     report = json.load(result)
-assert set(report) == {"path", "logical_bytes", "server_modified", "identity_verified", "content_read"}
+assert set(report) == {
+    "path", "logical_bytes", "server_modified", "operation", "identity_verified",
+    "confinement_verified", "content_read", "transfer_authorized",
+}
 assert report["path"] == sys.argv[2] and report["logical_bytes"] == 4
-assert report["identity_verified"] is False and report["content_read"] is False
+assert report["operation"] == "parent_metadata_listing"
+for field in ("identity_verified", "confinement_verified", "content_read", "transfer_authorized"):
+    assert report[field] is False
 assert datetime.fromisoformat(report["server_modified"].replace("Z", "+00:00")).utcoffset() is not None
 PYTHON
 for mode in link missing directory wrong-pin; do
