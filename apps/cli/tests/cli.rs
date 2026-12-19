@@ -252,6 +252,14 @@ fn cli_clean_filters_cache_hints_and_preserves_every_file() {
         (".npm/_cacache/content-v2/sha512/ab/data", "npm lookalike"),
         (".npm/_cacache/index-v5/ab/index", "npm index"),
         ("ignored/__pycache__/ignored.cpython-312.pyc", "excluded"),
+        (
+            "AppData/Local/Google/Chrome/User Data/__pycache__/browser.cpython-312.pyc",
+            "protected browser fixture",
+        ),
+        (
+            "project/.git/__pycache__/metadata.cpython-312.pyc",
+            "protected version-control fixture",
+        ),
         (".cache", "ordinary file"),
     ];
     for (name, content) in files {

@@ -164,15 +164,67 @@ pub(crate) fn is_browser_scope(name: &OsStr) -> bool {
             "mozilla",
             "firefox",
             "google-chrome",
+            "chrome",
+            "chrome beta",
+            "chrome canary",
+            "chrome for testing",
+            "com.google.chrome",
+            "com.google.chrome.beta",
+            "com.google.chrome.canary",
             "chromium",
+            "org.chromium.chromium",
             "bravesoftware",
+            "brave browser",
+            "com.brave.browser",
             "microsoft-edge",
             "microsoft edge",
+            "com.microsoft.edgemac",
+            "vivaldi",
+            "com.vivaldi.vivaldi",
+            "opera browser",
+            "com.operasoftware.opera",
+            "safari",
+            "com.apple.safari",
+            "com.apple.safaritechnologypreview",
+            "tor browser",
+            "librewolf",
+            "waterfox",
+            "floorp",
+            "zen",
             ".zen",
+            "app.zen-browser.zen",
         ]
         .iter()
         .any(|known| name.eq_ignore_ascii_case(known))
     })
+}
+
+// A cleanup hint is weaker than evidence about the role of the enclosing
+// directory. Refuse known protected namespaces before any candidate probe.
+fn is_protected_review_scope(name: &OsStr) -> bool {
+    is_recovery_directory(name)
+        || name.to_str().is_some_and(|name| {
+            [
+                ".git",
+                ".hg",
+                ".svn",
+                ".ssh",
+                ".gnupg",
+                ".trash",
+                ".trashes",
+                "$recycle.bin",
+                "recycler",
+            ]
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
+                || name
+                    .split_at_checked(".trash-".len())
+                    .is_some_and(|(prefix, uid)| {
+                        prefix.eq_ignore_ascii_case(".trash-")
+                            && !uid.is_empty()
+                            && uid.bytes().all(|byte| byte.is_ascii_digit())
+                    })
+        })
 }
 
 fn propose_with_probe(
@@ -193,7 +245,7 @@ fn propose_with_probe(
     let inspect_firefox = filter.kind == Some(CandidateKind::FirefoxHttp);
     if scan.root.components().any(|component| {
         let name = component.as_os_str();
-        is_recovery_directory(name) || (!inspect_firefox && is_browser_scope(name))
+        is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
     }) {
         return plan;
     }
@@ -213,7 +265,7 @@ fn propose_with_probe(
         };
         if parent.components().any(|component| {
             let name = component.as_os_str();
-            is_recovery_directory(name) || (!inspect_firefox && is_browser_scope(name))
+            is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
         }) {
             continue;
         }
@@ -270,6 +322,60 @@ mod tests {
     use super::*;
     use crate::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn protected_review_rejects_generated_lookalikes_before_any_manifest_probe() {
+        let dir = tempfile::tempdir().unwrap();
+        let protected = [
+            "AppData/Local/Google/Chrome/User Data",
+            "Library/Caches/COM.APPLE.SAFARI",
+            "Library/Application Support/Zen",
+            "xdg-cache/vivaldi/Default",
+            "project/.git/objects",
+            "private/.SSH",
+            "mount/.Trash-1000/files",
+            "volume/$RECYCLE.BIN/SID",
+        ];
+        let leaves = [
+            "__pycache__/private.cpython-312.pyc",
+            "Cargo.toml",
+            "target/debug/private.d",
+        ];
+        for scope in protected
+            .into_iter()
+            .chain(["work/chrome-extension-project"])
+        {
+            for leaf in leaves {
+                let file = dir.path().join(scope).join(leaf);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(&file, b"untouched").unwrap();
+            }
+        }
+        let scan_path =
+            |p: &Path| scan(p, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let mut manifests = Vec::new();
+        let plan = propose_with_probe(&scan_path(dir.path()), ProposalFilter::default(), |path| {
+            manifests.push(path.to_owned());
+            path.is_file()
+        });
+        assert_eq!(plan.candidates.len(), 2);
+        assert_eq!(plan.candidate_logical_bytes, 18);
+        assert!(!plan.executable);
+        assert!(plan.candidates.iter().all(|c| !c.selected));
+        assert_eq!(manifests.len(), 1);
+        assert!(manifests[0].ends_with("chrome-extension-project/Cargo.toml"));
+        for scope in protected {
+            let scan = scan_path(&dir.path().join(scope));
+            assert_eq!(scan.files.len(), 3);
+            let plan = propose_with_probe(&scan, ProposalFilter::default(), |_| {
+                panic!("protected roots must not probe manifests");
+            });
+            assert!(plan.candidates.is_empty(), "{scope}");
+            for file in scan.files {
+                assert_eq!(fs::read(file.path).unwrap(), b"untouched");
+            }
+        }
+    }
 
     #[test]
     fn probes_each_in_scope_cargo_project_once_and_only_for_dependency_records() {
