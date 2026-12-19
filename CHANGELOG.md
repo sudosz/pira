@@ -5,6 +5,10 @@
 - Offer scan-free starting actions, with a clear distinction between direct browsing and indexed search.
 - Open a nested folder or copy an exact path directly from Linux live browse.
 - Show actual scan counts and a stop control, with reduced-motion support and no estimated percentage.
+- Keep Live Files refresh local to the displayed directory; return to indexed Files before rescanning.
+- Keep partial file results after Stop without starting a Cleanup review.
+- Show what matched each Cleanup rule without selecting or approving files for removal.
+- Mark SFTP file inspection as metadata-only in both its review and result.
 
 - Search workspace sections from the Go to palette with Ctrl+K or ⌘K.
 - Pause and resume desktop Copy at file boundaries, without changing completed files.
