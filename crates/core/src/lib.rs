@@ -3,8 +3,8 @@
 pub mod backup;
 pub mod cargo_cleanup;
 pub mod catalog;
-pub mod cleanup_impact;
 pub mod classify;
+pub mod cleanup_impact;
 pub mod compare;
 pub mod duplicate;
 pub mod file_preview;

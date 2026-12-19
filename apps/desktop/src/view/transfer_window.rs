@@ -510,20 +510,29 @@ impl TransferWindow {
         let prompt = cx.prompt_for_new_path(&directory, Some("pira-transfer-report.json"));
         cx.spawn(async move |owner, cx| {
             let result = match prompt.await {
-                Ok(Ok(Some(path))) => Some(cx.background_spawn(async move { write_transfer_report(&path, &report) }).await),
+                Ok(Ok(Some(path))) => Some(
+                    cx.background_spawn(async move { write_transfer_report(&path, &report) })
+                        .await,
+                ),
                 Ok(Ok(None)) => None,
-                _ => Some(Err(std::io::Error::other("The system save picker is unavailable."))),
+                _ => Some(Err(std::io::Error::other(
+                    "The system save picker is unavailable.",
+                ))),
             };
             let _ = owner.update(cx, |this, cx| {
                 this.picking = false;
                 this.notice = match result {
                     Some(Ok(())) => Some("Private transfer report saved.".into()),
-                    Some(Err(error)) => Some(format!("Could not save report: {}", typography::path_label(Path::new(&error.to_string())))),
+                    Some(Err(error)) => Some(format!(
+                        "Could not save report: {}",
+                        typography::path_label(Path::new(&error.to_string()))
+                    )),
                     None => None,
                 };
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -1306,12 +1315,19 @@ impl Render for TransferWindow {
                     .border_t_1()
                     .border_color(rgb(p.border))
                     .child(
-                        label(footer.to_owned(), if report_feedback.is_some() { p.text } else { p.muted })
-                            .id("transfer-footer-status")
-                            .role(Role::Status)
-                            .aria_label(footer.to_owned())
-                            .flex_1()
-                            .min_w_0(),
+                        label(
+                            footer.to_owned(),
+                            if report_feedback.is_some() {
+                                p.text
+                            } else {
+                                p.muted
+                            },
+                        )
+                        .id("transfer-footer-status")
+                        .role(Role::Status)
+                        .aria_label(footer.to_owned())
+                        .flex_1()
+                        .min_w_0(),
                     )
                     .when(self.cut_selected(), |row| {
                         #[cfg(target_os = "linux")]
