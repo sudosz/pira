@@ -60,6 +60,7 @@ case "$phase" in
     bash scripts/ci/linux-deps.sh consumer "$dir"
     sudo apt-get install -y --no-install-recommends zstd
     zstd -dc -- "$dir/Pira-Source.tar.zst" | python3 scripts/ci/verify-public-docs.py archive
+    python3 scripts/ci/test-verify-linux-installed-payload.py
     bash scripts/ci/verify-linux-install.sh review "$dir" "$commit"
     bash scripts/ci/verify-linux-package.sh "$dir" "$commit"
     install -d -m 0700 /tmp/pira-verified-debian

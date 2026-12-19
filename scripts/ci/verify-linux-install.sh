@@ -100,13 +100,11 @@ case "$phase" in
     installed || fail 'APT did not install the Pira package.'
     [[ $(dpkg-query -W -f='${Version}' pira) == "$deb_version" ]] ||
       fail 'APT installed a different Pira version.'
-    dpkg-deb --fsys-tarfile "$package" > "$work/payload.tar"
     for path in /usr/bin/pira /usr/bin/pira-desktop "$desktop" "$icon"; do
       [[ -f "$path" && ! -L "$path" ]] || fail "Missing installed file: $path"
       dpkg-query -S "$path" | grep -Fx "pira: $path"
-      tar -xOf "$work/payload.tar" ".$path" | cmp -s -- - "$path" ||
-        fail "Installed bytes do not match package: $path"
     done
+    python3 "$script/verify-linux-installed-payload.py" "$package" /
     for binary in /usr/bin/pira /usr/bin/pira-desktop; do
       dependencies=$(ldd "$binary")
       printf '%s\n' "$dependencies"

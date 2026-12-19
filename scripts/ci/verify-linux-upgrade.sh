@@ -104,15 +104,13 @@ assert_package_files() {
   local expected_archive=$1 path
   # Compare each installed file with the exact verified .deb, not merely the
   # package database which could say upgraded while stale files still exist.
-  dpkg-deb --fsys-tarfile "$expected_archive" > "$work/payload.tar"
   for path in "${paths[@]}"; do
     local owned
     owned=$(dpkg-query -S "/$path")
     [[ "$owned" == "pira: /$path" && -f "/$path" && ! -L "/$path" ]] ||
       fail "Missing installed package file: /$path"
-    tar -xOf "$work/payload.tar" "./$path" | cmp -s - "/$path" ||
-      fail "Installed bytes do not match package: /$path"
   done
+  python3 "$script/verify-linux-installed-payload.py" "$expected_archive" /
 }
 lifecycle="$script/verify-linux-install.sh"
 legacy="$work/legacy-user"

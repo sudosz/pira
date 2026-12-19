@@ -53,10 +53,14 @@ It stages a private copy, checks the unsigned inventory and build identity, reje
 Debian hooks, and compares the Debian and portable payloads, including checked-in
 notices and desktop assets. It does not install, execute or authenticate the software.
 The clean Ubuntu 24.04 APT rehearsal repeats this review on its own staged bytes
-and compares the installed executables and desktop entry/icon to the same package.
+and compares the installed executables and desktop entry/icon to the same package in
+one bounded stream, without writing an uncompressed payload tar to disk. The same
+comparison is used before and after the upgrade.
 
 Run `python3 scripts/ci/test-verify-linux-install.py` for the synthetic preflight
-fixtures. The actual APT install, launcher and purge phases still need an
+fixtures or `python3 scripts/ci/test-verify-linux-installed-payload.py` to check
+the streamed comparison using a disposable .deb and test files. The actual APT
+install, launcher and purge phases still need an
 explicitly disposable Ubuntu 24.04 container.
 
 ## Before a real release
