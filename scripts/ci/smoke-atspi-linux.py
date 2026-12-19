@@ -298,7 +298,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: current("Overview"), "the current Overview button")
     click(wait(lambda: find("Files"), "the Files button"))
     wait(lambda: current("Files"), "Files becoming the current section")
-    click(wait(lambda: find("Go to Ctrl+K"), "the Go to button"))
+    click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
     dialog = wait(lambda: find("Go to section"), "the Go to dialog")
     click(wait(lambda: find("Overview", under=dialog), "Overview inside the Go to dialog"))
     wait(lambda: current("Overview") if not find("Go to section") else None,
