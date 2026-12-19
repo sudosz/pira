@@ -165,8 +165,17 @@ pub fn preview_daily_schedule(at: &str, offset: &str) -> io::Result<Value> {
     preview_schedule(at, offset, None)
 }
 
-/// Render a Linux systemd user timer and service for manual review, without
-/// touching the named paths or installing, enabling, or running anything.
+/// Inputs for a Linux systemd draft. A fingerprint comes from a separate,
+/// explicitly reviewed `backup-fingerprint` command; it is not read at draft time.
+pub struct SystemdScheduleOptions<'a> {
+    pub at: &'a str,
+    pub offset: &'a str,
+    pub weekdays: Option<&'a str>,
+    pub expect_repository_fingerprint: Option<&'a str>,
+}
+
+/// Render an unguarded Linux systemd draft for manual review. The named paths
+/// are not accessed and no unit is installed, enabled, or run.
 pub fn systemd_schedule(
     pira: &Path,
     source: &Path,
@@ -176,8 +185,40 @@ pub fn systemd_schedule(
     offset: &str,
     weekdays: Option<&str>,
 ) -> io::Result<Value> {
+    systemd_schedule_with_options(
+        pira,
+        source,
+        repository,
+        password_file,
+        SystemdScheduleOptions {
+            at,
+            offset,
+            weekdays,
+            expect_repository_fingerprint: None,
+        },
+    )
+}
+
+/// Render a Linux systemd user timer and service for manual review, optionally
+/// requiring a reviewed repository fingerprint before the service can back up.
+pub fn systemd_schedule_with_options(
+    pira: &Path,
+    source: &Path,
+    repository: &Path,
+    password_file: &Path,
+    options: SystemdScheduleOptions<'_>,
+) -> io::Result<Value> {
     if !cfg!(target_os = "linux") {
         return Err(invalid("systemd backup units are only supported on Linux"));
+    }
+    let SystemdScheduleOptions {
+        at,
+        offset,
+        weekdays,
+        expect_repository_fingerprint,
+    } = options;
+    if let Some(pin) = expect_repository_fingerprint {
+        super::validate_repository_fingerprint(pin)?;
     }
     fn path_arg(path: &Path) -> io::Result<&str> {
         let text = path
@@ -245,14 +286,26 @@ pub fn systemd_schedule(
         "[Unit]\nDescription=Pira local backup schedule\n\n[Timer]\nOnCalendar={calendar}\nPersistent=no\nWakeSystem=no\nUnit=pira-local-backup.service\n\n[Install]\nWantedBy=timers.target\n"
     );
     // Paths are separate arguments, never expanded by a shell or systemd.
+    // The pin is validated separately before it can enter the unit text.
+    let (guard_note, guard_arg) = match expect_repository_fingerprint {
+        Some(pin) => (
+            "# A reviewed repository fingerprint is required at backup time.\n",
+            format!(" --expect-repository-fingerprint \"{pin}\""),
+        ),
+        None => (
+            "# No repository fingerprint is required at backup time.\n",
+            String::new(),
+        ),
+    };
     let service = format!(
-        "# Draft only: source and repository identities are not verified. Do not use removable or replaceable mounts.\n[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"\n"
+        "# Draft only: source and repository identities are not verified during generation. Do not use removable or replaceable mounts.\n{guard_note}\n[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"{guard_arg}\n"
     );
     Ok(json!({
         "mode": "systemd-user-unit-draft",
         "configured": false,
         "source_identity_verified": false,
         "repository_identity_verified": false,
+        "repository_guarded_at_runtime": expect_repository_fingerprint.is_some(),
         "removable_media_supported": false,
         "fixed_utc_offset": offset,
         "observes_daylight_saving_time": false,

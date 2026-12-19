@@ -339,6 +339,9 @@ enum Command {
         utc_offset: String,
         #[arg(long)]
         weekdays: Option<String>,
+        /// Require an independently reviewed repository fingerprint when the draft runs.
+        #[arg(long)]
+        expect_repository_fingerprint: Option<String>,
     },
     /// Read an existing Linux restic repository's identity without making a snapshot.
     BackupFingerprint {
@@ -986,14 +989,18 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             at,
             utc_offset,
             weekdays,
-        } => backup::systemd_schedule(
+            expect_repository_fingerprint,
+        } => backup::systemd_schedule_with_options(
             &pira,
             &source,
             &repository,
             &password_file,
-            &at,
-            &utc_offset,
-            weekdays.as_deref(),
+            backup::SystemdScheduleOptions {
+                at: &at,
+                offset: &utc_offset,
+                weekdays: weekdays.as_deref(),
+                expect_repository_fingerprint: expect_repository_fingerprint.as_deref(),
+            },
         )?,
         Command::BackupFingerprint { repository } => backup::repository_fingerprint(&repository)?,
         Command::Backup {

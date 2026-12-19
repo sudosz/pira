@@ -14,7 +14,37 @@ use std::{
 #[cfg(target_os = "linux")]
 mod pinned;
 mod schedule;
-pub use schedule::{preview_daily_schedule, preview_schedule, systemd_schedule};
+pub use schedule::{
+    SystemdScheduleOptions, preview_daily_schedule, preview_schedule, systemd_schedule,
+    systemd_schedule_with_options,
+};
+
+fn validate_repository_fingerprint(fingerprint: &str) -> io::Result<()> {
+    fn lowercase_hex(bytes: &[u8]) -> bool {
+        bytes
+            .iter()
+            .all(|&byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    }
+
+    fn id(part: &str) -> bool {
+        (1..=16).contains(&part.len())
+            && lowercase_hex(part.as_bytes())
+            && (part.len() == 1 || !part.starts_with('0'))
+    }
+
+    let fields: Vec<_> = fingerprint.splitn(5, ':').collect();
+    if let ["v1", device, inode, hash] = fields.as_slice()
+        && id(device)
+        && id(inode)
+        && hash.len() == 64
+        && lowercase_hex(hash.as_bytes())
+    {
+        return Ok(());
+    }
+    Err(invalid(
+        "use the fingerprint printed by pira backup-fingerprint",
+    ))
+}
 
 pub enum Operation<'a> {
     Init,
@@ -409,6 +439,7 @@ fn run_pinned_backup(
     {
         // No process starts and nothing is written until the held directory and
         // bounded config match an independently reviewed fingerprint.
+        validate_repository_fingerprint(expected)?;
         let held = pinned::Repository::open(repository)?;
         if held.fingerprint()? != expected {
             return Err(invalid(

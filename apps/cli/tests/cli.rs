@@ -126,34 +126,35 @@ fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
 #[test]
 fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
     let temporary = tempfile::tempdir().unwrap();
-    let invoke = |source: &str, offset: &str, weekdays: &str| {
-        Command::new(env!("CARGO_BIN_EXE_pira"))
-            .current_dir(temporary.path())
-            .env("PATH", "")
-            .args([
-                "backup-schedule-systemd",
-                "--pira",
-                "/opt/pira bin/pira",
-                "--source",
-                source,
-                "--repository",
-                "/missing-backup/repo",
-                "--password-file",
-                "/missing-keys/password",
-                "--at",
-                "02:00",
-                "--utc-offset",
-                offset,
-                "--weekdays",
-                weekdays,
-            ])
-            .output()
-            .unwrap()
+    let invoke = |source: &str, offset: &str, weekdays: &str, pin: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pira"));
+        command.current_dir(temporary.path()).env("PATH", "").args([
+            "backup-schedule-systemd",
+            "--pira",
+            "/opt/pira bin/pira",
+            "--source",
+            source,
+            "--repository",
+            "/missing-backup/repo",
+            "--password-file",
+            "/missing-keys/password",
+            "--at",
+            "02:00",
+            "--utc-offset",
+            offset,
+            "--weekdays",
+            weekdays,
+        ]);
+        if let Some(pin) = pin {
+            command.args(["--expect-repository-fingerprint", pin]);
+        }
+        command.output().unwrap()
     };
-    let report = json(invoke("/missing-docs/آرشیو", "+03:30", "mon,wed,fri"));
+    let report = json(invoke("/missing-docs/آرشیو", "+03:30", "mon,wed,fri", None));
     assert_eq!(report["configured"], false);
     assert_eq!(report["source_identity_verified"], false);
     assert_eq!(report["repository_identity_verified"], false);
+    assert_eq!(report["repository_guarded_at_runtime"], false);
     assert_eq!(report["removable_media_supported"], false);
     let service = report["files"][0]["contents"].as_str().unwrap();
     let timer = report["files"][1]["contents"].as_str().unwrap();
@@ -161,17 +162,171 @@ fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
     assert!(service.contains(r#"create "/missing-docs/آرشیو""#));
     assert!(service.contains("Do not use removable or replaceable mounts."));
     assert!(!service.contains("forget"));
+    assert!(!service.contains("--expect-repository-fingerprint"));
     assert!(timer.contains("OnCalendar=Tue,Thu,Sun *-*-* 22:30:00 UTC"));
     assert!(timer.contains("Persistent=no"));
     assert!(timer.contains("WakeSystem=no"));
     assert!(fs::read_dir(temporary.path()).unwrap().next().is_none());
-    assert!(!invoke("/missing-backup", "+03:30", "mon").status.success());
-    assert!(!invoke("/invalid%h", "+03:30", "mon").status.success());
-    assert!(!invoke("/invalid$HOME", "+03:30", "mon").status.success());
     assert!(
-        !invoke("/missing-docs", "+03:30", "mon,mon")
+        !invoke("/missing-backup", "+03:30", "mon", None)
             .status
             .success()
+    );
+    assert!(!invoke("/invalid%h", "+03:30", "mon", None).status.success());
+    assert!(
+        !invoke("/invalid$HOME", "+03:30", "mon", None)
+            .status
+            .success()
+    );
+    assert!(
+        !invoke("/missing-docs", "+03:30", "mon,mon", None)
+            .status
+            .success()
+    );
+
+    let pin = format!("v1:1:2:{}", "a".repeat(64));
+    let guarded = json(invoke(
+        "/missing-docs/آرشیو",
+        "+03:30",
+        "mon,wed,fri",
+        Some(&pin),
+    ));
+    assert_eq!(guarded["configured"], false);
+    assert_eq!(guarded["source_identity_verified"], false);
+    assert_eq!(guarded["repository_identity_verified"], false);
+    assert_eq!(guarded["repository_guarded_at_runtime"], true);
+    assert_eq!(guarded["removable_media_supported"], false);
+    assert_eq!(guarded["files"][1], report["files"][1]);
+    let service = guarded["files"][0]["contents"].as_str().unwrap();
+    assert!(service.contains(&format!(
+        r#"create "/missing-docs/آرشیو" --expect-repository-fingerprint "{pin}""#
+    )));
+    for bad in [
+        String::new(),
+        format!("{pin}\nExecStart=/invalid"),
+        format!("{pin}%h"),
+        format!("{pin}\""),
+        format!("{pin}:another-field"),
+        format!("v2:1:2:{}", "a".repeat(64)),
+        format!("v1:0001:2:{}", "a".repeat(64)),
+        format!("v1:10000000000000000:2:{}", "a".repeat(64)),
+        format!("v1:1:2:{}", "A".repeat(64)),
+        format!("v1:1:2:{}", "a".repeat(63)),
+    ] {
+        let rejected = invoke("/missing-docs", "+03:30", "mon", Some(&bad));
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+    }
+    assert!(fs::read_dir(temporary.path()).unwrap().next().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_systemd_backup_draft_carries_a_real_pin_and_refuses_a_replacement() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let source = root.join("fixture source");
+    let repo = root.join("fixture repo");
+    let displaced = root.join("old repo");
+    let pass = root.join("fixture pass");
+    let bin = root.join("fixture bin");
+    let marker = root.join("provider-started");
+    for directory in [&source, &repo, &bin] {
+        fs::create_dir(directory).unwrap();
+    }
+    fs::write(source.join("payload"), b"fixture payload").unwrap();
+    fs::write(repo.join("config"), b"fixture config").unwrap();
+    fs::write(&pass, b"fixture password").unwrap();
+    fs::set_permissions(&pass, fs::Permissions::from_mode(0o600)).unwrap();
+
+    // A controlled restic stand-in refuses an unanchored repository pathname.
+    let provider = bin.join("restic");
+    fs::write(
+        &provider,
+        r#"#!/bin/sh
+set -eu
+test "$4" = "--repo"
+case "$5" in /proc/*/fd/*) ;; *) exit 2 ;; esac
+test -f "$5/config"
+printf 'ran' > "$PIRA_FIXTURE_MARKER"
+printf '{}\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let pira = Path::new(env!("CARGO_BIN_EXE_pira"))
+        .canonicalize()
+        .unwrap();
+    let identity = json(run(&["backup-fingerprint", "--repository", path(&repo)]));
+    let pin = identity["fingerprint"].as_str().unwrap();
+    let draft = json(run(&[
+        "backup-schedule-systemd",
+        "--pira",
+        path(&pira),
+        "--source",
+        path(&source),
+        "--repository",
+        path(&repo),
+        "--password-file",
+        path(&pass),
+        "--at",
+        "02:00",
+        "--utc-offset",
+        "+03:30",
+        "--expect-repository-fingerprint",
+        pin,
+    ]));
+    assert!(!marker.exists(), "rendering launched the provider");
+
+    // Assert the unit emitted these exact literal arguments, then execute
+    // them directly in the fixture; never ask systemd to install or run it.
+    let exact = format!(
+        r#"ExecStart="{}" backup --repository "{}" --password-file "{}" create "{}" --expect-repository-fingerprint "{}""#,
+        pira.display(),
+        repo.display(),
+        pass.display(),
+        source.display(),
+        pin
+    );
+    let service = draft["files"][0]["contents"].as_str().unwrap();
+    assert!(service.lines().any(|line| line == exact));
+    let launch = || {
+        Command::new(&pira)
+            .env("PATH", &bin)
+            .env("PIRA_FIXTURE_MARKER", &marker)
+            .args([
+                "backup",
+                "--repository",
+                path(&repo),
+                "--password-file",
+                path(&pass),
+                "create",
+                path(&source),
+                "--expect-repository-fingerprint",
+                pin,
+            ])
+            .output()
+            .unwrap()
+    };
+    assert_eq!(json(launch())["repository_fingerprint_matched"], true);
+    assert_eq!(fs::read(&marker).unwrap(), b"ran");
+    fs::remove_file(&marker).unwrap();
+
+    fs::rename(&repo, &displaced).unwrap();
+    fs::create_dir(&repo).unwrap();
+    // Even a same-config replacement must not reach the provider.
+    fs::copy(displaced.join("config"), repo.join("config")).unwrap();
+    let refused = launch();
+    assert!(!refused.status.success());
+    assert!(refused.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no backup started"));
+    assert!(!marker.exists());
+    assert_eq!(
+        fs::read(source.join("payload")).unwrap(),
+        b"fixture payload"
     );
 }
 

@@ -273,14 +273,17 @@ service and timer as JSON, with the text of each file:
 pira backup-schedule-systemd --pira /usr/local/bin/pira \
   --source /home/alex/documents --repository /home/alex/backups/restic \
   --password-file /home/alex/keys/restic-pass \
-  --at 02:00 --utc-offset +03:30 --weekdays mon,wed,fri
+  --at 02:00 --utc-offset +03:30 --weekdays mon,wed,fri \
+  --expect-repository-fingerprint '<fingerprint from the first command>'
 ```
 
-Review both files before manually installing or enabling either. **Do not use
-this draft with removable or replaceable mounts.** It does not verify the
-identity of either path; a different drive or repository at the same path could
-be used. This command opens no source, repository or password file, and does not
-write files or start a job. The draft invokes only a local backup: no initialization, retention,
+Review both files before manually installing or enabling either. The draft
+requires that fingerprint when Pira runs the backup, not when rendering the files.
+If you omit the option, the generated service does not guard the repository.
+**Do not use these drafts with removable or replaceable mounts:** even the
+guarded draft does not verify the source or password file identity. This command
+opens no source, repository or password file, writes no files, and starts no job.
+The draft invokes only a local backup: no initialization, retention,
 deletion, retries, wake-from-sleep request, or replay after timer inactivity.
 It does not follow daylight-saving changes. A missed event during suspend can
 still run when the machine resumes. Use trusted installed Pira and restic
