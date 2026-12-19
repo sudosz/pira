@@ -8,7 +8,24 @@ use crate::{
     workspace::Workspace,
 };
 use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
-use pira_core::human_bytes;
+use pira_core::{human_bytes, plan::CandidateKind};
+
+fn removal_effect(kind: CandidateKind) -> &'static str {
+    match kind {
+        CandidateKind::Cargo => {
+            "Removing this record could make Cargo check or rebuild dependencies."
+        }
+        CandidateKind::PythonBytecode => {
+            "Python may have to compile the module again if its source is available."
+        }
+        CandidateKind::NpmContent => {
+            "npm may need to download this again. Offline installs can lose access to it."
+        }
+        CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => {
+            "Pira does not offer a cleanup action for this item."
+        }
+    }
+}
 
 pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let Some(review) = &this.cleanup else {
@@ -19,7 +36,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     let mut card = panel(p)
         .child(heading("Cleanup suggestions", p))
         .child(label(
-            "Read-only review of recognized build and package artifacts. Browser data is not suggested.",
+            "Review only. Nothing here is selected or removed. Known browser and protected folders are left out.",
             p.muted,
         ));
     if !plan.scan_complete {
@@ -154,6 +171,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                         .bg(rgb(p.bg))
                         .p_2()
                         .child(label(typography::path_label(&path), p.text).whitespace_normal())
+                        .child(label(removal_effect(c.kind), p.muted).whitespace_normal())
                         .when(cfg!(target_os = "linux"), |section| match review.impact {
                             Impact::Idle => section.child(div().flex().child(chart_button(
                                 ("cleanup-space-use", index), p,
