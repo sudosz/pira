@@ -240,7 +240,9 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                     description = node.get_description() or ""
                     if (node.get_name() == "Show full path"
                             and folder in description
-                            and "module.cpython-312.pyc" in description):
+                            and "module.cpython-312.pyc" in description
+                            and "Match: CPython .pyc filename in __pycache__." in description
+                            and "Unverified for removal." in description):
                         return node
                 return None
 

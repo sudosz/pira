@@ -36,7 +36,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     let mut card = panel(p)
         .child(heading("Cleanup suggestions", p))
         .child(label(
-            "Review only. Nothing here is selected or removed. Known browser and protected folders are left out.",
+            "Matches apply to individual files, not their parent folders. Nothing is selected or removed. Known browser and protected folders are left out.",
             p.muted,
         ));
     if !plan.scan_complete {
@@ -117,6 +117,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         let c = &plan.candidates[index];
         let expanded = review.shown_path == Some(index);
         let relative = c.path.strip_prefix(&plan.root).unwrap_or(&c.path);
+        let evidence = cleanup_review::candidate_evidence(c);
         let toggle = chart_button(
             ("cleanup-show-path", index),
             p,
@@ -134,7 +135,10 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         } else {
             "Show full path"
         })
-        .aria_description(typography::path_label(relative))
+        .aria_description(format!(
+            "{}. Match: {evidence} Unverified for removal.",
+            typography::path_label(relative),
+        ))
         .aria_expanded(expanded)
         .hover(move |s| s.bg(rgb(p.active)))
         .child(label(
@@ -159,7 +163,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                     .border_color(gpui::transparent_black())
                     .child(toggle),
                 )
-                .child(label(c.reason, p.dim))
+                .child(label(format!("Match: {evidence}"), p.muted).whitespace_normal())
                 .when(expanded, |row| {
                     let path = c.path.clone();
                     let description = typography::path_label(relative);
@@ -224,6 +228,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                         .p_2()
                         .child(actions)
                         .child(label(typography::path_label(&c.path), p.text).whitespace_normal())
+                        .child(label(c.reason, p.muted).whitespace_normal())
                         .child(label(removal_effect(c.kind), p.muted).whitespace_normal())
                         .when(cfg!(target_os = "linux"), |section| match review.impact {
                             Impact::Idle => section,

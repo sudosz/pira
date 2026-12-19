@@ -1,9 +1,24 @@
 //! Bounded, read-only cleanup review over the completed inventory. Never a move plan.
-use pira_core::plan::{CandidateKind, CleanupPlan};
+use pira_core::plan::{Candidate, CandidateKind, CleanupPlan};
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 const LIMIT: usize = 50;
 pub const FILTERS: [&str; 4] = ["All suggestions", "Cargo", "CPython", "npm"];
+
+/// Explain the planner's recorded match, without inspecting the file again.
+/// Neither the evidence nor the size is authorization to remove the file.
+pub fn candidate_evidence(candidate: &Candidate) -> &'static str {
+    match candidate.kind {
+        CandidateKind::Cargo => {
+            "Cargo .d record under target/debug or target/release; project Cargo.toml found."
+        }
+        CandidateKind::PythonBytecode => "CPython .pyc filename in __pycache__.",
+        CandidateKind::NpmContent => "Digest-shaped path in npm’s _cacache/content-v2 layout.",
+        // Not desktop suggestions. Keep the planner's cautious wording if the
+        // presentation is ever reused for another review.
+        CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => candidate.reason,
+    }
+}
 
 fn group(kind: CandidateKind) -> Option<usize> {
     match kind {
@@ -158,7 +173,68 @@ pub fn inspect_impact(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pira_core::{classify::Category, plan::Candidate};
+    use pira_core::classify::Category;
+
+    #[test]
+    fn recognized_files_show_rule_evidence_not_a_removal_approval() {
+        use pira_core::{
+            plan::propose,
+            scan::{ScanOptions, scan},
+        };
+        use std::{fs, sync::atomic::AtomicBool};
+
+        let root = tempfile::tempdir().unwrap();
+        let npm = format!(
+            "home/.npm/_cacache/content-v2/sha256/ab/cd/{}",
+            "0".repeat(60)
+        );
+        let expected = [
+            (
+                "project/target/debug/deps/crate.d",
+                "Cargo .d record under target/debug or target/release; project Cargo.toml found.",
+            ),
+            (
+                "project/__pycache__/sample.cpython-313.pyc",
+                "CPython .pyc filename in __pycache__.",
+            ),
+            (
+                npm.as_str(),
+                "Digest-shaped path in npm’s _cacache/content-v2 layout.",
+            ),
+        ];
+        for path in expected.iter().map(|(path, _)| *path).chain([
+            "project/Cargo.toml",
+            "unrelated/target/debug/deps/lookalike.d",
+            "project/sibling.cpython-313.pyc",
+            "home/.npm/_cacache/content-v2/sha256/ab/cd/not-a-digest",
+        ]) {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"test fixture").unwrap();
+        }
+        let scan = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let review = CleanupReview::new(propose(&scan));
+        assert!(!review.plan.executable);
+        assert!(review.shown_path.is_none());
+        assert_eq!(review.groups[0].count, expected.len());
+        for (path, reason) in expected {
+            let candidate = review
+                .plan
+                .candidates
+                .iter()
+                .find(|item| item.path == root.path().join(path))
+                .unwrap();
+            assert_eq!(candidate_evidence(candidate), reason);
+            assert_eq!(candidate.risk, "unverified");
+            assert!(!candidate.selected);
+            assert_eq!(fs::read(&candidate.path).unwrap(), b"test fixture");
+        }
+    }
 
     #[test]
     fn groups_keep_exact_totals_but_bound_rows_to_the_largest_fifty() {
