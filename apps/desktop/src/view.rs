@@ -3510,8 +3510,10 @@ impl Render for Workspace {
                                 210,
                                 7.0,
                             ))
-                            .when(!files_page || (!live_files && self.scan.is_none()), |header| {
-                                header.child(
+                            .when(
+                                !files_page || (!live_files && self.scan.is_none()),
+                                |header| {
+                                    header.child(
                                     label(
                                         if files_page
                                             && self.scan.is_none()
@@ -3526,7 +3528,8 @@ impl Render for Workspace {
                                     .text_size(px(14.))
                                     .line_height(px(21.)),
                                 )
-                            }),
+                                },
+                            ),
                     )
                     .when(self.page == Page::Overview, |header| {
                         header.child(action(
@@ -3613,6 +3616,15 @@ impl Render for Workspace {
                                 cx,
                             ))
                         },
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap_1()
+                            .child(quick_start::help_button(p, cx))
+                            .child(navigation_palette::header_button(p, cx)),
                     ),
             )
             .when(
@@ -4325,30 +4337,7 @@ impl Render for Workspace {
                                         .role(gpui::Role::Status)
                                         .aria_label(status),
                                 )
-                            })
-                            .child(label(
-                                if self.page == Page::Remote {
-                                    "READ-ONLY SFTP"
-                                } else {
-                                    "LOCAL PREVIEW"
-                                },
-                                p.dim,
-                            ))
-                            .child(div().w(px(10.)))
-                            .child(quick_start::help_button(p, cx))
-                            .child(div().w(px(4.)))
-                            .child(action(
-                                "open-navigation-palette",
-                                if cfg!(target_os = "macos") {
-                                    "Go to  ⌘K"
-                                } else {
-                                    "Go to  Ctrl+K"
-                                },
-                                p,
-                                false,
-                                |this, _, window, cx| navigation_palette::toggle(this, window, cx),
-                                cx,
-                            )),
+                            }),
                     ),
             )
             .when_some(self.quick_start.as_ref(), |root, state| {

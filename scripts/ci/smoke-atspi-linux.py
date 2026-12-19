@@ -91,7 +91,24 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         marker = stage / "config/pira/skip-intro"
         help_label = "Open offline help (F1)"
-        wait(lambda: find(help_label), "offline Help")
+        help_button = wait(lambda: find(help_label), "offline Help")
+        palette_button = wait(lambda: find("Open command palette (Ctrl+K)"), "command palette")
+        footer = wait(lambda: find("Choose a location to begin. No background scanning."),
+                      "the quiet footer status")
+
+        def bounds(item):
+            return item.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+
+        command_rect, help_rect, footer_rect = map(bounds, (palette_button, help_button, footer))
+        assert command_rect.width > 0 and command_rect.height > 0, "Command button is clipped"
+        assert abs(command_rect.y - help_rect.y) <= 2, "Header controls are misaligned"
+        assert command_rect.y + command_rect.height < footer_rect.y, "Palette stayed in footer"
+        assert not find("LOCAL PREVIEW"), "Redundant footer badge"
+        click(palette_button)
+        wait(lambda: find("Go to section"), "opening command palette from the header")
+        send_key("Escape")
+        wait(lambda: find(help_label) if not find("Go to section") else None,
+             "closing command palette")
         def assert_sidebar_is_the_only_route():
             for old in ("Browse files", "Open Health", "Open Catalog", "Open Backups"):
                 assert not find(old), f"Duplicate Overview navigation: {old}"

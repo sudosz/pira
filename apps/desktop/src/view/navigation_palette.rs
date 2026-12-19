@@ -5,9 +5,40 @@ use crate::{
 };
 use gpui::{
     Context, Entity, FocusHandle, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb,
+    transparent_black,
 };
 
 const VISIBLE: usize = 5;
+
+pub(super) fn header_button(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
+    let (keys, accessible_name) = if cfg!(target_os = "macos") {
+        ("⌘K", "Open command palette (⌘K)")
+    } else {
+        ("Ctrl+K", "Open command palette (Ctrl+K)")
+    };
+    div()
+        .id("open-navigation-palette")
+        .role(Role::Button)
+        .aria_label(accessible_name)
+        .tab_index(0)
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .border_1()
+        .border_color(rgb(p.border))
+        .focus_visible(move |el| el.border_color(rgb(p.focus)))
+        .rounded(px(5.))
+        .px_2()
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(p.muted))
+        .bg(transparent_black())
+        .hover(move |el| el.bg(rgb(p.active)).text_color(rgb(p.text)))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, window, cx| toggle(this, window, cx)))
+        .child(keys)
+}
 
 pub(crate) struct NavigationPalette {
     pub query: Entity<SearchInput>,
