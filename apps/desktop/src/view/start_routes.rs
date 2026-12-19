@@ -65,9 +65,9 @@ pub(super) fn overview(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         .child(heading("Start without scanning", p))
         .child(label(
             if cfg!(target_os = "linux") {
-                "Browse files, search a saved catalog, or inspect an existing backup."
+                "Browse one folder, see your devices, or open saved data."
             } else {
-                "Search a saved catalog or inspect an existing backup."
+                "See your devices or open saved data."
             },
             p.muted,
         ))
@@ -85,6 +85,13 @@ pub(super) fn overview(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                         cx,
                     ))
                 })
+                .child(route_button(
+                    Page::Health,
+                    "start-open-health",
+                    "Open Health",
+                    p,
+                    cx,
+                ))
                 .child(route_button(
                     Page::Catalog,
                     "start-open-catalog",

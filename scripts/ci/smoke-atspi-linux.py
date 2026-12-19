@@ -114,10 +114,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
             click(sample_entry)
             wait(lambda: find("Sample storage report"), "reopening the sample without scanning")
             send_key("Escape")
-            browse = wait(lambda: find("Browse files") if not find("Sample storage report") else None,
-                          "browse from post-intro Overview")
+            wait(lambda: find("Browse files") if not find("Sample storage report") else None,
+                 "browse from post-intro Overview")
             frame("no-scan-overview")
-            click(browse)
+            click(wait(lambda: find("Open Health"), "Health shortcut without a folder"))
+            wait(lambda: find("Folder volume"), "Health view without a folder")
+            assert not find("Cancel"), "Opening Health started a folder scan"
+            click(wait(lambda: find("Overview"), "return to Overview without a folder"))
+            click(wait(lambda: find("Browse files"), "browse from post-intro Overview"))
             wait(lambda: find("Browse without scanning"), "live folder choice on unscanned Files")
             wait(lambda: find("Scan a folder"), "indexed folder choice on unscanned Files")
             assert not find("Cancel"), "Opening unscanned Files started an operation"
@@ -128,7 +132,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
             click(wait(lambda: find("Duplicates"), "Duplicates link"))
             wait(lambda: find("Find matching files"), "pre-scan duplicate explanation")
             wait(lambda: find("Scan a folder"), "duplicate folder choice")
-            print("No-scan Overview, Files, Cleanup and Duplicates exposed their next actions.")
+            print("No-scan Overview, Health, Files, Cleanup and Duplicates exposed their next actions.")
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"
             assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"
