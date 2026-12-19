@@ -37,93 +37,33 @@ pub(super) fn scan_card(page: Page, ready: bool, p: Palette, cx: &Context<Worksp
         )
         .child(label(detail, p.muted))
         .when(ready, |card| {
-            card.child(div().flex().child(action(
-                "start-scan-folder",
-                "Scan a folder",
-                p,
-                true,
-                |this, _, _, cx| this.choose(cx),
-                cx,
-            )))
+            card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "start-scan-folder",
+                        "Scan a folder",
+                        p,
+                        true,
+                        |this, _, _, cx| this.choose(cx),
+                        cx,
+                    ))
+                    .when(page == Page::Overview, |row| {
+                        row.child(action(
+                            "start-try-sample",
+                            "Open sample",
+                            p,
+                            false,
+                            |this, _, window, cx| {
+                                quick_start::open(this, quick_start::View::Sample, window, cx);
+                            },
+                            cx,
+                        ))
+                    }),
+            )
         })
-}
-
-fn route_button(
-    page: Page,
-    id: &'static str,
-    title: &'static str,
-    p: Palette,
-    cx: &Context<Workspace>,
-) -> impl IntoElement {
-    action(
-        id,
-        title,
-        p,
-        false,
-        move |this, _, window, cx| this.navigate_page(page, window, cx),
-        cx,
-    )
-}
-
-pub(super) fn overview(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    panel(p)
-        .child(heading("Start without scanning", p))
-        .child(label(
-            if cfg!(target_os = "linux") {
-                "Browse one folder, see your devices, or open saved data."
-            } else {
-                "See your devices or open saved data."
-            },
-            p.muted,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .when(cfg!(target_os = "linux"), |row| {
-                    row.child(route_button(
-                        Page::Files,
-                        "start-browse-files",
-                        "Browse files",
-                        p,
-                        cx,
-                    ))
-                })
-                .child(route_button(
-                    Page::Health,
-                    "start-open-health",
-                    "Open Health",
-                    p,
-                    cx,
-                ))
-                .child(route_button(
-                    Page::Catalog,
-                    "start-open-catalog",
-                    "Open Catalog",
-                    p,
-                    cx,
-                ))
-                .child(route_button(
-                    Page::Backups,
-                    "start-open-backups",
-                    "Open Backups",
-                    p,
-                    cx,
-                ))
-                .when(this.intro_skipped, |row| {
-                    row.child(action(
-                        "start-try-sample",
-                        "Open sample",
-                        p,
-                        false,
-                        |this, _, window, cx| {
-                            quick_start::open(this, quick_start::View::Sample, window, cx);
-                        },
-                        cx,
-                    ))
-                }),
-        )
 }
 
 pub(super) fn files(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {

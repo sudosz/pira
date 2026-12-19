@@ -91,7 +91,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
         marker = stage / "config/pira/skip-intro"
         help_label = "Open offline help (F1)"
         wait(lambda: find(help_label), "offline Help")
+        def assert_sidebar_is_the_only_route():
+            for old in ("Browse files", "Open Health", "Open Catalog", "Open Backups"):
+                assert not find(old), f"Duplicate Overview navigation: {old}"
+            for section in ("Files", "Health", "Catalog", "Backups"):
+                wait(lambda: find(section), f"{section} in the sidebar")
+
         if quick == "first":
+            assert_sidebar_is_the_only_route()
             assert not marker.exists(), "Intro preference was written before explicit Skip"
             click(wait(lambda: find("Try sample"), "the Try sample button"))
             dialog = wait(lambda: find("Sample storage report"), "sample report dialog")
@@ -114,15 +121,17 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
             click(sample_entry)
             wait(lambda: find("Sample storage report"), "reopening the sample without scanning")
             send_key("Escape")
-            wait(lambda: find("Browse files") if not find("Sample storage report") else None,
-                 "browse from post-intro Overview")
+            wait(lambda: find("Open sample") if not find("Sample storage report") else None,
+                 "returning to post-intro Overview")
+            assert_sidebar_is_the_only_route()
+            wait(lambda: find("Scan a folder"), "primary Overview scan action")
             frame("no-scan-overview")
-            click(wait(lambda: find("Open Health"), "Health shortcut without a folder"))
-            wait(lambda: (node := find("Health")) and node.get_description() == "Current section",
-                 "Health view without a folder")
-            assert not find("Scan activity"), "Opening Health started a folder scan"
-            click(wait(lambda: find("Overview"), "return to Overview without a folder"))
-            click(wait(lambda: find("Browse files"), "browse from post-intro Overview"))
+            for section in ("Health", "Catalog", "Backups"):
+                click(wait(lambda: find(section), f"{section} sidebar button"))
+                wait(lambda: (node := find(section)) and node.get_description() == "Current section",
+                     f"{section} without a folder")
+                assert not find("Scan activity"), f"Opening {section} started a folder scan"
+            click(wait(lambda: find("Files"), "Files sidebar button"))
             wait(lambda: find("Browse without scanning"), "live folder choice on unscanned Files")
             wait(lambda: find("Scan a folder"), "indexed folder choice on unscanned Files")
             assert not find("Scan activity"), "Opening unscanned Files started a folder scan"
@@ -133,7 +142,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
             click(wait(lambda: find("Duplicates"), "Duplicates link"))
             wait(lambda: find("Find matching files"), "pre-scan duplicate explanation")
             wait(lambda: find("Scan a folder"), "duplicate folder choice")
-            print("No-scan Overview, Health, Files, Cleanup and Duplicates exposed their next actions.")
+            print("Overview avoids duplicate navigation; no-scan sidebar routes and local actions work.")
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"
             assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"

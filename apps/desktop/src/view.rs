@@ -3750,7 +3750,6 @@ impl Render for Workspace {
                     } else {
                         body.child(quick_start::welcome(p, cx))
                     };
-                    body = body.child(start_routes::overview(self, p, cx));
                 }
             }
             Page::Files => {
