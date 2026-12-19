@@ -23,6 +23,10 @@ def main():
         package = work / "fixture.deb"
         control = stage / "DEBIAN/control"
         control.parent.mkdir(parents=True)
+        # The containing TemporaryDirectory stays private. dpkg nevertheless
+        # requires the package's internal DEBIAN directory to be at least 0755,
+        # even when the CI consumer runs with its deliberate umask 077.
+        control.parent.chmod(0o755)
         control.write_text(
             "Package: pira\nVersion: 0.0.0\nArchitecture: all\n"
             "Maintainer: Pira tests <fixture@example.invalid>\nDescription: Disposable fixture\n"
@@ -36,10 +40,12 @@ def main():
                 file.write_bytes(data)
 
         def build(output):
-            subprocess.run(
+            result = subprocess.run(
                 ["dpkg-deb", "--root-owner-group", "--build", str(stage), str(output)],
-                check=True, capture_output=True, timeout=20,
+                check=False, capture_output=True, text=True, timeout=20,
             )
+            if result.returncode:
+                raise RuntimeError(f"Could not build the fixture package: {result.stderr.strip()}")
 
         def expect(deb, error=None):
             result = subprocess.run(
