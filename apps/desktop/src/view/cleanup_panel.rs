@@ -134,6 +134,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         } else {
             "Show full path"
         })
+        .aria_description(typography::path_label(relative))
         .aria_expanded(expanded)
         .hover(move |s| s.bg(rgb(p.active)))
         .child(label(
@@ -161,33 +162,15 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                 .child(label(c.reason, p.dim))
                 .when(expanded, |row| {
                     let path = c.path.clone();
-                    let details = div()
+                    let description = typography::path_label(relative);
+                    let actions = div()
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(rgb(p.border))
-                        .bg(rgb(p.bg))
-                        .p_2()
-                        .child(label(typography::path_label(&path), p.text).whitespace_normal())
-                        .child(label(removal_effect(c.kind), p.muted).whitespace_normal())
-                        .when(cfg!(target_os = "linux"), |section| match review.impact {
-                            Impact::Idle => section.child(div().flex().child(chart_button(
-                                ("cleanup-space-use", index), p,
-                                move |this, _, _, cx| cleanup_review::inspect_impact(this, index, cx), cx,
-                            ).hover(move |style| style.bg(rgb(p.active))).child(label("Inspect space used", p.text)))),
-                            Impact::Loading => section.child(label("Reading file metadata…", p.muted)),
-                            Impact::Finished(None) => section.child(label("Current allocation unavailable. The scan size is not a reclaim estimate.", p.muted)),
-                            Impact::Finished(Some(sample)) => section
-                                .child(label(format!("At this path now: {} logical · {} allocated by the filesystem",
-                                    human_bytes(sample.logical_bytes), human_bytes(sample.allocated_bytes)), p.text))
-                                .when(sample.hard_links > 1, |section| section.child(label(
-                                    format!("This file has {} names. Removing one does not remove its data.", sample.hard_links), p.muted)))
-                                .child(label("Allocated bytes are not guaranteed free space. Moving to Trash on the same volume retains the data.", p.muted)),
-                        })
-                        .when(file_properties::can_copy(&path), |section| {
-                            let copy = chart_button(
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .when(file_properties::can_copy(&path), |controls| {
+                            let copy_label = if review.copied_path { "Copied" } else { "Copy path" };
+                            controls.child(chart_button(
                                 ("cleanup-copy-path", index),
                                 p,
                                 move |this, _, _, cx| {
@@ -208,16 +191,50 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                                 },
                                 cx,
                             )
+                            .flex_none()
+                            .aria_label(copy_label)
+                            .aria_description(description.clone())
                             .hover(move |s| s.bg(rgb(p.active)))
-                            .child(label(
-                                if review.copied_path {
-                                    "Copied"
-                                } else {
-                                    "Copy path"
-                                },
-                                p.text,
-                            ));
-                            section.child(div().flex().child(copy))
+                            .child(label(copy_label, p.text)))
+                        })
+                        .when(
+                            cfg!(target_os = "linux") && matches!(review.impact, Impact::Idle),
+                            |controls| {
+                                controls.child(chart_button(
+                                    ("cleanup-space-use", index),
+                                    p,
+                                    move |this, _, _, cx| cleanup_review::inspect_impact(this, index, cx),
+                                    cx,
+                                )
+                                .flex_none()
+                                .aria_label("Inspect space used")
+                                .aria_description(description)
+                                .hover(move |style| style.bg(rgb(p.active)))
+                                .child(label("Inspect space used", p.text)))
+                            },
+                        );
+                    let details = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .bg(rgb(p.bg))
+                        .p_2()
+                        .child(label(typography::path_label(&c.path), p.text).whitespace_normal())
+                        .child(label(removal_effect(c.kind), p.muted).whitespace_normal())
+                        .child(actions)
+                        .when(cfg!(target_os = "linux"), |section| match review.impact {
+                            Impact::Idle => section,
+                            Impact::Loading => section.child(label("Reading file metadata…", p.muted)),
+                            Impact::Finished(None) => section.child(label("Current allocation unavailable. The scan size is not a reclaim estimate.", p.muted)),
+                            Impact::Finished(Some(sample)) => section
+                                .child(label(format!("At this path now: {} logical · {} allocated by the filesystem",
+                                    human_bytes(sample.logical_bytes), human_bytes(sample.allocated_bytes)), p.text))
+                                .when(sample.hard_links > 1, |section| section.child(label(
+                                    format!("This file has {} names. Removing one does not remove its data.", sample.hard_links), p.muted)))
+                                .child(label("Allocated bytes are not guaranteed free space. Moving to Trash on the same volume retains the data.", p.muted)),
                         });
                     row.child(reveal(
                         details,
