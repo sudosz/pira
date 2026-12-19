@@ -152,7 +152,12 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False):
             wait(lambda: find("Copied"), "confirmation after copying the Cleanup path")
             wait(lambda: clipboard_is(os.fsencode(fixture / relative)),
                  f"exact clipboard bytes for {folder}")
-        print("Cleanup details identify each row; named controls copied both exact paths.")
+        rendered_paths = [node.get_description() or "" for node in tree(app())
+                          if node.get_name() in ("Show full path", "Hide full path")]
+        assert len(rendered_paths) == 2, f"Unexpected Cleanup candidates: {rendered_paths!r}"
+        assert all(any(name in path for name in ("نمونه-Alpha", "نمونه-Beta"))
+                   for path in rendered_paths), f"Protected path suggested: {rendered_paths!r}"
+        print("Cleanup excluded protected paths; named controls copied both exact paths.")
         return
 
     def theme(mode):
@@ -234,6 +239,11 @@ def main():
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
             file.parent.mkdir(parents=True)
             file.write_bytes(f"synthetic fixture: {folder}\n".encode())
+        for folder in (".config/google-chrome/Default/cache", "Library/Caches/com.apple.Safari",
+                       ".git/objects", ".local/share/Trash/files", "relocated-data/Trash/info"):
+            file = fixture / folder / "__pycache__/module.cpython-312.pyc"
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"synthetic protected fixture\n")
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)

@@ -227,6 +227,30 @@ fn is_protected_review_scope(name: &OsStr) -> bool {
         })
 }
 
+// Home Trash convention is $XDG_DATA_HOME/Trash (normally .local/share/Trash).
+// Recognize the default root, and the standardized files/info subdirectories
+// when the data root has moved. Do not blanket-exclude arbitrary folders
+// called Trash that do not match one of those layouts.
+fn is_home_trash_path(path: &Path) -> bool {
+    fn has_name(path: &Path, name: &str) -> bool {
+        path.file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|part| part.eq_ignore_ascii_case(name))
+    }
+
+    path.ancestors().any(|dir| {
+        let Some(parent) = dir.parent() else {
+            return false;
+        };
+        (has_name(dir, "Trash")
+            && has_name(parent, "share")
+            && parent
+                .parent()
+                .is_some_and(|parent| has_name(parent, ".local")))
+            || ((has_name(dir, "files") || has_name(dir, "info")) && has_name(parent, "Trash"))
+    })
+}
+
 fn propose_with_probe(
     scan: &Scan,
     filter: ProposalFilter,
@@ -243,10 +267,12 @@ fn propose_with_probe(
     // Firefox inspection is still available to an explicit CLI caller; it is
     // not part of the default plan (including the desktop view).
     let inspect_firefox = filter.kind == Some(CandidateKind::FirefoxHttp);
-    if scan.root.components().any(|component| {
-        let name = component.as_os_str();
-        is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
-    }) {
+    if is_home_trash_path(&scan.root)
+        || scan.root.components().any(|component| {
+            let name = component.as_os_str();
+            is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
+        })
+    {
         return plan;
     }
     let mut project_hints = HashMap::<&Path, bool>::new();
@@ -263,10 +289,12 @@ fn propose_with_probe(
         let Some(parent) = relative.parent() else {
             continue;
         };
-        if parent.components().any(|component| {
-            let name = component.as_os_str();
-            is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
-        }) {
+        if entry.path.parent().is_some_and(is_home_trash_path)
+            || parent.components().any(|component| {
+                let name = component.as_os_str();
+                is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
+            })
+        {
             continue;
         }
         let (kind, reason) = if inspect_firefox && firefox_http_entry(&entry.path) {
@@ -324,6 +352,25 @@ mod tests {
     use std::{fs, sync::atomic::AtomicBool};
 
     #[test]
+    fn home_trash_matches_layout_but_not_an_unrelated_folder_name() {
+        for protected in [
+            "home/.local/share/Trash",
+            "home/.local/share/Trash/files/item",
+            "relocated/Trash/files/item",
+            "relocated/Trash/info",
+        ] {
+            assert!(is_home_trash_path(Path::new(protected)), "{protected}");
+        }
+        for ordinary in [
+            "project/Trash/src",
+            "project/Trash",
+            "project/Trashcan/files",
+        ] {
+            assert!(!is_home_trash_path(Path::new(ordinary)), "{ordinary}");
+        }
+    }
+
+    #[test]
     fn protected_review_rejects_generated_lookalikes_before_any_manifest_probe() {
         let dir = tempfile::tempdir().unwrap();
         let protected = [
@@ -334,6 +381,8 @@ mod tests {
             "project/.git/objects",
             "private/.SSH",
             "mount/.Trash-1000/files",
+            "home/.local/share/Trash/files",
+            "relocated-data/Trash/info",
             "volume/$RECYCLE.BIN/SID",
         ];
         let leaves = [
