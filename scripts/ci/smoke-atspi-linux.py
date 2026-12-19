@@ -110,6 +110,25 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
             wait(lambda: marker.is_file() and marker.stat().st_size == 0
                          and not find("Try sample"),
                  "persisted Skip and hidden welcome")
+            sample_entry = wait(lambda: find("Open sample"), "sample after dismissing intro")
+            click(sample_entry)
+            wait(lambda: find("Sample storage report"), "reopening the sample without scanning")
+            send_key("Escape")
+            browse = wait(lambda: find("Browse files") if not find("Sample storage report") else None,
+                          "browse from post-intro Overview")
+            frame("no-scan-overview")
+            click(browse)
+            wait(lambda: find("Browse without scanning"), "live folder choice on unscanned Files")
+            wait(lambda: find("Scan a folder"), "indexed folder choice on unscanned Files")
+            assert not find("Cancel"), "Opening unscanned Files started an operation"
+            frame("no-scan-files")
+            click(wait(lambda: find("Cleanup"), "Cleanup link"))
+            wait(lambda: find("Find cleanup candidates"), "pre-scan cleanup explanation")
+            wait(lambda: find("Scan a folder"), "cleanup folder choice")
+            click(wait(lambda: find("Duplicates"), "Duplicates link"))
+            wait(lambda: find("Find matching files"), "pre-scan duplicate explanation")
+            wait(lambda: find("Scan a folder"), "duplicate folder choice")
+            print("No-scan Overview, Files, Cleanup and Duplicates exposed their next actions.")
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"
             assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"

@@ -6,21 +6,22 @@ mod duplicate_panel;
 pub(crate) mod file_properties;
 pub(crate) mod files_interactions;
 mod health_capacity;
-pub(crate) mod navigation_palette;
-pub(crate) mod quick_start;
 #[cfg(target_os = "linux")]
 pub(crate) mod live_browse;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
+pub(crate) mod navigation_palette;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_delete;
 mod overview_files;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_trash;
+pub(crate) mod quick_start;
 mod remote_panel;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
 mod smart_panel;
+mod start_routes;
 pub(crate) mod transfer_window;
 #[cfg(windows)]
 pub(crate) mod windows_health;
@@ -3448,6 +3449,17 @@ impl Render for Workspace {
             cx,
         ));
         let files_page = self.page == Page::Files;
+        let files_have_list = files_page && (self.scan.is_some() || self.browsing_live());
+        let inline_scan = self.scan.is_none()
+            && match self.page {
+                Page::Overview => self.intro_skipped,
+                Page::Files => !self.browsing_live(),
+                Page::Cleanup => !self.hold_panel_active(),
+                Page::Duplicates => true,
+                Page::Compare => self.root.is_none(),
+                _ => false,
+            };
+        let scan_idle = self.cancel.is_none() && !self.picker_open;
         let mut body = div()
             .flex_1()
             .min_w_0()
@@ -3455,7 +3467,8 @@ impl Render for Workspace {
             .flex_col()
             .gap_4()
             .p(px(if compact { 20. } else { 28. }))
-            .when(files_page, |body| body.min_h_0().size_full().gap_3().p_4())
+            .when(files_page, |body| body.gap_3().p_4())
+            .when(files_have_list, |body| body.min_h_0().size_full())
             .child(
                 div()
                     .flex()
@@ -3491,9 +3504,19 @@ impl Render for Workspace {
                             ))
                             .when(!files_page || self.scan.is_none(), |header| {
                                 header.child(
-                                    label(self.page.description(), p.muted)
-                                        .text_size(px(14.))
-                                        .line_height(px(21.)),
+                                    label(
+                                        if files_page
+                                            && self.scan.is_none()
+                                            && cfg!(target_os = "linux")
+                                        {
+                                            "Browse folder names now, or scan to search and sort."
+                                        } else {
+                                            self.page.description()
+                                        },
+                                        p.muted,
+                                    )
+                                    .text_size(px(14.))
+                                    .line_height(px(21.)),
                                 )
                             }),
                     )
@@ -3520,12 +3543,16 @@ impl Render for Workspace {
                                 | Page::History
                                 | Page::Health
                         ) && !self.hold_panel_active()
-                            && self.cancel.is_none()
-                            && !self.picker_open,
+                            && !inline_scan
+                            && scan_idle,
                         |header| {
                             header.child(action(
                                 "choose",
-                                "Choose folder",
+                                if self.page == Page::Overview && self.scan.is_none() {
+                                    "Scan a folder"
+                                } else {
+                                    "Choose folder"
+                                },
                                 p,
                                 true,
                                 |this, _, _, cx| this.choose(cx),
@@ -3574,17 +3601,18 @@ impl Render for Workspace {
                     ),
             )
             .when(
-                !matches!(
-                    self.page,
-                    Page::Tools
-                        | Page::Catalog
-                        | Page::Backups
-                        | Page::Remote
-                        | Page::Organizer
-                        | Page::History
-                        | Page::Health
-                        | Page::Files
-                ),
+                self.root.is_some()
+                    && !matches!(
+                        self.page,
+                        Page::Tools
+                            | Page::Catalog
+                            | Page::Backups
+                            | Page::Remote
+                            | Page::Organizer
+                            | Page::History
+                            | Page::Health
+                            | Page::Files
+                    ),
                 |layout| {
                     layout.child(
                         div()
@@ -3704,13 +3732,13 @@ impl Render for Workspace {
                     );
                     body = body.child(overview_files::largest(self, s, p, cx));
                     body = body.children(overview_files::coverage_footer(self, s, p, cx));
-                } else if !self.intro_skipped && self.cancel.is_none() && !self.picker_open {
-                    body = body.child(quick_start::welcome(p, cx));
-                } else {
-                    body = body.child(empty(
-                        "Select a local folder to see its storage breakdown.",
-                        p,
-                    ));
+                } else if scan_idle {
+                    body = if self.intro_skipped {
+                        body.child(start_routes::scan_card(self.page, true, p, cx))
+                    } else {
+                        body.child(quick_start::welcome(p, cx))
+                    };
+                    body = body.child(start_routes::overview(self, p, cx));
                 }
             }
             Page::Files => {
@@ -3842,11 +3870,7 @@ impl Render for Workspace {
                             }),
                     );
                 } else {
-                    body = body.child(empty("Scan a folder to see indexed results.", p));
-                    #[cfg(target_os = "linux")]
-                    {
-                        body = body.child(live_browse::entry(self, p, cx));
-                    }
+                    body = body.child(start_routes::files(self, p, cx));
                 }
             }
             Page::Cleanup => {
@@ -3858,7 +3882,11 @@ impl Render for Workspace {
                 if let Some(manual) = manual {
                     body = body.child(manual);
                 } else {
-                    body = body.child(cleanup_panel::suggestions(self, p, cx));
+                    body = if self.cleanup.is_none() && self.scan.is_none() {
+                        body.child(start_routes::scan_card(self.page, scan_idle, p, cx))
+                    } else {
+                        body.child(cleanup_panel::suggestions(self, p, cx))
+                    };
                     #[cfg(target_os = "linux")]
                     {
                         body = body.child(manual_hold_panel(self, p, cx));
@@ -3890,18 +3918,18 @@ impl Render for Workspace {
                 #[cfg(not(target_os = "linux"))]
                 let results = duplicate_results(self, p, cx);
                 body = body.child(results.unwrap_or_else(|| {
-                    empty(
-                        if self.scan.is_some() {
+                    if self.scan.is_none() {
+                        start_routes::scan_card(self.page, scan_idle, p, cx)
+                    } else {
+                        empty(
                             if self.cancel.is_some() {
                                 "Checking file content…"
                             } else {
                                 "Start the read-only duplicate search."
-                            }
-                        } else {
-                            "Scan a folder before looking for duplicates."
-                        },
-                        p,
-                    )
+                            },
+                            p,
+                        )
+                    }
                 }));
             }
             Page::Compare => {
@@ -3946,7 +3974,7 @@ impl Render for Workspace {
                 if let Some(rows) = &self.comparison {
                     body = body.child(compare_results(self, rows.len(), p, cx));
                 } else if self.root.is_none() {
-                    body = body.child(empty("Choose a folder to start the comparison.", p));
+                    body = body.child(start_routes::scan_card(self.page, scan_idle, p, cx));
                 }
             }
             Page::Health => {
@@ -4008,8 +4036,8 @@ impl Render for Workspace {
             .id(("workspace-scroll", self.page as usize))
             .flex_1()
             .min_h_0()
-            .when(files_page, |workspace| workspace.overflow_hidden())
-            .when(!files_page, |workspace| workspace.overflow_y_scroll())
+            .when(files_have_list, |workspace| workspace.overflow_hidden())
+            .when(!files_have_list, |workspace| workspace.overflow_y_scroll())
             .when_some(page_rail, |workspace, rail| workspace.track_scroll(rail));
         #[cfg(target_os = "linux")]
         let workspace_scroll = workspace_scroll.when(self.page == Page::Duplicates, |scroll| {
@@ -4132,9 +4160,11 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &WorkspaceHelpPageDown, _, cx| {
                 quick_start::scroll(this, true, cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleNavigationPalette, window, cx| {
-                navigation_palette::toggle(this, window, cx);
-            }))
+            .on_action(
+                cx.listener(|this, _: &ToggleNavigationPalette, window, cx| {
+                    navigation_palette::toggle(this, window, cx);
+                }),
+            )
             .on_action(cx.listener(|this, _: &CloseNavigationPalette, window, cx| {
                 navigation_palette::close(this, window, cx);
             }))
@@ -4277,7 +4307,11 @@ impl Render for Workspace {
                             .child(div().w(px(4.)))
                             .child(action(
                                 "open-navigation-palette",
-                                if cfg!(target_os = "macos") { "Go to  ⌘K" } else { "Go to  Ctrl+K" },
+                                if cfg!(target_os = "macos") {
+                                    "Go to  ⌘K"
+                                } else {
+                                    "Go to  Ctrl+K"
+                                },
                                 p,
                                 false,
                                 |this, _, window, cx| navigation_palette::toggle(this, window, cx),
