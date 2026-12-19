@@ -3456,11 +3456,12 @@ impl Render for Workspace {
             cx,
         ));
         let files_page = self.page == Page::Files;
-        let files_have_list = files_page && (self.scan.is_some() || self.browsing_live());
+        let live_files = files_page && self.browsing_live();
+        let files_have_list = files_page && (self.scan.is_some() || live_files);
         let inline_scan = self.scan.is_none()
             && match self.page {
                 Page::Overview => self.intro_skipped,
-                Page::Files => !self.browsing_live(),
+                Page::Files => !live_files,
                 Page::Cleanup => !self.hold_panel_active(),
                 Page::Duplicates => true,
                 Page::Compare => self.root.is_none(),
@@ -3509,7 +3510,7 @@ impl Render for Workspace {
                                 210,
                                 7.0,
                             ))
-                            .when(!files_page || self.scan.is_none(), |header| {
+                            .when(!files_page || (!live_files && self.scan.is_none()), |header| {
                                 header.child(
                                     label(
                                         if files_page
@@ -3550,6 +3551,7 @@ impl Render for Workspace {
                                 | Page::History
                                 | Page::Health
                         ) && !self.hold_panel_active()
+                            && !live_files
                             && !inline_scan
                             && scan_idle,
                         |header| {
@@ -3593,6 +3595,7 @@ impl Render for Workspace {
                                 | Page::History
                                 | Page::Health
                         ) && !self.hold_panel_active()
+                            && !live_files
                             && self.cancel.is_none()
                             && !self.picker_open
                             && self.root.is_some(),

@@ -29,7 +29,8 @@ def fixture_state(folder):
             for p in sorted(folder.rglob("*")) if p.is_file()]
 
 
-def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=False):
+def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
+          live_browse=False, live_browse_indexed=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -158,8 +159,18 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
         fixture = stage / "fixtures" / "browse"
         click(wait(lambda: find("Files"), "Files sidebar button"))
         wait(lambda: current("Files"), "active Files section")
-        click(wait(lambda: find("Browse without scanning"), "scan-free Browse action"))
+        if live_browse_indexed:
+            wait(lambda: find("Rescan"), "completed scan of the distinct indexed root")
+        browse_label = "Browse live" if live_browse_indexed else "Browse without scanning"
+        click(wait(lambda: find(browse_label), "scan-free Browse action"))
         wait(lambda: find("Live folder"), "explicit live folder")
+
+        def assert_live_controls():
+            leaked = [name for name in ("Choose folder", "Scan a folder", "Rescan") if find(name)]
+            assert not leaked, f"Recursive scan actions leaked into Live Files: {leaked}"
+            assert not find("Scan activity"), "Live Files started a recursive scan"
+
+        assert_live_controls()
         wait(lambda: next((row for row in tree(app())
                           if (row.get_name() or "").startswith("Link · not followed:")), None),
              "link left unresolved")
@@ -195,11 +206,22 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False, live_browse=F
         click(wait(lambda: find(f"Open folder \u2066{name}\u2069"), "actionable subfolder row"))
         copy_path(fixture / name / "child.txt")
         assert not target("Copy path", file.name), "root rows stayed in another folder"
+        click(wait(lambda: find("Refresh"), "refresh only the open live subfolder"))
+        wait(lambda: target("Copy path", "child.txt"),
+             "refresh cleared the copy acknowledgement and retained the child")
+        assert not target("Copy path", file.name), "refresh left the live subfolder"
+        assert_live_controls()
         click(wait(lambda: find("Up"), "Up to the explicitly chosen root"))
         wait(lambda: target("Copy path", file.name), "fresh root rows")
         assert not find("Up"), "Up was offered beyond the chosen root"
         assert not target("Path copied", file.name), "copy feedback survived folder change"
+        back = "Back to indexed files" if live_browse_indexed else "Back to Files"
+        click(wait(lambda: find(back), "return to the Files view"))
+        return_control = "Rescan" if live_browse_indexed else "Browse without scanning"
+        wait(lambda: find(return_control) if not find("Live folder") else None,
+             "restore the same Files mode only after leaving Live Files")
         print("Live Files opened a subfolder, copied both exact paths, and stopped at the chosen root.")
+        print(f"Live Files ({browse_label}) scoped Refresh/Up and kept recursive actions out.")
         return
 
     if cleanup:
@@ -328,33 +350,43 @@ def main():
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--live-browse", action="store_true")
+    parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed)) > 1:
         parser.error("Choose only one specialized smoke scenario")
     if not args.inside:
         env = os.environ.copy()
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
                      "HYPRLAND_INSTANCE_SIGNATURE", "AT_SPI_BUS_ADDRESS"):
             env.pop(name, None)
-        with tempfile.TemporaryDirectory(prefix="pira-atspi-") as scratch:
-            env["PIRA_ATSPI_SMOKE_ROOT"] = scratch
-            env["TMPDIR"] = scratch
-            env["XDG_RUNTIME_DIR"] = str(Path(scratch) / "runtime")
-            Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700)
-            command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
-                       "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
-                       str(Path(__file__).resolve()), str(args.binary), "--inside"]
-            if args.quick_start:
-                command.append("--quick-start")
-            if args.cleanup:
-                command.append("--cleanup")
-            if args.live_browse:
-                command.append("--live-browse")
-            if args.screenshots:
-                command.extend(["--screenshots", str(args.screenshots)])
-            subprocess.run(command, env=env, check=True, timeout=120)
+        if args.live_browse:
+            scenarios = ("--live-browse", "--live-browse-indexed")
+        elif args.live_browse_indexed:
+            scenarios = ("--live-browse-indexed",)
+        elif args.quick_start:
+            scenarios = ("--quick-start",)
+        elif args.cleanup:
+            scenarios = ("--cleanup",)
+        else:
+            scenarios = (None,)
+        for scenario in scenarios:
+            with tempfile.TemporaryDirectory(prefix="pira-atspi-") as scratch:
+                env["PIRA_ATSPI_SMOKE_ROOT"] = scratch
+                env["TMPDIR"] = scratch
+                env["XDG_RUNTIME_DIR"] = str(Path(scratch) / "runtime")
+                Path(env["XDG_RUNTIME_DIR"]).mkdir(mode=0o700)
+                command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+                           "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
+                           str(Path(__file__).resolve()), str(args.binary), "--inside"]
+                if scenario:
+                    command.append(scenario)
+                if args.screenshots and scenario != "--live-browse-indexed":
+                    command.extend(["--screenshots", str(args.screenshots)])
+                subprocess.run(command, env=env, check=True, timeout=120)
         return
+
+    args.live_browse = args.live_browse or args.live_browse_indexed
 
     import re
     stage = Path(os.environ["PIRA_ATSPI_SMOKE_ROOT"])
@@ -375,6 +407,10 @@ def main():
     (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
     fixture = stage / "fixtures" / "browse" if args.live_browse else stage / "fixture"
     fixture.mkdir(parents=args.live_browse, mode=0o700)
+    if args.live_browse_indexed:
+        indexed = stage / "indexed-fixture"
+        indexed.mkdir(mode=0o700)
+        (indexed / "indexed-only.txt").write_bytes(b"separate synthetic scan root")
     if args.live_browse:
         (fixture / "nested fixture").mkdir()
         (fixture / "nested fixture" / "child.txt").write_bytes(b"nested synthetic file")
@@ -434,11 +470,14 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
     for phase in (("first", "relaunch") if args.quick_start else (None,)):
         with (stage / "application.log").open("w") as output:
             command = [str(args.binary)]
-            if not phase and not args.live_browse:
+            if args.live_browse_indexed:
+                command.append(str(stage / "indexed-fixture"))
+            elif not phase and not args.live_browse:
                 command.append(str(fixture))
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
-                drive(proc.pid, stage, phase, args.screenshots, args.cleanup, args.live_browse)
+                drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
+                      args.live_browse, args.live_browse_indexed)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Live browse opened synthetic file content")
                 if fixture_state(fixture) != expected:
