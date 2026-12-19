@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Offer scan-free starting actions, with a clear distinction between direct browsing and indexed search.
+- Open a nested folder or copy an exact path directly from Linux live browse.
+- Show actual scan counts and a stop control, with reduced-motion support and no estimated percentage.
+
 - Search workspace sections from the Go to palette with Ctrl+K or ⌘K.
 - Pause and resume desktop Copy at file boundaries, without changing completed files.
 - Select visible duplicate candidates together and copy an exact byte-check report without changing files.
