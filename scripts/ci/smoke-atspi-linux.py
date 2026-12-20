@@ -380,9 +380,10 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     focus_is(trigger, Atspi.Role.PUSH_BUTTON, modal=False)
     print("Remote named its blank entries and passed Tab wrap, Advanced and Escape without a connection.")
 
-    if Path("/usr/bin/dpkg-query").is_file() and not Path("/usr/bin/pacman").is_file():
-        # Tools can be clipped below the scrollable sidebar viewport. Navigate
-        # through the keyboard palette and assert on the new page's own control.
+    provider = ("pacman" if Path("/usr/bin/pacman").is_file()
+                else "dpkg" if Path("/usr/bin/dpkg-query").is_file() else None)
+    if provider:
+        # Tools can be clipped below the scrollable sidebar viewport.
         click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
         wait(lambda: find("Find a section", under=find("Go to section"))
              if find("Go to section") else None, "the palette query field")
@@ -392,20 +393,43 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         press("Return")
         wait(lambda: find("List installed packages") if not find("Go to section") else None,
              "the Tools package inventory control")
-        assert not find("Installed packages · dpkg"), "Package query ran on navigation"
-        click(wait(lambda: find("List installed packages"), "read-only package inventory button"))
-        wait(lambda: find("Installed packages · dpkg"), "dpkg inventory result")
-        assert not find("Review orphan candidates"), "Orphan query offered on dpkg"
-
-        def inventory_rows():
-            import re
-            return next((node for node in tree(app())
-                         if re.fullmatch(r"[1-9][0-9]* results", node.get_name() or "")), None)
-
-        wait(inventory_rows, "positive native package count")
-        print("Tools queried dpkg only after explicit action and showed the package count.")
+        check_package_review(provider, find, click, lambda: (
+            node.get_name() for node in tree(app()) if node.get_role() == Atspi.Role.STATUS
+        ))
+    else:
+        print("Tools inventory skipped: no supported native package provider.")
 
 
+def check_package_review(provider, find, click, status_labels):
+    import re
+
+    orphan_button = "Review orphan candidates"
+    orphan_result = "Orphan candidates · pacman"
+    empty_orphans = "No orphan candidates reported by pacman."
+
+    def counts():
+        return [int(label.split()[0]) for label in status_labels()
+                if re.fullmatch(r"(0|[1-9][0-9]*) results", label or "")]
+
+    assert not any(find(f"Installed packages · {name}") for name in ("dpkg", "pacman")), (
+        "Package inventory ran on navigation"
+    )
+    assert not find(orphan_button) and not find(orphan_result), "Orphan review ran or was offered early"
+    click(wait(lambda: find("List installed packages"), "read-only package inventory button"))
+    wait(lambda: find(f"Installed packages · {provider}") and counts(), "native package count")
+    if provider == "dpkg":
+        assert not find(orphan_button), "Orphan query offered on dpkg"
+    else:
+        assert not find(orphan_result), "Orphan query ran before explicit action"
+        click(wait(lambda: find(orphan_button), "explicit pacman orphan review button"))
+        result = wait(lambda: find(orphan_result) and counts(), "pacman orphan review result")
+        assert len(result) == 1, "Ambiguous orphan result count"
+        if result[0] == 0:
+            wait(lambda: find(empty_orphans), "explicit no-orphans message")
+        else:
+            assert not find(empty_orphans), "Nonempty result reports no orphan candidates"
+        assert not find(orphan_button), "Orphan review action remained on its result"
+    print(f"Tools checked explicit {provider} actions and package count labels.")
 
 
 def main():
