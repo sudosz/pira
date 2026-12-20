@@ -17,7 +17,7 @@ The manifest is a UTF-8 JSON object with exactly these fields:
 | `sha256` | 64-character lowercase SHA-256 of the exact package bytes |
 | `size_bytes` | Exact positive size in bytes, capped at 1 GiB |
 
-The detached signature is the raw 64-byte Ed25519 signature over the exact manifest bytes. No reformatting is permitted after signing. The verifier checks the key pin and signature before reading the package, then hashes a private snapshot and checks its Debian name, version and architecture. It also refuses package hooks, triggers, unapproved dependency relations and other unexpected control entries or fields. The unsigned Linux package rehearsal uses the same metadata guard. It does not treat a successful check as approval to install. A future installer must consume the same verified bytes from its own private staging area, not reopen a mutable user path after verification.
+The detached signature is the raw 64-byte Ed25519 signature over the exact manifest bytes. No reformatting is permitted after signing. The verifier checks the key pin and signature before reading the package, then hashes a private snapshot and checks its Debian name, version and architecture. It also refuses package hooks, triggers, unapproved dependency relations and other unexpected control entries or fields. The same private package snapshot must also contain exactly the expected Linux payload paths, root ownership and file modes. The verifier streams that inventory without extracting any files; it does not compare the embedded notices to a checkout or execute the binaries. The unsigned Linux package rehearsal shares the path inventory and separately checks the packaged notices against the checkout and compares the portable payload. It does not treat a successful check as approval to install. A future installer must consume the same verified bytes from its own private staging area, not reopen a mutable user path after verification.
 
 For a candidate whose trust inputs have already been approved, run:
 
@@ -43,7 +43,7 @@ python3 scripts/release/prepare-linux-deb.py \
   --version "$selected_version" --commit "$selected_commit" > manifest.unsigned.json
 ```
 
-The preparer checks that the approved inventory binds both the explicit package and BUILD-INFO.txt, that the lockfile bytes match the recorded digest, and that the build and native package identities agree. It does not read or verify the other listed artifacts, create a signing key, sign, publish, install, or contact GitHub. Older BUILD-INFO.txt files without a lockfile digest still work with the existing CI checks but are ineligible for this signing handoff. Rebuild rather than editing historical evidence.
+The preparer checks that the approved inventory binds both the explicit package and BUILD-INFO.txt, that the lockfile bytes match the recorded digest, and that the build and native package identities agree. It applies the same Debian payload layout checks as the signed verifier. It does not read or verify the other listed artifacts, create a signing key, sign, publish, install, or contact GitHub. Older BUILD-INFO.txt files without a lockfile digest still work with the existing CI checks but are ineligible for this signing handoff. Rebuild rather than editing historical evidence.
 
 ## Rehearse the unsigned Linux package
 

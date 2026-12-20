@@ -15,6 +15,18 @@ PREPARE = RELEASE / "prepare-linux-deb.py"
 VERSION = "0.1.0-alpha.1"
 COMMIT = "0" * 39 + "1"
 ARTIFACT = f"pira-{VERSION}-linux-amd64.deb"
+# Model the distributable file list explicitly, independent of the verifier.
+EXECUTABLES = ("usr/bin/pira", "usr/bin/pira-desktop")
+NONEXECUTABLES = (
+    "usr/share/applications/io.github.sudosz.pira.desktop",
+    "usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg",
+    *(
+        f"usr/share/doc/pira/{name}" for name in (
+            "README.md", "CHANGELOG.md", "LICENSE", "LICENSE-APACHE", "MIT-legacy.txt",
+            "licensing.md", "Inter-OFL.txt", "Vazirmatn-OFL.txt",
+        )
+    ),
+)
 
 
 def run(*args):
@@ -31,6 +43,11 @@ class ReleaseVerification(unittest.TestCase):
         self.signature = self.root / "manifest.sig"
         self.key, self.public = self.create_key("fixture")
         self.pin = self.sha(self.public)
+        for name in EXECUTABLES + NONEXECUTABLES:
+            path = self.root / "pkg" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"synthetic file; must not run\n")
+            path.chmod(0o755 if name in EXECUTABLES else 0o644)
         self.build_package()
         self.release = {
             "schema": "pira.release.v1",
@@ -195,6 +212,27 @@ class ReleaseVerification(unittest.TestCase):
         self.write_signed()
         self.verify("unexpected Debian control member")
         self.prepare(self.handoff(), "unexpected Debian control member")
+
+    def test_both_entry_points_refuse_incomplete_and_wrong_mode_payloads(self):
+        path = self.root / "pkg" / "usr/bin/pira"
+        path.chmod(0o644)
+        self.assert_signed_payload_refused("unexpected Debian payload file")
+        path.unlink()
+        self.assert_signed_payload_refused("Debian payload is missing required files")
+
+    def test_both_entry_points_refuse_extra_payload_files(self):
+        extra = self.root / "pkg" / "usr/share/doc/pira/UNEXPECTED"
+        extra.write_bytes(b"benign fixture")
+        extra.chmod(0o644)
+        self.assert_signed_payload_refused("unexpected Debian payload file")
+
+    def assert_signed_payload_refused(self, message):
+        self.build_package()
+        self.release["sha256"] = self.sha(self.artifact)
+        self.release["size_bytes"] = self.artifact.stat().st_size
+        self.write_signed()
+        self.verify(message)
+        self.prepare(self.handoff(), message)
 
     def test_unsigned_or_changed_manifest_is_rejected(self):
         original = self.signature.read_bytes()

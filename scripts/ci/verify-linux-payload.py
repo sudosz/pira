@@ -8,22 +8,9 @@ import sys
 import tarfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARIES = {"usr/bin/pira", "usr/bin/pira-desktop"}
-DOC = "usr/share/doc/pira"
-COPIED_SOURCES = {
-    "usr/share/applications/io.github.sudosz.pira.desktop": "packaging/linux/io.github.sudosz.pira.desktop",
-    "usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg": "packaging/linux/io.github.sudosz.pira.svg",
-    **{f"{DOC}/{name}": name for name in ("README.md", "CHANGELOG.md", "LICENSE", "LICENSE-APACHE")},
-    f"{DOC}/MIT-legacy.txt": "docs/licenses/MIT-legacy.txt",
-    f"{DOC}/licensing.md": "docs/licensing.md",
-    f"{DOC}/Inter-OFL.txt": "apps/desktop/fonts/Inter-OFL.txt",
-    f"{DOC}/Vazirmatn-OFL.txt": "apps/desktop/fonts/Vazirmatn-OFL.txt",
-}
-FILES = BINARIES | COPIED_SOURCES.keys()
-DIRECTORIES = {""} | {
-    str(parent) for path in FILES for parent in Path(path).parents if parent != Path(".")
-}
-MAX_BINARY_BYTES = 128 * 1024 * 1024
+# Keep the structural distribution layout shared with the offline signed review.
+sys.path.insert(0, str(ROOT / "scripts/release"))
+from deb_payload import BINARIES, COPIED_SOURCES, DIRECTORIES, FILES, MAX_BINARY_BYTES  # noqa: E402
 
 
 def inspect(stream, prefix):

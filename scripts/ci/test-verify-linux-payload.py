@@ -6,11 +6,14 @@ from pathlib import Path
 import tarfile
 import unittest
 
+# Loading the existing CI verifier also makes its sibling release helpers available.
+
 SCRIPTS = Path(__file__).resolve().parent
 SPEC = importlib.util.spec_from_file_location("linux_payload", SCRIPTS / "verify-linux-payload.py")
 assert SPEC is not None and SPEC.loader is not None
 PAYLOAD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(PAYLOAD)
+from deb_payload import check_payload  # noqa: E402
 PREFIX = "pira-0.1.0-alpha.1-linux-amd64"
 
 
@@ -37,6 +40,25 @@ def fixture(prefix, transform=lambda members: members):
 
 
 class LinuxPayload(unittest.TestCase):
+    def test_signed_stream_accepts_only_complete_plain_tar(self):
+        import gzip
+
+        valid = gzip.decompress(fixture(".").read())
+        check_payload(io.BytesIO(valid))
+        for bad in (valid[:512], valid + b"x", valid + bytes(64 * 1024 + 1)):
+            with self.subTest(length=len(bad)), self.assertRaises(ValueError):
+                check_payload(io.BytesIO(bad))
+
+    def test_signed_stream_rejects_duplicate_directories_before_member_reads(self):
+        def duplicate_root(members):
+            return members[:1] + members
+
+        import gzip
+
+        raw = gzip.decompress(fixture(".", duplicate_root).read())
+        with self.assertRaisesRegex(ValueError, "duplicate member"):
+            check_payload(io.BytesIO(raw))
+
     def test_deb_and_portable_roots_have_equal_manifests(self):
         deb = PAYLOAD.inspect(fixture("."), ".")
         portable = PAYLOAD.inspect(fixture(PREFIX), PREFIX)
