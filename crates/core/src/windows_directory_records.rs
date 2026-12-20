@@ -74,11 +74,9 @@ fn parse_successful_batch(mut bytes: &[u8], budget: usize) -> Result<Batch, Malf
         {
             return Err(Malformed);
         }
-        let units = || {
-            name_bytes
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-        };
+        let (pairs, remainder) = name_bytes.as_chunks::<2>();
+        debug_assert!(remainder.is_empty(), "validated even byte count");
+        let units = || pairs.iter().copied().map(u16::from_le_bytes);
         // These are single directory record names, never paths, streams or C strings.
         if units().any(|c| matches!(c, 0 | 0x2f | 0x5c | 0x3a)) {
             return Err(Malformed);
@@ -181,10 +179,9 @@ mod tests {
             row[0..4].copy_from_slice(&next.to_le_bytes());
             row[56..60].copy_from_slice(&attrs.to_le_bytes());
             row[60..64].copy_from_slice(&(len as u32).to_le_bytes());
-            for (out, unit) in row[FILE_NAME..FILE_NAME + len]
-                .chunks_exact_mut(2)
-                .zip(name)
-            {
+            let (pairs, remainder) = row[FILE_NAME..FILE_NAME + len].as_chunks_mut::<2>();
+            assert!(remainder.is_empty());
+            for (out, unit) in pairs.iter_mut().zip(name) {
                 out.copy_from_slice(&unit.to_le_bytes());
             }
             data.extend(row);
