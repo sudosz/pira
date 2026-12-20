@@ -71,7 +71,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 pub struct Item {
     pub name: String,
-    lower_name: String,
+    search_key: String,
     pub directory: bool,
     pub bytes: Option<u64>,
 }
@@ -100,7 +100,7 @@ fn listing(value: Value) -> Outcome<Vec<Item>> {
         }
         items.push(Item {
             name: name.to_owned(),
-            lower_name: name.to_lowercase(),
+            search_key: remote_search_key(name),
             directory: row["IsDir"].as_bool().ok_or(INVALID)?,
             bytes: row["Size"].as_u64(),
         });
@@ -277,6 +277,19 @@ fn prepare_direct_selection(
     })
 }
 
+// Match Arabic keyboard variants only in search keys. Equivalence does not
+// merge rows or alter the names passed to the provider.
+fn remote_search_key(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|ch| match ch {
+            'ي' => 'ی',
+            'ك' => 'ک',
+            ch => ch,
+        })
+        .collect()
+}
+
 /// A filter applies only to the already-loaded listing. Keep source indices
 /// so row actions never open an unrelated hidden entry.
 #[derive(Default)]
@@ -287,7 +300,7 @@ struct ListingFilter {
 
 impl ListingFilter {
     fn set_query(&mut self, query: &str, items: &[Item]) -> bool {
-        let query = query.trim().to_lowercase();
+        let query = remote_search_key(query.trim());
         if query == self.query {
             return false;
         }
@@ -301,7 +314,7 @@ impl ListingFilter {
         if self.active() {
             self.matches
                 .extend(items.iter().enumerate().filter_map(|(index, item)| {
-                    item.lower_name.contains(&self.query).then_some(index)
+                    item.search_key.contains(&self.query).then_some(index)
                 }));
         }
     }
@@ -970,6 +983,30 @@ mod tests {
         assert_eq!(filter.count(&items), 3);
         assert_eq!(items[filter.source_index(1)].child("/reviewed"), None);
         assert_eq!(items[filter.source_index(2)].bytes, Some(13));
+    }
+
+    #[test]
+    fn persian_keyboard_variants_match_without_changing_either_server_path() {
+        let items = listing(json!([
+            {"Name":"Other folder","Path":"Other folder","IsDir":true},
+            {"Name":"پكيج","Path":"پكيج","IsDir":true},
+            {"Name":"پکیج","Path":"پکیج","IsDir":true}
+        ]))
+        .unwrap();
+        let mut filter = ListingFilter::default();
+        assert!(filter.set_query("پکیج", &items));
+        assert_eq!(filter.count(&items), 2);
+        assert_eq!(filter.source_index(0), 1);
+        assert_eq!(filter.source_index(1), 2);
+        assert_eq!(
+            items[filter.source_index(0)].child("/reviewed").as_deref(),
+            Some("/reviewed/پكيج")
+        );
+        assert_eq!(
+            items[filter.source_index(1)].child("/reviewed").as_deref(),
+            Some("/reviewed/پکیج")
+        );
+        assert!(!filter.set_query(" پكيج ", &items));
     }
 
     #[test]
