@@ -4,12 +4,12 @@ Pira is an early alpha. A passing compilation job is not an installer test or ev
 
 | Platform | What we verify | Distribution |
 | --- | --- | --- |
-| **Linux x86-64** | Hosted tests and native desktop launch; desktop interactions tested under X11 on synthetic folders | Unsigned Debian and tar artifacts are verified and launched after extraction. A separate clean Ubuntu 24.04 amd64 rehearsal installs the package with APT, opens its desktop entry as a non-root user, and purges it while preserving synthetic preferences. A separate opt-in rehearsal verified alpha.1 → alpha.2 on Ubuntu 24.04 amd64. Other versions, distributions and architectures are not covered. |
+| **Linux x86-64** | Hosted tests and native desktop launch; desktop interactions tested under X11 on synthetic folders | Unsigned Debian and tar artifacts are verified and launched after extraction. A separate clean Ubuntu 24.04 amd64 rehearsal installs the package with APT, opens its desktop entry as a non-root user, and purges it while preserving synthetic preferences. A separate opt-in rehearsal verified alpha.1 → alpha.2 on Ubuntu 24.04 amd64. |
 | **Windows x64** | Hosted CLI/core/desktop builds and tests | Independent CI verifies an unsigned debug ZIP and its source, then runs the extracted CLI and exercises the desktop argument parser. No GUI launch, installer or signing verification. |
 | **macOS Intel** | Hosted CLI/core/desktop builds and tests, with a separate executable architecture check | Independent CI verifies an unsigned x86-64 debug app bundle and its source, then runs the extracted CLI and exercises the desktop argument parser. No GUI launch, distribution signing, Gatekeeper, notarization or installer verification. |
 | **macOS Apple Silicon** | Separate opt-in workflow; Intel results do not establish ARM64 support | No hosted Apple Silicon result established by the standard matrix. |
 
-The unsigned Debian package requires glibc 2.39 or newer. The same CI run does not certify a software stack outside the environment shown above. The [offline Debian signature verifier](release-verification.md) is a release prerequisite, not signed distribution or an installer. No public release or Homebrew, AUR or Windows package-manager listing is available yet.
+The Linux packaging results above do not cover other distribution releases or architectures. The unsigned Debian package requires glibc 2.39 or newer. The same CI run does not certify a software stack outside the environment shown above. The [offline Debian signature verifier](release-verification.md) is a release prerequisite, not signed distribution or an installer. No public release or Homebrew, AUR or Windows package-manager listing is available yet.
 
 For workflow scope, artifacts and release boundaries, see [CI and packaging](ci.md). Check the run for the commit you are testing rather than treating a different branch's badge as evidence.
 
