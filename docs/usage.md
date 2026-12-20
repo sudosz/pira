@@ -341,7 +341,9 @@ Review is offline. Check the host, account, port and folder, then choose
 directory through rclone on PATH (tested with 1.76.0). The browser will not
 navigate above the reviewed folder; the server account, not Pira, enforces
 filesystem confinement. Lists over 8 MiB or 4,096 entries are refused rather
-than displayed as complete.
+than displayed as complete. **Filter this folder** searches the names already
+shown in memory without contacting the server. Refresh keeps the filter;
+opening another folder clears it.
 
 Before connecting, optionally name the reviewed server and choose **Save
 bookmark**. Pira saves the starting folder, a reference to the host keys file,

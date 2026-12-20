@@ -1437,6 +1437,7 @@ impl Workspace {
             &self.file_query,
             &self.remote.input,
             &self.remote.bookmark_name,
+            &self.remote.listing_query,
             &self.remote.server_host,
             &self.remote.server_user,
             &self.remote.server_port,

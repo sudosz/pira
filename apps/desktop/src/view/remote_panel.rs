@@ -471,7 +471,7 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
             .when(review.can_go_up(), |row| row.child(action("remote-up", "Parent folder", p, false,
                 |this, _, _, cx| this.browse_remote(Browse::Parent, cx), cx)))
             .child(action("remote-change", "Back to servers", p, false, |this, _, _, cx| {
-                this.remote.change_profile();
+                this.remote.change_profile(cx);
                 this.remote.setup = None;
                 cx.notify();
             }, cx))))
@@ -556,23 +556,50 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
     let Some(items) = &review.items else {
         return body;
     };
-    let mut listing = panel(p).child(heading(
-        if items.is_empty() {
-            "No entries returned".to_owned()
-        } else {
-            format!("Entries ({})", items.len())
-        },
-        p,
-    ));
-    if items.len() > PAGE_SIZE {
-        listing = listing.child(pager(state.page, items.len(), p, cx));
+    let count = state.visible_entries(items);
+    let filtered = state.has_listing_filter();
+    let count_text = if filtered {
+        format!("Matches ({count} of {})", items.len())
+    } else if items.is_empty() {
+        "No entries returned".to_owned()
+    } else {
+        format!("Entries ({})", items.len())
+    };
+    let mut listing = panel(p).child(
+        heading(count_text.clone(), p)
+            .id("remote-result-count")
+            .role(Role::Status)
+            .aria_label(count_text),
+    );
+    if !items.is_empty() || filtered {
+        listing = listing.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(state.listing_query.clone()))
+                .when(filtered, |row| {
+                    row.child(action(
+                        "clear-remote-filter",
+                        "Clear filter",
+                        p,
+                        false,
+                        |this, _, window, cx| {
+                            this.remote.clear_listing_filter(cx);
+                            window.focus(&this.remote.listing_query.read(cx).focus_handle(cx), cx);
+                        },
+                        cx,
+                    ))
+                }),
+        );
     }
-    for (index, item) in items
-        .iter()
-        .enumerate()
-        .skip(state.page * PAGE_SIZE)
-        .take(PAGE_SIZE)
-    {
+    if filtered && count == 0 {
+        listing = listing.child(label("No matches in this folder.", p.muted));
+    }
+    if count > PAGE_SIZE {
+        listing = listing.child(pager(state.page, count, p, cx));
+    }
+    for (index, item) in state.page_entries(items) {
         let mut row = div()
             .flex()
             .gap_3()

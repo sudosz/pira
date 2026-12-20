@@ -71,6 +71,7 @@ pub(super) fn valid_name(name: &str) -> bool {
 
 pub struct Item {
     pub name: String,
+    lower_name: String,
     pub directory: bool,
     pub bytes: Option<u64>,
 }
@@ -99,6 +100,7 @@ fn listing(value: Value) -> Outcome<Vec<Item>> {
         }
         items.push(Item {
             name: name.to_owned(),
+            lower_name: name.to_lowercase(),
             directory: row["IsDir"].as_bool().ok_or(INVALID)?,
             bytes: row["Size"].as_u64(),
         });
@@ -275,6 +277,60 @@ fn prepare_direct_selection(
     })
 }
 
+/// A filter applies only to the already-loaded listing. Keep source indices
+/// so row actions never open an unrelated hidden entry.
+#[derive(Default)]
+struct ListingFilter {
+    query: String,
+    matches: Vec<usize>,
+}
+
+impl ListingFilter {
+    fn set_query(&mut self, query: &str, items: &[Item]) -> bool {
+        let query = query.trim().to_lowercase();
+        if query == self.query {
+            return false;
+        }
+        self.query = query;
+        self.refresh(items);
+        true
+    }
+
+    fn refresh(&mut self, items: &[Item]) {
+        self.matches.clear();
+        if self.active() {
+            self.matches
+                .extend(items.iter().enumerate().filter_map(|(index, item)| {
+                    item.lower_name.contains(&self.query).then_some(index)
+                }));
+        }
+    }
+
+    fn active(&self) -> bool {
+        !self.query.is_empty()
+    }
+
+    fn count(&self, items: &[Item]) -> usize {
+        if self.active() {
+            self.matches.len()
+        } else {
+            items.len()
+        }
+    }
+
+    fn clamp_page(&self, page: usize, items: &[Item]) -> usize {
+        page.min(self.count(items).div_ceil(PAGE_SIZE).max(1) - 1)
+    }
+
+    fn source_index(&self, position: usize) -> usize {
+        if self.active() {
+            self.matches[position]
+        } else {
+            position
+        }
+    }
+}
+
 pub struct RemoteBrowser {
     pub setup: Option<Setup>,
     pub server_advanced: bool,
@@ -292,6 +348,8 @@ pub struct RemoteBrowser {
     pub pins: Option<PathBuf>,
     pub input: Entity<SearchInput>,
     pub bookmark_name: Entity<SearchInput>,
+    pub listing_query: Entity<SearchInput>,
+    listing_filter: ListingFilter,
     pub bookmarks: Option<Vec<Bookmark>>,
     pub remove_bookmark: Option<usize>,
     pub profiles: Vec<String>,
@@ -304,6 +362,29 @@ pub struct RemoteBrowser {
 
 impl RemoteBrowser {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
+        let listing_query = cx.new(|cx| {
+            SearchInput::with_placeholder(dark, "Filter this folder…", cx)
+                .with_accessible_name("Filter loaded remote entries")
+        });
+        cx.observe(&listing_query, |this, field, cx| {
+            let Some(items) = this
+                .remote
+                .selection
+                .as_ref()
+                .and_then(|selection| selection.items.as_ref())
+            else {
+                return;
+            };
+            if this
+                .remote
+                .listing_filter
+                .set_query(field.read(cx).query(), items)
+            {
+                this.remote.page = 0;
+                cx.notify();
+            }
+        })
+        .detach();
         Self {
             setup: None,
             server_advanced: false,
@@ -336,6 +417,8 @@ impl RemoteBrowser {
                 SearchInput::with_placeholder(dark, "e.g. Studio archive", cx)
                     .with_accessible_name("Bookmark name")
             }),
+            listing_query,
+            listing_filter: ListingFilter::default(),
             bookmarks: None,
             remove_bookmark: None,
             profiles: Vec::new(),
@@ -347,14 +430,44 @@ impl RemoteBrowser {
         }
     }
 
-    pub fn change_profile(&mut self) {
+    pub fn has_listing_filter(&self) -> bool {
+        self.listing_filter.active()
+    }
+
+    pub fn visible_entries(&self, items: &[Item]) -> usize {
+        self.listing_filter.count(items)
+    }
+
+    pub fn page_entries<'a>(
+        &self,
+        items: &'a [Item],
+    ) -> impl Iterator<Item = (usize, &'a Item)> + use<'_, 'a> {
+        let first = self.page * PAGE_SIZE;
+        (first..self.visible_entries(items))
+            .take(PAGE_SIZE)
+            .map(|position| {
+                let index = self.listing_filter.source_index(position);
+                (index, &items[index])
+            })
+    }
+
+    pub fn clear_listing_filter(&mut self, cx: &mut Context<Workspace>) {
+        self.listing_filter = ListingFilter::default();
         self.page = 0;
+        self.listing_query.update(cx, |input, cx| {
+            input.set_exact_line("", cx);
+        });
+        cx.notify();
+    }
+
+    pub fn change_profile(&mut self, cx: &mut Context<Workspace>) {
+        self.clear_listing_filter(cx);
         self.selection = None;
         self.notice = None;
     }
 
     pub fn leave(&mut self, window: &Window, cx: &mut Context<Workspace>) {
-        self.change_profile();
+        self.change_profile(cx);
         self.setup = None;
         self.server_advanced = false;
         self.server_pins = None;
@@ -471,7 +584,7 @@ impl Workspace {
         self.run_remote(
             "Reviewing server details and host keys offline…",
             move || prepare_direct_selection(DirectServer { host, user, port }, pins, folder, None),
-            |state, review| state.selection = Some(review),
+            |state, review, _| state.selection = Some(review),
             cx,
         );
     }
@@ -506,7 +619,7 @@ impl Workspace {
                 match result {
                     Ok(Ok(Some(paths))) => {
                         if let Some(path) = paths.into_iter().next() {
-                            this.remote.change_profile();
+                            this.remote.change_profile(cx);
                             this.remote.profiles.clear();
                             match kind {
                                 LocalFile::Config => this.remote.config = Some(path),
@@ -531,7 +644,7 @@ impl Workspace {
         &mut self,
         message: &'static str,
         work: impl FnOnce() -> Outcome<T> + Send + 'static,
-        apply: impl FnOnce(&mut RemoteBrowser, T) + 'static,
+        apply: impl FnOnce(&mut RemoteBrowser, T, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) {
         self.remote.busy = Some(message);
@@ -546,7 +659,7 @@ impl Workspace {
                 state.busy = None;
                 if !state.discard && this.page == Page::Remote {
                     match result {
-                        Ok(value) => apply(state, value),
+                        Ok(value) => apply(state, value, cx),
                         Err(notice) => state.notice = Some(notice),
                     }
                 }
@@ -576,7 +689,7 @@ impl Workspace {
                 }
                 Ok(profiles)
             },
-            |state, profiles| state.profiles = profiles,
+            |state, profiles, _| state.profiles = profiles,
             cx,
         );
     }
@@ -604,7 +717,7 @@ impl Workspace {
         self.run_remote(
             "Reviewing local profile and host keys…",
             move || prepare_selection(config, pins, profile, folder, None),
-            |state, review| {
+            |state, review, _| {
                 state.page = 0;
                 state.selection = Some(review);
             },
@@ -620,7 +733,7 @@ impl Workspace {
         self.run_remote(
             "Reading local bookmarks…",
             || remote_bookmarks::list().map_err(|_| "Could not read private local bookmarks."),
-            |state, bookmarks| state.bookmarks = Some(bookmarks),
+            |state, bookmarks, _| state.bookmarks = Some(bookmarks),
             cx,
         );
     }
@@ -661,7 +774,7 @@ impl Workspace {
                 ),
                 _ => Err("This local bookmark is not a supported server or profile."),
             },
-            |state, review| {
+            |state, review, _| {
                 state.page = 0;
                 state.selection = Some(review);
             },
@@ -703,7 +816,7 @@ impl Workspace {
                 })?;
                 Ok(item.label)
             },
-            |state, name| {
+            |state, name, _| {
                 if let Some(review) = state.selection.as_mut() {
                     review.bookmark_label = Some(name);
                 }
@@ -741,7 +854,7 @@ impl Workspace {
                 remote_bookmarks::list()
                     .map_err(|_| "Bookmark removed, but the local list could not reload.")
             },
-            |state, bookmarks| {
+            |state, bookmarks, _| {
                 state.bookmarks = Some(bookmarks);
                 state.notice = Some("Bookmark removed. Connection files were not changed.");
             },
@@ -796,17 +909,22 @@ impl Workspace {
         self.run_remote(
             "Requesting one directory from the reviewed host…",
             move || listing(connection.browse(&requested).map_err(browse_error)?),
-            move |state, items| {
-                if let Some(review) = state.selection.as_mut() {
-                    if review.folder != folder {
-                        let previous = std::mem::replace(&mut review.folder, folder);
-                        review.history.accept(direction, previous);
-                        state.page = 0;
-                    } else {
-                        let pages = items.len().div_ceil(PAGE_SIZE).max(1);
-                        state.page = state.page.min(pages - 1);
-                    }
-                    review.items = Some(items);
+            move |state, items, cx| {
+                let Some(review) = state.selection.as_mut() else {
+                    return;
+                };
+                let changed_folder = review.folder != folder;
+                if changed_folder {
+                    let previous = std::mem::replace(&mut review.folder, folder);
+                    review.history.accept(direction, previous);
+                }
+                review.items = Some(items);
+                if changed_folder {
+                    state.clear_listing_filter(cx);
+                } else {
+                    let items = review.items.as_deref().unwrap_or_default();
+                    state.listing_filter.refresh(items);
+                    state.page = state.listing_filter.clamp_page(state.page, items);
                 }
             },
             cx,
@@ -827,6 +945,63 @@ pub enum Browse {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn listing_filter_matches_names_and_preserves_exact_child_indices() {
+        let items = listing(json!([
+            {"Name":"Alpha","Path":"Alpha","IsDir":true},
+            {"Name":"Zürich گزارش","Path":"Zürich گزارش","IsDir":true},
+            {"Name":"گزارش.txt","Path":"گزارش.txt","IsDir":false,"Size":13},
+            {"Name":"گزارش/invalid","Path":"گزارش/invalid","IsDir":true}
+        ]))
+        .unwrap();
+        let mut filter = ListingFilter::default();
+        assert_eq!(filter.count(&items), 4);
+        assert!(filter.set_query(" ZÜRICH ", &items));
+        assert_eq!(filter.count(&items), 1);
+        let index = filter.source_index(0);
+        assert_eq!(index, 1);
+        assert_eq!(
+            items[index].child("/reviewed").as_deref(),
+            Some("/reviewed/Zürich گزارش")
+        );
+        assert!(!filter.set_query("zürich", &items));
+        assert!(filter.set_query("گزارش", &items));
+        assert_eq!(filter.count(&items), 3);
+        assert_eq!(items[filter.source_index(1)].child("/reviewed"), None);
+        assert_eq!(items[filter.source_index(2)].bytes, Some(13));
+    }
+
+    #[test]
+    fn filtered_refresh_rebuilds_source_indices_and_clamps_pager() {
+        let initial = listing(Value::Array(
+            (0..13)
+                .map(|i| {
+                    let name = format!("Archive {i:02}");
+                    json!({"Name":name,"Path":name,"IsDir":true})
+                })
+                .collect(),
+        ))
+        .unwrap();
+        let refreshed = listing(json!([
+            {"Name":"Elsewhere","Path":"Elsewhere","IsDir":true},
+            {"Name":"New archive","Path":"New archive","IsDir":true}
+        ]))
+        .unwrap();
+        let mut filter = ListingFilter::default();
+        assert!(filter.set_query("archive", &initial));
+        assert_eq!(filter.clamp_page(1, &initial), 1);
+        filter.refresh(&refreshed);
+        assert_eq!(filter.clamp_page(1, &refreshed), 0);
+        assert_eq!(filter.count(&refreshed), 1);
+        assert_eq!(filter.source_index(0), 1);
+        filter.refresh(&[]);
+        assert_eq!(filter.clamp_page(1, &[]), 0);
+        assert_eq!(filter.count(&[]), 0);
+        assert!(filter.set_query("  ", &refreshed));
+        assert_eq!(filter.count(&refreshed), 2);
+        assert_eq!(filter.source_index(0), 0);
+    }
 
     #[test]
     fn history_updates_only_on_acceptance_and_is_bounded() {
