@@ -99,7 +99,7 @@ pub struct DiskStatus {
 }
 
 impl DiskStatus {
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn reference(&self) -> DiskReference {
         self.reference.clone()
     }
@@ -245,7 +245,6 @@ fn safe_name(name: &str) -> String {
 // Built-in, local provider only. No command parameters are derived from user-form
 // data. Do not ask the provider for serial numbers or query separate objects to
 // infer which disk owns a condition. Return only our bounded typed projection.
-#[cfg(windows)]
 const QUERY: &str = r#"
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
@@ -287,7 +286,6 @@ try {
 // Read only the reliability association of one exact, re-reviewed CIM object.
 // https://learn.microsoft.com/windows-hardware/drivers/storage/msft-physicaldisktostoragereliabilitycounter
 // https://learn.microsoft.com/windows-hardware/drivers/storage/msft-storagereliabilitycounter
-#[cfg(windows)]
 const RELIABILITY_QUERY: &str = r#"
 $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
@@ -329,14 +327,27 @@ try {
 /// It does not elevate, request permission, or run a self-test.
 #[cfg(windows)]
 pub fn read_snapshot() -> Result<Vec<DiskStatus>, StatusError> {
-    parse_snapshot(&run_query(QUERY, None)?)
+    read_snapshot_with(run_query)
 }
 
 /// Query one reviewed disk without raw-device access, elevation or retries.
 /// This is on demand only and may wake a sleeping device.
 #[cfg(windows)]
 pub fn read_reliability(disk: &DiskReference) -> Result<Reliability, StatusError> {
-    parse_reliability(&run_query(RELIABILITY_QUERY, Some(disk))?)
+    read_reliability_with(run_query, disk)
+}
+
+fn read_snapshot_with(
+    query: impl FnOnce(&str, Option<&DiskReference>) -> Result<Vec<u8>, StatusError>,
+) -> Result<Vec<DiskStatus>, StatusError> {
+    parse_snapshot(&query(QUERY, None)?)
+}
+
+fn read_reliability_with(
+    query: impl FnOnce(&str, Option<&DiskReference>) -> Result<Vec<u8>, StatusError>,
+    disk: &DiskReference,
+) -> Result<Reliability, StatusError> {
+    parse_reliability(&query(RELIABILITY_QUERY, Some(disk))?)
 }
 
 #[cfg(windows)]
@@ -412,6 +423,73 @@ fn run_query(query: &str, disk: Option<&DiskReference>) -> Result<Vec<u8>, Statu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_reads_only_the_selected_provider_reference_for_equal_names() {
+        let disks = read_snapshot_with(|script, selection| {
+            assert_eq!(script, QUERY);
+            assert!(selection.is_none());
+            Ok(br#"[
+                {"id":"fixture-a","name":"Twin","condition":0,"capacity_bytes":4096},
+                {"id":"fixture-b","name":"Twin","condition":1,"capacity_bytes":8192}
+            ]"#
+            .to_vec())
+        })
+        .unwrap();
+        assert_eq!(disks[0].name, disks[1].name);
+        let selected = disks[1].reference();
+        let counters = read_reliability_with(
+            |script, selection| {
+                assert_eq!(script, RELIABILITY_QUERY);
+                let selection = selection.expect("reading requires the selected disk");
+                assert_eq!(selection.id, "fixture-b");
+                assert_eq!(selection.capacity_bytes, Some(8192));
+                Ok(br#"{"temperature_celsius":38,"wear_percent":0}"#.to_vec())
+            },
+            &selected,
+        )
+        .unwrap();
+        assert_eq!(counters.temperature_celsius, Some(38));
+        assert_eq!(counters.wear_percent, Some(0));
+        assert_eq!(counters.power_on_hours, None);
+        for error in [
+            StatusError::PermissionDenied,
+            StatusError::NoCounters,
+            StatusError::UnconfirmedDisk,
+        ] {
+            assert_eq!(
+                read_reliability_with(|_, _| Err(error), &selected),
+                Err(error)
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn native_powershell_launcher_passes_only_the_reviewed_fixture_reference() {
+        // Exercise the real Windows launcher and bounded capture, not CIM.
+        // A fixed script projects synthetic JSON without opening any device.
+        const FIXTURE_QUERY: &str = r#"
+if ($env:PIRA_STORAGE_OBJECT -cne 'launcher-fixture' -or $env:PIRA_STORAGE_SIZE -cne '8192') { exit 16 }
+[Console]::Write('{"temperature_celsius":38,"wear_percent":0}')
+"#;
+        let reviewed = DiskReference {
+            id: "launcher-fixture".into(),
+            capacity_bytes: Some(8192),
+        };
+        let result = read_reliability_with(|_, disk| run_query(FIXTURE_QUERY, disk), &reviewed)
+            .expect("native Windows launcher returned the fixed fixture");
+        assert_eq!(result.temperature_celsius, Some(38));
+        assert_eq!(result.wear_percent, Some(0));
+
+        const EXPECT_NO_SELECTION: &str = r#"
+if ($env:PIRA_STORAGE_OBJECT -or $env:PIRA_STORAGE_SIZE) { exit 16 }
+[Console]::Write('[]')
+"#;
+        let inventory = read_snapshot_with(|_, disk| run_query(EXPECT_NO_SELECTION, disk))
+            .expect("native Windows launcher returned the fixed inventory");
+        assert!(inventory.is_empty());
+    }
 
     #[test]
     fn equal_friendly_names_keep_their_own_provider_status() {

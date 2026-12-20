@@ -247,15 +247,28 @@ fn diskutil_info(args: &[&str]) -> ParseResult<Vec<u8>> {
 
 #[cfg(target_os = "macos")]
 pub fn read_inventory() -> ParseResult<Vec<PhysicalDisk>> {
-    parse_inventory(&diskutil_info(&["list", "-plist", "physical"])?)
+    read_inventory_with(diskutil_info)
 }
 
 #[cfg(target_os = "macos")]
 pub fn read_status(disk: &PhysicalDisk) -> ParseResult<ReportedStatus> {
+    read_status_with(diskutil_info, disk)
+}
+
+fn read_inventory_with(
+    run: impl FnOnce(&[&str]) -> ParseResult<Vec<u8>>,
+) -> ParseResult<Vec<PhysicalDisk>> {
+    parse_inventory(&run(&["list", "-plist", "physical"])?)
+}
+
+fn read_status_with(
+    run: impl FnOnce(&[&str]) -> ParseResult<Vec<u8>>,
+    disk: &PhysicalDisk,
+) -> ParseResult<ReportedStatus> {
     if !disk.can_read_status() {
         return Err(InventoryError::UnconfirmedDisk);
     }
-    parse_status(&diskutil_info(&["info", "-plist", &disk.identifier])?, disk)
+    parse_status(&run(&["info", "-plist", &disk.identifier])?, disk)
 }
 
 #[cfg(test)]
@@ -274,6 +287,60 @@ mod tests {
         format!(
             "<plist><dict><key>DeviceIdentifier</key><string>disk7</string>          <key>WholeDisk</key><true/><key>VirtualOrPhysical</key><string>Physical</string>          <key>TotalSize</key><integer>4096</integer>{status}</dict></plist>"
         )
+    }
+
+    #[test]
+    fn adapter_lists_once_and_queries_only_the_selected_whole_disk() {
+        let disks = read_inventory_with(|args| {
+            assert_eq!(args, ["list", "-plist", "physical"]);
+            Ok(fixture(
+                "<string>disk6</string><string>disk7</string>",
+                concat!(
+                    "<dict><key>DeviceIdentifier</key><string>disk6</string>",
+                    "<key>Size</key><integer>4096</integer></dict>",
+                    "<dict><key>DeviceIdentifier</key><string>disk7</string>",
+                    "<key>Size</key><integer>4096</integer></dict>",
+                ),
+            )
+            .into_bytes())
+        })
+        .unwrap();
+        assert_eq!(disks.len(), 2);
+        let selected = disks
+            .iter()
+            .find(|disk| disk.identifier == "disk7")
+            .unwrap();
+        assert_eq!(
+            read_status_with(
+                |args| {
+                    assert_eq!(args, ["info", "-plist", "disk7"]);
+                    Ok(
+                        status_fixture("<key>SMARTStatus</key><string>Failing</string>")
+                            .into_bytes(),
+                    )
+                },
+                selected
+            ),
+            Ok(ReportedStatus::Failing)
+        );
+        assert_eq!(
+            read_status_with(|_| Err(InventoryError::PermissionDenied), selected),
+            Err(InventoryError::PermissionDenied)
+        );
+    }
+
+    #[test]
+    fn incomplete_or_partition_selection_never_invokes_diskutil() {
+        for (identifier, capacity_bytes) in [("disk7", None), ("disk7s1", Some(4096))] {
+            let selected = PhysicalDisk {
+                identifier: identifier.into(),
+                capacity_bytes,
+            };
+            assert_eq!(
+                read_status_with(|_| panic!("unconfirmed disk reached diskutil"), &selected),
+                Err(InventoryError::UnconfirmedDisk)
+            );
+        }
     }
 
     #[test]
