@@ -48,3 +48,6 @@ pub fn human_bytes(bytes: u64) -> String {
         format!("{amount:.1} {unit}")
     }
 }
+
+#[cfg(test)]
+mod windows_directory_records;
