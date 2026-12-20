@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Browse installed dpkg or pacman packages from Linux Tools, and review pacman orphan candidates without removing packages.
 - Offer scan-free starting actions, with a clear distinction between direct browsing and indexed search.
 - Open a nested folder or copy an exact path directly from Linux live browse.
 - Show actual scan counts and a stop control, with reduced-motion support and no estimated percentage.

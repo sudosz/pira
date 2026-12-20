@@ -16,6 +16,8 @@ pub(crate) mod overview_delete;
 mod overview_files;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_trash;
+#[cfg(target_os = "linux")]
+pub(crate) mod package_inventory;
 pub(crate) mod quick_start;
 mod remote_panel;
 mod scan_activity;
@@ -4032,6 +4034,10 @@ impl Render for Workspace {
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
+                #[cfg(target_os = "linux")]
+                {
+                    body = body.child(package_inventory::render(self, p, cx));
+                }
                 body = body.child(
                     panel(p)
                         .child(heading(format!("{} available tools", self.tools.len()), p))

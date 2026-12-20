@@ -380,6 +380,23 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     focus_is(trigger, Atspi.Role.PUSH_BUTTON, modal=False)
     print("Remote named its blank entries and passed Tab wrap, Advanced and Escape without a connection.")
 
+    if Path("/usr/bin/dpkg-query").is_file() and not Path("/usr/bin/pacman").is_file():
+        click(wait(lambda: find("Tools"), "Tools sidebar button"))
+        wait(lambda: current("Tools"), "active Tools section")
+        assert not find("Installed packages · dpkg"), "Package query ran on navigation"
+        click(wait(lambda: find("List installed packages"), "read-only package inventory button"))
+        wait(lambda: find("Installed packages · dpkg"), "dpkg inventory result")
+        assert not find("Review orphan candidates"), "Orphan query offered on dpkg"
+
+        def inventory_rows():
+            import re
+            return next((node for node in tree(app())
+                         if re.fullmatch(r"[1-9][0-9]* results", node.get_name() or "")), None)
+
+        wait(inventory_rows, "positive native package count")
+        print("Tools queried dpkg only after explicit action and showed the package count.")
+
+
 
 
 def main():

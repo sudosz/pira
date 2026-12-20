@@ -76,7 +76,7 @@ impl Page {
             Self::Duplicates => "Find files with matching content fingerprints.",
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "See your drives and their reported health.",
-            Self::Tools => "Discover optional tools without running them.",
+            Self::Tools => "Find optional tools and review installed packages on Linux.",
             Self::Remote => "Add an SSH server and browse its files without changing them.",
             Self::Organizer => "Preview numbered names for selected files without changing them.",
             Self::History => "Read saved totals for one folder without rescanning it.",
@@ -292,6 +292,8 @@ pub struct Workspace {
     pub live_browse: crate::view::live_browse::Browse,
     pub compare_scroll: UniformListScrollHandle,
     pub tools: Vec<providers::Provider>,
+    #[cfg(target_os = "linux")]
+    pub package_inventory: crate::view::package_inventory::State,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
     #[cfg(windows)]
@@ -463,6 +465,8 @@ impl Workspace {
             live_browse: Default::default(),
             compare_scroll: UniformListScrollHandle::new(),
             tools: providers::discover(),
+            #[cfg(target_os = "linux")]
+            package_inventory: Default::default(),
             health_result: None,
             health_pending: false,
             #[cfg(windows)]
