@@ -83,3 +83,15 @@ and exact commit. It verifies the manifest, package layout and public source
 bundle before launching the extracted desktop. Only a verified bundle is
 kept as a job artifact. This check does not install, sign or publish Pira;
 clean installation, upgrade and distribution remain separate checks.
+
+For the Linux backup scheduler smoke, set both
+`run_debian_payload_validation=true` and `run_backup_scheduler_smoke=true`
+on the experimental branch. This is off by default. After package
+verification, a disposable Ubuntu VM runs the exact extracted CLI as a
+new unprivileged user. The check waits for a real calendar firing, restores
+the one fixture snapshot, and compares its bytes. It then disables and
+stops the timer, restarts that user manager and confirms that the next
+due slot creates no backup. The job reports the commit, CLI digest and
+scheduler/provider versions without exporting the test repository.
+It does not install Pira, run timers on user machines, simulate a real
+suspend, or verify backup support on other platforms.

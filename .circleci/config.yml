@@ -18,6 +18,9 @@ parameters:
   run_debian_payload_validation:
     type: boolean
     default: false
+  run_backup_scheduler_smoke:
+    type: boolean
+    default: false
   run_apt_upgrade_rehearsal:
     type: boolean
     default: false
@@ -137,6 +140,13 @@ jobs:
       - store_artifacts:
           path: /tmp/pira-verified-debian
           destination: verified-unsigned-debian
+      - when:
+          condition: << pipeline.parameters.run_backup_scheduler_smoke >>
+          steps:
+            - run:
+                name: Exercise Pira's Linux backup timer in a disposable user manager
+                no_output_timeout: 5m
+                command: timeout --kill-after=20s 295s bash scripts/ci/circle-backup-scheduler.sh
       - when:
           condition: << pipeline.parameters.run_apt_upgrade_rehearsal >>
           steps:
