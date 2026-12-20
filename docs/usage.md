@@ -1,0 +1,636 @@
+# Pira user guide
+
+[Back to Pira](../README.md) · [Platform support](platform-support.md)
+
+Use the desktop or CLI on a small sample folder before working with real files.
+
+## Try the alpha
+
+There are no public installer releases yet. To try the latest experimental desktop build from source, install Git, Rust and the [GPUI system prerequisites](https://gpui.rs/docs/installation/), then run:
+
+```sh
+git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
+cd pira
+cargo run --locked -p pira-desktop -- /path/to/folder
+```
+
+Replace `/path/to/folder` with a folder you want to inspect. Start with a small folder. **Files** shows the scan results. Browse indexed folders or turn on **Include subfolders** to search across the selected folder and its indexed descendants without rescanning. **Back** and **Forward** return to visited scopes in the current scan; **Up** goes to the parent folder. Search by name/path and filter by category, click a column heading to sort, or use **ⓘ** to open **Properties** for sizes, modification time and the copyable path. Folder Properties shows the indexed contents and, when readable, current permissions and volume usage. The address bar, search and column headings stay in view while the combined file and folder list scrolls. Click a file to select it, use Ctrl-click (Cmd-click on macOS) to add or remove files, or Shift-click for a range. Selection boxes appear only while a selection is active. Right-click a file or open its **⋮** menu for actions. On Linux, the single-file Trash action first opens a review; selection alone never changes anything. **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
+
+On first launch, choose **Scan a folder** for a breakdown by size and type, or **Try sample** to explore an example without accessing your files. Use the sidebar for **Files**, **Health**, **Catalog**, or **Backups** without scanning a folder. **Skip intro** hides the welcome card, not the sample. Open the offline guide any time with **Help** or **F1**.
+
+While scanning, the activity bar shows the actual files, folders, logical bytes, and issues found so far. There is no percentage until the size of the work is known; for a folder walk the total is unknown. **Stop scan** requests cancellation and labels what was found as partial. Turn on **Reduce motion** to keep the state and counts without the moving indicator.
+
+Use **Go to** (Ctrl+K, or ⌘K on macOS) to search workspace sections by name or keywords. For example, both `SMART` and `سلامت دیسک` find **Health**. Move with ↑/↓, press Enter to open a section, or Esc to return to what you were doing.
+
+### What works today
+
+| Desktop | Command line |
+| --- | --- |
+| Folder scan, storage totals and a ranked folder-size map | Scan, duplicate candidates, byte review on Linux and cleanup preview |
+| Searchable and sortable file results with read-only details | Metadata snapshots and diffs, verified copy to a new destination |
+| Duplicate candidate groups, Linux byte review and folder comparison | Optional restic backup/restore and pinned, read-only SFTP listing |
+| Light, dark and system appearance with reduced motion | Linux package inventory, limited copy-new sync and Cargo quarantine |
+
+**Health** reports filesystem capacity separately from disk condition. Capacity is available for selected folders on Linux and macOS and local drive paths on Windows; account quotas can affect Windows totals. On Linux the drive list reads metadata, not SMART. Select the disk’s health-check button for a one-time read. Other disks keep their last readings until you leave Health or rescan the disk list. This can wake an NVMe drive; Linux may ask for permission. SATA keeps its standby guard. You can separately start live NVMe updates while Health is open: Pira can ask Linux for access when you start, then pauses rather than showing repeated prompts if access stops. Pira does not elevate the desktop app. Without a fresh report, it can show a recent UDisks report with its age, a temperature-only reading, or an unavailable state. Estimated rated endurance is not a failure prediction. For optional local sharing, see [status integrations](status-integrations.md).
+
+Pira is an early alpha. The desktop is tested on Linux; check [platform support](platform-support.md) for exact build and packaging evidence. Overview offers **Rings** for up to three indexed levels and **Treemap** for a compact view of the current folder. A rectangle’s area represents indexed logical bytes, not physical allocation. Click a folder segment or tile, or use the keyboard to select and open it, to drill in without rescanning. Use the breadcrumb or Chart Up to go back. Expand **All indexed subfolders** to open a child too small for its own chart segment. Choose **View files here** for the current folder, or select a ranked row to jump straight to Files. Files normally shows scan results. On Linux, **Browse live** (or **Browse without scanning** before any scan) opens one explicitly chosen directory tree in a separate read-only view. It lists up to 256 direct entries at a time, including empty folders, and does not follow links or cross into nested mounts. Open a subfolder or copy an exact path directly from its row without reading file contents. The live view does not load file sizes or categories. **Refresh** reloads the visible directory only; return to indexed Files to rescan. Indexed folder navigation shows branches with indexed files; it does not show empty folders or prove that an unindexed location is empty. Wider cleanup execution and signed installers are separate milestones.
+
+Cleanup suggestions explain the match for each file, not for the folder containing
+it. They do not authorize deletion. If you stop a scan, the partial file results
+remain available, but Pira does not prepare Cleanup suggestions from that scan.
+
+On Linux, open **Show path → Inspect space used** on a Cleanup suggestion
+to compare its current logical size with filesystem-reported allocation. It
+reads metadata only and may be unavailable on some filesystems. It does not
+estimate free space gained: other names, shared blocks and snapshots can retain
+data, and same-volume Trash does not free it.
+
+### Inspect, reveal, or remove a large file
+
+Open **⋮** on an Overview **Largest files** row to open the same **Properties**
+dialog used in Files, copy the exact path when representable as text, or show the
+file in your system file manager. On Linux, **Preview text** reads a supported
+small UTF-8 file only after you request it. Preview does not run markup or open
+an external app. Overview keeps the partial-scan warning visible and lets you
+expand the error paths near the bottom.
+
+On Linux, **Review move to Trash…** checks one selected file before offering a
+separate confirmation. It requires a supported local file and an existing
+private Home Trash on the same filesystem. Moving to Trash does not free disk
+space until the trash is emptied. **Delete permanently…**, also reachable with
+**Shift** while choosing the Trash action, always opens a separate review:
+check the exact path, type the displayed phrase and confirm. It never becomes
+a fallback for an unsupported Trash move. Pira checks a private, recoverable
+staging location before final removal; this is permanent file removal, not
+secure wiping. If Pira reports uncertainty, inspect the provided recovery
+location rather than retrying. On Linux, run
+`pira inspect-permanent-delete /absolute/path/to/intent.json` with that exact
+journal to check whether the staged name is present and whether the original
+name is occupied. A matching device, inode and size do not prove the bytes
+are unchanged; a missing payload does not prove it was erased. Inspection
+does not restore files or resume deletion. Rescan to refresh the Overview
+after a move.
+
+### Copy selected files without overwriting
+
+Open **Transfer…** from Overview or start `pira-desktop --transfer` for a
+separate window. Use **Add files** and **Add folders** under **Source** to
+build one selection, then **Choose destination**. Choose **Review copy** before
+**Copy & verify**. Reviewed folders keep their hierarchy, including empty
+folders. Pira does not merge existing folders; if you cancel, folders already
+created may remain. In a multi-file copy, **Pause after file** waits for
+the current file attempt to finish, including verification if it succeeds.
+**Resume** continues with the next file; **Cancel** also works while paused.
+A pause keeps the current job open, not a byte offset you can reopen later.
+Opening the window never starts a copy. Optional Linux
+file-manager actions pass selected paths into that
+same review flow; they do not replace your file manager’s usual Copy/Paste.
+
+In the CLI, start with a read-only preview for an existing destination directory:
+
+```sh
+pira copy-files /destination /source/first.txt /other/second.txt
+```
+
+Review the exact source and destination pairs, sizes, and any occupied names.
+To copy, repeat the same command with `--approve` and the printed token. Each
+file is staged on the destination filesystem, synced, and read back for BLAKE3
+verification before publishing without overwriting. An error or occupied
+destination does not overwrite any file or stop other eligible files. The
+JSON reports each outcome in input order; an incomplete job exits nonzero.
+
+Use trusted local directories. The CLI path above takes explicit files only;
+the desktop review can include up to 256 files and 256 folders, up to 32 levels
+deep. Pira does not follow symlinks, move source data, or resume a partial file
+across restarts. Metadata and hardware durability are not verified by the
+content hash.
+
+To keep a selection for later, export only its paths to a private file. These
+shell examples require absolute paths and refuse to replace an existing plan:
+
+```sh
+(umask 077; set -C; pira transfer-plan /destination /source/first.txt /other/second.txt > transfer.json)
+pira transfer-review < transfer.json
+pira transfer-review --approve TOKEN_FROM_FRESH_REVIEW < transfer.json
+```
+
+In the desktop Transfer window, **Save plan** stores the current file and
+folder selection and destination in a new file. **Open plan** replaces the
+current selection without reading or copying its contents. Select **Review copy**
+before starting a copy. Plans expose local paths; keep them private.
+
+The plan includes exact filenames but no approval, contents or history. Pira
+rechecks the original paths every time; existing destinations are skipped, not
+counted as completed. This restarts reviewed files from the beginning, not at a
+saved byte offset. Plans are not intended for use across platforms or machines.
+
+To check a single local file, run `pira checksum path/to/file` for SHA-256 or
+add `--algorithm blake3`. With `--expect DIGEST` (64 hexadecimal digits), Pira
+prints a JSON comparison and exits nonzero if the digests differ. This reads
+the selected file without creating sidecars; it does not authenticate the
+source of a digest.
+
+On Linux, choose **Save private report…** after a copy attempt returns to
+record which files were verified, skipped, failed or cancelled. The report
+contains exact paths and verified BLAKE3 digests, so keep it private. Inspect it
+with `pira transfer-report REPORT`; this opens no paths listed inside. Add
+`--verify-index N --destination PATH` to recheck one explicitly chosen exact
+destination. The report is not a resume plan, a crash log, or proof of the
+destination's current identity.
+
+In the Transfer window, choose **Verify only** to compare two existing files
+without copying. Choose each file separately, then select **Verify files**.
+This is a content check, not a copy or a move.
+
+The same read-only check is available in the CLI:
+
+```sh
+pira verify-files /source/first.txt /destination/first.txt
+```
+
+A match exits successfully; a difference prints `"matches": false` and exits
+with status 1. Invalid inputs or changes detected during reading return an
+error rather than a match. The command checks length and BLAKE3 contents,
+not permissions or physical durability. It does not write file contents;
+the operating system may update access timestamps on read.
+
+### Move an individual file on Linux
+
+`pira move-file /private/source/file.txt /private/destination` reviews a move
+without changing either folder. Review the paths, then repeat with
+`--approve TOKEN` to perform one atomic no-overwrite rename. Both folders must
+be private to your account and on the same supported local filesystem. Pira
+does not fall back to copying and deleting the original. This command is not
+a batch move.
+
+On Linux, **Transfer → Cut** offers the receipt-backed version for a single
+file. Select a file and destination, review the exact paths, then choose
+**Move file**. To put the file back, use **Review undo** and confirm the
+reverse paths. This mode is not available on Windows or macOS and does not
+move folders or copy across filesystems. The receipt persists on disk;
+use the CLI receipt command if you close the transfer window.
+
+For a recoverable move of one owned regular file up to 16 MiB with no extra
+links, add `--with-receipt` to both the review and the approved move. Pira
+writes a private journal in the source folder only after approval. Inspect or
+undo using the exact two folders and the receipt ID:
+
+```sh
+pira move-receipt /private/source /private/destination RECEIPT
+pira move-receipt /private/source /private/destination RECEIPT --undo UNDO_APPROVAL
+```
+
+Inspecting makes no changes. Undo needs fresh approval, an unchanged matching
+payload, and a free original name. An interrupted move or undo can leave an
+unconfirmed receipt; Pira does not infer completion or automatically roll
+back. Use trusted, owner-only folders; do not modify these names concurrently
+with a move. The operation locks out other Pira moves, not arbitrary programs
+running as your account. Hidden folders and recovery stores are excluded.
+Keep the journal and original folders in place.
+
+### Back up and restore locally
+
+Open **Backups**, choose an existing local restic repository and its private password
+file, then select **List snapshots**. Select a snapshot, enter the full path to a new
+folder, and review the full snapshot ID and destination before restoring. Pira needs
+a trusted restic executable on your PATH. It does not save the password-file path in
+settings or start background backups.
+
+To save a snapshot, select **New backup**, choose a source folder and review the
+source and repository before confirming. It stays on the source filesystem.
+If restic saves a partial snapshot because it could not read some items, Pira
+reports it as incomplete. Fix the access issue and make a new backup before
+relying on it as a full copy.
+
+Listing a snapshot does not verify its contents. **Restore verified** means restic
+checked the restored files against that snapshot; it does not mean the original
+backup included unreadable source files. If a restore fails after writing begins,
+inspect the unverified folder and use a new destination for a retry. Repository
+initialization remains a CLI operation. Choose **Check repository** to review
+the current selection and explicitly verify the stored repository data. Restic
+may create a temporary lock. Larger checks may hit the two-minute desktop
+limit; use the CLI for longer checks.
+
+In **Backups**, choose **Retention preview** and compare keeping the latest 1, 3,
+or 7 snapshots per host and source-path group. Select **View snapshot IDs**
+to inspect which snapshots would be kept and which are older candidates,
+and **Copy snapshot ID** for the full ID. The same preview is available with
+`pira backup --repository REPO --password-file FILE retention-preview --keep-last 3`.
+It is a read-only preview: Pira does not schedule, forget,
+or prune snapshots. The keep list is based on snapshot order, not recoverability:
+a newer snapshot can be incomplete. Keep a known-good backup until you verify
+that the newer one restores everything you need. Run the preview when the
+repository is idle so its view is current.
+
+For a layered policy, add `--keep-daily 7 --keep-weekly 4 --keep-monthly 12`.
+The preview keeps the newest snapshots required by any selected rule. It only
+counts calendar periods with snapshots, using restic's calendar rules; a snapshot
+is not marked for removal just because it falls outside the daily window.
+
+In **Backups**, select **Schedule preview** and enter a time, fixed UTC offset,
+and weekdays to see seven future runs in both local time and UTC. This does not
+require a repository and does not start a backup or configure a timer. For the
+same daily preview in the CLI, run
+`pira backup-schedule-preview --at 02:00 --utc-offset +03:30`. This is a
+calendar preview only. It does not need a repository or password, configure
+a scheduler, or start a backup. The offset is fixed and does not follow
+daylight-saving changes. For selected local weekdays, add
+`--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
+
+For a manual Linux backup, read the selected repository’s fingerprint first:
+
+```sh
+pira backup-fingerprint --repository /home/alex/backups/restic
+pira backup --repository /home/alex/backups/restic \
+  --password-file /home/alex/keys/restic-pass create /home/alex/documents \
+  --expect-repository-fingerprint '<fingerprint from the first command>'
+```
+
+The fingerprint ties the encrypted restic config to that directory. The guarded
+backup refuses a changed or linked repository and keeps an open handle to the
+reviewed directory while restic runs instead of reopening its original path.
+Review again after moving the repository or changing mounts. Only use a trusted
+local repository: this is not a sandbox for linked or changed entries inside it.
+The guard does not pin the source drive, support unattended removable backups,
+or verify recoverability.
+
+On Linux, `backup-schedule-systemd` prepares a matching systemd **user**
+service and timer as JSON, with the text of each file:
+
+```sh
+pira backup-schedule-systemd --pira /usr/local/bin/pira \
+  --source /home/alex/documents --repository /home/alex/backups/restic \
+  --password-file /home/alex/keys/restic-pass \
+  --at 02:00 --utc-offset +03:30 --weekdays mon,wed,fri \
+  --expect-repository-fingerprint '<fingerprint from the first command>'
+```
+
+Review both files before manually installing or enabling either. The draft
+requires that fingerprint when Pira runs the backup, not when rendering the files.
+If you omit the option, the generated service does not guard the repository.
+**Do not use these drafts with removable or replaceable mounts:** even the
+guarded draft does not verify the source or password file identity. This command
+opens no source, repository or password file, writes no files, and starts no job.
+The draft invokes only a local backup: no initialization, retention,
+deletion, retries, wake-from-sleep request, or replay after timer inactivity.
+It does not follow daylight-saving changes. The service checks a two-minute
+window from the scheduled local time before invoking backup, including after
+resume. A later wake is skipped, not a successful backup. A wake within the
+window can still start a backup. This check is not a lock or proof that a
+snapshot was created or tested. Use trusted installed Pira and restic
+binaries and stable source, repository and password paths. The draft rejects
+an executable path that overlaps the repository path; it does not resolve
+aliases or verify the binary identity. Check the user
+service result after the first manually approved run; the draft discards
+backup output rather than sending file paths to the service journal.
+
+
+### Add an SSH server
+
+In **Remote**, choose **+ Add server** and enter the host and SSH username.
+Use a DNS name, an IPv4 address, or a plain or bracketed IPv6 address in the host field.
+Enter the port separately; it defaults to 22. Select a `known_hosts` file containing a host key
+you have independently verified. **Review server** stays offline; only
+**Connect and list** contacts the server. Direct connections use your running
+SSH agent, are session-only, and list files without writing to the server.
+**Back** and **Forward** revisit successful folder listings within the reviewed scope. A failed request leaves the previous folder and list visible. Use **Import rclone profile** for existing SFTP profiles and saved bookmarks.
+
+### CLI quick start
+
+The CLI does not require GPUI.
+
+```sh
+cargo install --locked --path apps/cli
+pira scan /path/to/folder
+pira duplicates /path/to/folder
+pira clean /path/to/folder --dry-run
+pira compare /path/to/first /path/to/second
+```
+
+On Linux, duplicate discovery reads regular local files within the selected
+filesystem without updating their access times. If it cannot make that read,
+Pira reports partial coverage instead of silently opting into a less restricted
+read. Multiple names for one inode count as one candidate. Matching
+fingerprints do not authorize deletion.
+
+Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
+
+Run `pira --help` for all commands. See [optional tools and safety](optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
+
+`pira smart-devices` lists Linux SATA and NVMe SMART candidates using only
+kernel topology and node metadata. It does not open or wake devices and a listed
+candidate may still be unavailable to the current user.
+
+An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
+
+### Browse a remote folder
+
+In **Remote**, open **+ Add server**. Enter a hostname or IP and your SSH
+username, then choose a local `known_hosts` file containing a key you verified
+independently. Direct connections use your running SSH agent. Open **Advanced**
+for a non-default port or starting folder. Use **Import rclone profile** for
+an existing trusted plain config, or start with
+`pira-desktop --remote CONFIG KNOWN_HOSTS`. On Unix the imported config must
+be owner-only and the host keys file must not be group- or world-writable.
+Windows ACLs are not validated. Both files must be regular, not symlinks.
+
+Review is offline. Check the host, account, port and folder, then choose
+**Connect and list** when ready. Each open, parent or refresh reads one
+directory through rclone on PATH (tested with 1.76.0). The browser will not
+navigate above the reviewed folder; the server account, not Pira, enforces
+filesystem confinement. Lists over 8 MiB or 4,096 entries are refused rather
+than displayed as complete.
+
+Before connecting, optionally name the reviewed server and choose **Save
+bookmark**. Pira saves the starting folder, a reference to the host keys file,
+a trust fingerprint, and either the direct address and username or a reference
+to the imported profile. It does not copy credentials or host keys.
+**Load bookmarks** and **Review saved host** do not connect. Changed server
+identity or key files require independent verification and a fresh bookmark.
+Bookmarks use owner-only storage on Unix; Windows ACLs are not validated.
+Pira does not transfer files or modify the remote.
+
+For one file's reported size and modification time, run
+`pira remote --config CONFIG inspect-file PROFILE /absolute/file --known-hosts KNOWN_HOSTS`.
+The first run is offline. Repeat with its `--approve` value to list only the parent
+directory and return the exact matching file entry. It does not open or download the
+file. This report does not verify file identity or establish that a transfer is safe.
+
+For aggregate sizes rather than filenames, review one folder with the CLI:
+
+```sh
+pira remote --config CONFIG summarize PROFILE /absolute/folder --known-hosts KNOWN_HOSTS
+```
+
+This prints the account, endpoint, folder and limits without connecting. Rerun
+the same command with `--approve REVIEW_APPROVAL` using the review's approval
+value. Changing the account, host-key file, endpoint, path or row limit requires
+a new review. Verify host keys independently before approving. On Unix the
+config must be private and the pins must not be writable by group or others.
+
+The approved listing counts logical bytes by filename extension, omits
+server-reported links, and does not read file contents or descend into child
+folders. A complete report covers only the entries and known sizes returned by
+the provider at that level, not allocated space or a consistent snapshot.
+`--max-entries` (1–4,096) limits the rows included in the result, not the
+server's directory listing. When capped, totals cover the included rows only
+and are not an estimate of the full folder. A capped, invalid-row or unknown-size report exits
+nonzero with `status: partial`; a failed listing or one that exceeds 45 seconds
+or 8 MiB returns no totals. Neither a report nor the approval proves remote
+path confinement or makes a file safe to delete.
+
+### Byte-check a duplicate group before choosing what to keep
+
+```sh
+pira duplicates /path/to/folder
+pira duplicate-review /path/to/folder --keeper photos/original.jpg --hash GROUP_HASH photos/copy.jpg
+```
+
+Candidate groups are based on a content hash, not verified removal plans.
+On Linux, select one keeper and 1–7 candidates from the group. Pass the
+group's BLAKE3 hash and exact paths relative to the chosen root. Pira compares
+the current bytes against the selected keeper and checks the live file
+identities and metadata. It refuses links, mount crossings, and empty files
+or files over 128 MiB. The check requires a supported local filesystem and
+permission to read without updating file access times.
+
+This only describes the selected live files at review time. It does not
+select a keeper for you, authorize deletion, or promise that the files won't
+change afterward. Stop other apps writing to these files before reviewing.
+In the Linux desktop, open **Duplicates**, compare file content, then open a
+candidate group, choose a keeper, and add the files you want to check.
+**Add from this page** includes only eligible rows on the current page, up to
+the seven-candidate limit. **Clear candidates** keeps the keeper selected.
+After a successful check, **Copy check result** copies the point-in-time
+JSON report, including checked paths, to your clipboard. macOS and Windows
+show candidate groups only.
+
+### Preview numbered filenames
+
+```sh
+pira organize-preview /path/to/folder --prefix Trip --start 9 --order name photo.JPG notes.txt
+```
+
+Select files by their exact names in one folder. Names keep their last extension
+and its original spelling. By default numbering follows your selection order;
+`--order name` sorts by a normalized name and `--digits` sets the minimum
+zero-padding. The preview labels unchanged names and occupied destinations,
+including compatible Unicode or case variants; it does not assume other selected
+files will move out of the way. This is conservative screening, not a guarantee
+that a future rename can succeed. Pira never renames, deletes or creates a file
+in this workflow.
+
+For the desktop preview, open **Organizer** and choose files from one folder.
+Set the prefix and first number, then choose an order and preview the names.
+Editing these inputs clears the earlier preview. Nothing is renamed.
+
+### Rename and undo one reviewed file on Linux
+
+```sh
+pira organize-rename /path/to/private-folder photo.JPG --prefix Trip --start 9
+pira organize-rename /path/to/private-folder photo.JPG --prefix Trip --start 9 --approve REVIEW_FINGERPRINT
+pira organize-receipt /path/to/private-folder RENAME_RECEIPT
+pira organize-receipt /path/to/private-folder RENAME_RECEIPT --undo UNDO_FINGERPRINT
+```
+
+The **Organizer** preview never renames anything. On Linux, a one-file
+proposal can be reviewed separately with **Check one-file rename**, then applied
+with **Confirm rename**. Copy the receipt ID during review so you can find it
+after an interruption. Reopen **Inspect a rename receipt** with that ID and folder
+to inspect the outcome and explicitly review an available undo. Multiple files
+and non-Linux desktop platforms remain preview-only. The CLI workflow above
+also applies one same-folder rename, keeps the final extension, and refuses
+occupied destinations, case-only changes, swaps and cycles. Use an owner-only
+private directory on a supported local Linux filesystem (ext-family, XFS,
+Btrfs or OverlayFS with no-replace rename support). Only ordinary, singly
+linked files up to 16 MiB qualify. Stop other apps editing the folder before
+apply or undo: Pira's lock coordinates its own operations, not other writers.
+
+Without approval, Pira only reviews. Applying saves the private intent under
+`.pira-organizer` before moving the file. Keep the receipt to inspect the
+observed state after interruption and request a fresh undo approval. Undo
+will not replace a new file at the original name. If either name or its
+identity is inconsistent, inspect the receipt; Pira does not guess, delete,
+or automatically roll back. Saved catalogs require a separate explicit refresh.
+
+### Rename a small reviewed batch on Linux
+
+```sh
+pira organize-batch /path/to/private-folder --prefix Trip --start 9 front.JPG side.JPG
+pira organize-batch /path/to/private-folder --prefix Trip --start 9 front.JPG side.JPG --approve BATCH_FINGERPRINT
+pira organize-batch-receipt /path/to/private-folder BATCH_FINGERPRINT
+pira organize-receipt /path/to/private-folder FILE_RECEIPT --undo UNDO_FINGERPRINT
+```
+
+Choose 2–4 files in one private directory under the same limits as one-file
+rename. Review shows exact numbered destinations, keeping each final
+extension. Sort by selection order (default) or pass `--order name`. No
+destination may match another selected name or an existing entry. Save the
+batch fingerprint before applying.
+
+Apply records private intent before the first move, then proceeds one file
+at a time. **This is not atomic:** a failure or interruption can leave a
+subset renamed. Pira stops at the first problem without resuming or rolling
+back automatically. Reopen the batch receipt to inspect each observed state.
+To undo a moved file, use its individual receipt and the fresh undo
+fingerprint, if available. Undo never replaces an occupied name. Refresh
+saved catalogs separately. Desktop multi-file operations remain preview-only.
+
+### Manually hold one reviewed file on Linux
+
+```sh
+pira quarantine-file /path/to/private-folder selected-file.tmp
+pira quarantine-file /path/to/private-folder selected-file.tmp --approve REVIEW_FINGERPRINT
+pira quarantine-receipt /path/to/private-folder HOLD_RECEIPT
+pira quarantine-receipt /path/to/private-folder HOLD_RECEIPT --restore UNDO_FINGERPRINT
+```
+
+This is a manual hold, not a recommendation that the file is disposable or safe
+to interrupt. Select exactly one regular file you recognize and close apps using
+it first. The same private-directory, supported-local-filesystem and 16 MiB
+limits as Organizer apply; hidden folders, `target` directories and Python
+bytecode are excluded. The file moves into the private journal on the same
+filesystem, reclaiming **0 bytes**. Inspect the saved receipt to see its actual
+state and the held path. Restoration requires a fresh review and never replaces
+another item. The hold workflow never purges or permanently deletes files.
+
+On Linux desktop, **Cleanup → Hold a file** opens the same one-file workflow,
+separate from read-only suggestions. Copy the receipt ID during review. Later,
+use **Inspect a hold receipt** with that ID and the original private folder and
+review a restore explicitly. A hold does not rescan or rewrite a saved catalog.
+
+### Manually hold a small reviewed batch on Linux
+
+```sh
+pira quarantine-batch /path/to/private-folder A.tmp B.tmp
+pira quarantine-batch /path/to/private-folder A.tmp B.tmp --approve BATCH_FINGERPRINT
+pira quarantine-batch-receipt /path/to/private-folder BATCH_FINGERPRINT
+pira quarantine-receipt /path/to/private-folder CHILD_RECEIPT
+pira quarantine-receipt /path/to/private-folder CHILD_RECEIPT --restore RESTORE_FINGERPRINT
+```
+
+Choose 2–4 exact filenames in one private local folder (no directory or glob
+expansion). The individual file limit remains 16 MiB. Known browser/profile
+directories and familiar browser state filenames are excluded. Pira cannot
+recognize every profile layout. This is a manual same-filesystem hold, not
+automatic cleanup: close applications using the selected files first. It does not identify safe caches, delete anything,
+or free disk space.
+
+Keep the batch fingerprint and the original folder path. Apply records a
+private manifest that binds the file receipts before moving anything, then
+stops on the first failure. A batch is **not atomic** and never resumes or
+rolls itself back. Use the batch receipt to inspect observed outcomes without
+writing, including after an interruption. For each file you want back, inspect
+its individual receipt for a current restore fingerprint. Restore never
+replaces an occupied name. The desktop hold workflow remains single-file.
+
+### Preview a specific cache category
+
+```sh
+pira clean /path/to/workspace --dry-run --kind python-bytecode --exclude-dir archived
+```
+
+Without a filter, Pira's read-only preview lists recognized CPython bytecode,
+npm content entries, and Cargo dependency records. A generic `.cache` directory
+is not evidence of disposable files, and browser data is not listed by default.
+Use `--kind` to narrow the preview to one artifact type. The legacy `cache-directory`
+filter now returns no candidates. Suggestions are unselected and never
+execute; logical bytes are not a
+reclaim estimate. Excluded directories are not scanned, and incomplete walks
+are reported in the JSON. The preview does not determine whether a cache is
+safe to clear or currently in use.
+
+Add `--category temporary` (or another file category) to narrow those
+suggestions by filename extension. It combines with `--kind` and does not
+make a file a cleanup candidate just because it has a temporary extension.
+
+Firefox entries are only available through the explicit CLI-only `--kind firefox-http` inspection. This checks
+the conventional [Mozilla HTTP cache layout](https://searchfox.org/firefox-main/source/netwerk/cache2/CacheFileIOManager.cpp)
+by path and reports only hash-named entries under
+`mozilla/firefox/<profile>/cache2/entries`. It does not read browser contents
+or identify cache files in other layouts. It never clears browser data.
+
+### Review one Python cache on Linux
+
+```sh
+pira review-python-cache /path/to/project pkg/__pycache__/example.cpython-311.pyc
+```
+
+This only inspects a selected cache and its neighboring `example.py` in a project
+with a regular `pyproject.toml`. It supports bounded timestamp-based caches from
+stable CPython 3.11–3.14 with a matching header. It does not import Python or load
+the bytecode. A matching header is not proof of who produced the bytecode.
+Pass `--expect-fingerprint` with the prior result to detect changes to either
+file or its inspected scope. Pira moves and deletes nothing and reports zero
+reclaimed bytes. Hash-based, unsupported versions and source-less caches are
+not reviewed. The command requires Linux with `openat2` and `/proc/self/fd`.
+
+### Record space history
+
+Space history is opt-in and local. Create a private directory, then save or read aggregate
+samples for a root:
+
+```sh
+mkdir -m 700 ./pira-history
+pira history --store ./pira-history record /path/to/folder
+pira history --store ./pira-history list /path/to/folder
+```
+
+No file names or contents are saved in history. Incomplete samples are visible, but do
+not produce a growth delta. The store is skipped if it is inside the scanned root.
+Use a directory only your account can access; on Windows set its access permissions
+before recording. Space history is separate from the file catalog.
+
+In the desktop **Space history** view, choose that exact sampled folder and the
+existing private history store, then select **Read saved history**. The 20 latest
+samples show logical and allocated bytes separately and label incomplete totals.
+Logical change is shown only between neighboring complete, comparable samples.
+On Unix, a replaced folder at the same path or an older record without a saved
+scope hint breaks the comparison, not the list of totals. The private records
+keep an opaque scope hint, not raw filesystem identifiers; it is not a durable
+media identifier. Other platforms continue to compare by the selected path.
+On Linux, desktop can also save a completed Overview scan already in memory.
+Choose its same scope and a private store outside that scope, review the
+captured totals and original time, then select **Save sample**. The save does
+not run a new scan. Partial scans and duplicate saves are refused. CLI recording
+remains available, including when the selected store is inside the scan scope.
+
+### Search a local file catalog
+
+The opt-in CLI catalog persists relative paths, categories and logical sizes in SQLite.
+It is not encrypted; use a private directory (mode 700 on Unix, a private ACL on Windows).
+It does not save file contents or start background scans.
+
+```sh
+mkdir -m 700 ./pira-index
+pira catalog --store ./pira-index refresh /path/to/folder
+pira catalog --store ./pira-index search /path/to/folder report --category document --limit 50
+```
+
+Search is a case-insensitive literal substring match over the last snapshot, ordered by size.
+Add `--persian` to match Persian and Arabic variants of ی and ک. The original paths and
+half-spaces are preserved, and existing catalogs do not need to be rebuilt.
+Run `refresh` to see filesystem changes. By default, incomplete scans leave the previous
+snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
+Only UTF-8 file paths are supported in this preview.
+
+In the desktop **Catalog** view, choose the folder to index. Select an existing
+private store or choose **New private store** and review the full path to an empty
+folder under an existing parent. Pira creates only that new folder, without
+changing an existing item or starting a scan. On Unix the new folder is created
+without group or other access. On Windows choose a parent only your account can
+access: the folder inherits its permissions, and Pira does not verify the ACL.
+
+Search, filter and copy original paths from a saved snapshot without rescanning.
+To build or rebuild the index, separately choose **Review refresh**, then **Scan
+and save index**. Cancel stops the refresh when possible; incomplete scans do not
+replace the previous catalog. A store inside the indexed folder is excluded from
+its own index.
+
+
+## What the results mean
+
+- **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.
+- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Expand the coverage details in Overview for grouped error counts and a bounded sample of paths relative to the scanned folder. Files flags incomplete results separately from device health. This is not an ACL audit; scans do not follow symbolic links by default.
+- **Compare** checks paths and sizes. An equal size does not prove equal contents. Inventory snapshots are metadata, not backups.
+- **[Cleanup suggestions](cleanup-design.md)** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine (desktop Cleanup and CLI) moves one top-level Cargo debug `.d` artifact after explicit review. It does not reclaim space. Save the receipt to restore the file in the same project after reopening. Restore will not overwrite a replacement.
