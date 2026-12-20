@@ -2026,7 +2026,7 @@ printf done >"$PIRA_TEST_PROVIDER_MARKER"
 printf '%s\n' '[{"Path":"sample.bin","Name":"sample.bin","IsDir":false,"Size":37,"ModTime":"2026-01-02T03:04:05Z"},{"Path":"neighbor.bin","Name":"neighbor.bin","IsDir":false,"Size":42}]'
 "#).unwrap();
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-    let invoke = |path: &str, approve: Option<&str>| {
+    let invoke = |path: &str, approve: Option<&str>, destination: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_pira"));
         command
             .args(["remote", "--config"])
@@ -2038,28 +2038,96 @@ printf '%s\n' '[{"Path":"sample.bin","Name":"sample.bin","IsDir":false,"Size":37
         if let Some(approval) = approve {
             command.args(["--approve", approval]);
         }
+        if let Some(destination) = destination {
+            command.args(["--destination", destination]);
+        }
         command.output().unwrap()
     };
-    let review = json(invoke("/examples/sample.bin", None));
+    let review = json(invoke("/examples/sample.bin", None, None));
     assert_eq!(review["list_parent"], "/examples/");
     assert!(!marker.exists());
     let approval = review["approval"].as_str().unwrap();
     assert!(
-        !invoke("/examples/neighbor.bin", Some(approval))
+        !invoke("/examples/neighbor.bin", Some(approval), None)
             .status
             .success()
     );
     assert!(!marker.exists());
-    let result = json(invoke("/examples/sample.bin", Some(approval)));
+    let result = json(invoke("/examples/sample.bin", Some(approval), None));
     assert_eq!(fs::read(&marker).unwrap(), b"done");
     assert_eq!(result["logical_bytes"], 37);
     assert_eq!(result["server_modified"], "2026-01-02T03:04:05Z");
     assert_eq!(result["content_read"], false);
     assert_eq!(result["identity_verified"], false);
     fs::remove_file(&marker).unwrap();
+    assert!(review.get("local_destination").is_none());
+    assert!(result.get("local_destination").is_none());
+
+    let root = area.path().canonicalize().unwrap();
+    let target = root.join("new download.bin");
+    let changed = root.join("changed download.bin");
+    let target_str = path(&target);
+    let preflight = json(invoke("/examples/sample.bin", None, Some(target_str)));
+    assert_eq!(preflight["local_destination"]["path"], target_str);
+    assert_eq!(
+        preflight["local_destination"]["status"],
+        "absent_when_checked"
+    );
+    assert_eq!(
+        preflight["local_destination"]["write_access_checked"],
+        false
+    );
+    assert_eq!(preflight["transfer_authorized"], false);
+    assert!(!marker.exists());
+    assert!(!target.exists());
+
+    let token = preflight["approval"].as_str().unwrap();
+    assert_ne!(token, approval);
+    assert!(
+        !invoke("/examples/sample.bin", Some(token), Some(path(&changed)))
+            .status
+            .success()
+    );
+    assert!(
+        !invoke("/examples/sample.bin", Some(token), None)
+            .status
+            .success()
+    );
+    assert!(
+        !invoke("/examples/sample.bin", Some(approval), Some(target_str))
+            .status
+            .success()
+    );
+    let occupied = b"must stay unchanged";
+    fs::write(&target, occupied).unwrap();
+    assert!(
+        !invoke("/examples/sample.bin", Some(token), Some(target_str))
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&target).unwrap(), occupied);
+    assert!(!marker.exists());
+    fs::remove_file(&target).unwrap();
+
+    let inspected = json(invoke(
+        "/examples/sample.bin",
+        Some(token),
+        Some(target_str),
+    ));
+    assert_eq!(inspected["logical_bytes"], 37);
+    assert_eq!(
+        inspected["local_destination"],
+        preflight["local_destination"]
+    );
+    assert_eq!(inspected["content_read"], false);
+    assert_eq!(inspected["transfer_authorized"], false);
+    assert!(marker.exists());
+    assert!(!target.exists());
+    assert!(!changed.exists());
+    fs::remove_file(&marker).unwrap();
     fs::write(&pins, "altered fixture pins").unwrap();
     assert!(
-        !invoke("/examples/sample.bin", Some(approval))
+        !invoke("/examples/sample.bin", Some(approval), None)
             .status
             .success()
     );

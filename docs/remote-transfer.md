@@ -16,6 +16,25 @@ Both the `inspect-file` review and result carry this scope:
 
 Size and timestamp are server-reported metadata, not a stable object identifier. A matching server key authenticates the server endpoint; it does not authenticate a file, attest to its root policy, or make a directory listing an authorization to copy. Pira asks rclone to hide reported symbolic links from listings; neither that filter nor a path-based metadata check proves that a later open would stay inside the reviewed export or select the same object. The current backend does not offer those guarantees to Pira, so there is no download, upload, or remote cleanup action.
 
+## Check a prospective local destination
+
+If planning a download, add `--destination` to the existing inspection. Choose
+an absolute new filename in an existing directory:
+
+```sh
+pira remote --config /path/to/rclone.conf inspect-file my-server /exports/report.pdf \
+  --known-hosts /path/to/known_hosts --destination /path/to/existing-folder/report.pdf
+```
+
+This first check is offline. It refuses an occupied name, missing parent or
+linked directory. Repeating the command with the same `--destination` and its
+own `--approve` token checks the local name again before listing the remote
+parent. The result can report the remote size and a local name that was absent
+when checked. It does not create or open the destination for writing, check
+write access or available space, or reserve the name. It never opens or
+downloads the remote file. An inspection approval without a destination does
+not apply to the destination variant.
+
 ## What a future download backend must prove
 
 The first supported transfer should be one explicit remote regular file into a new local file. Keep ordinary SFTP profiles and the listing-only command unchanged until the following hold:

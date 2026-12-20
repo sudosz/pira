@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 mod inspect;
+mod inspect_destination;
 mod summary;
 pub use inspect::{ListedFile, ReviewedFile};
 use std::{

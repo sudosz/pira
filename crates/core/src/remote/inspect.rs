@@ -1,4 +1,7 @@
-use super::{LISTING_TIMEOUT, Listing, OUTPUT_LIMIT, PreparedSftp, browse_prepared, invalid};
+use super::{
+    LISTING_TIMEOUT, Listing, OUTPUT_LIMIT, PreparedSftp, browse_prepared,
+    inspect_destination::LocalDestination, invalid,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::{io, path::Path};
@@ -8,6 +11,7 @@ pub struct ReviewedFile {
     remote: PreparedSftp,
     path: String,
     parent_end: usize,
+    local_destination: Option<LocalDestination>,
 }
 
 #[derive(Serialize)]
@@ -15,6 +19,8 @@ pub struct ListedFile {
     path: String,
     logical_bytes: Option<u64>,
     server_modified: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_destination: Option<LocalDestination>,
     #[serde(flatten)]
     scope: InspectionScope,
 }
@@ -50,6 +56,8 @@ struct FileReview<'a> {
     max_listing_bytes: u64,
     listing_timeout_seconds: u64,
     approval: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_destination: Option<&'a LocalDestination>,
     #[serde(flatten)]
     scope: InspectionScope,
 }
@@ -62,11 +70,23 @@ impl ReviewedFile {
             remote,
             path: path.into(),
             parent_end,
+            local_destination: None,
         })
     }
 
+    /// Attach an advisory check for one new local file without creating it.
+    /// This changes the metadata-only approval but never permits transfer.
+    pub fn with_local_destination(mut self, path: &str) -> io::Result<Self> {
+        self.local_destination = Some(LocalDestination::review(path)?);
+        Ok(self)
+    }
+
     fn approval(&self) -> String {
-        let mut hash = blake3::Hasher::new_derive_key("pira one-file listing review v1");
+        let mut hash = blake3::Hasher::new_derive_key(if self.local_destination.is_some() {
+            "pira one-file listing and local destination review v1"
+        } else {
+            "pira one-file listing review v1"
+        });
         for part in [
             self.remote.name.as_bytes(),
             self.remote.review_fingerprint().as_bytes(),
@@ -74,6 +94,11 @@ impl ReviewedFile {
         ] {
             hash.update(&(part.len() as u64).to_be_bytes());
             hash.update(part);
+        }
+        if let Some(destination) = &self.local_destination {
+            let path = destination.path().as_bytes();
+            hash.update(&(path.len() as u64).to_be_bytes());
+            hash.update(path);
         }
         hash.finalize().to_hex().to_string()
     }
@@ -90,6 +115,7 @@ impl ReviewedFile {
             max_listing_bytes: OUTPUT_LIMIT,
             listing_timeout_seconds: LISTING_TIMEOUT.as_secs(),
             approval: self.approval(),
+            local_destination: self.local_destination.as_ref(),
             scope: LISTING_ONLY,
         })
     }
@@ -99,6 +125,9 @@ impl ReviewedFile {
             return Err(invalid(
                 "SFTP review does not match; run inspect-file without --approve",
             ));
+        }
+        if let Some(destination) = &self.local_destination {
+            destination.recheck()?;
         }
         let listing = browse_prepared(
             &self.remote.name,
@@ -113,6 +142,7 @@ impl ReviewedFile {
             path: self.path,
             logical_bytes,
             server_modified,
+            local_destination: self.local_destination,
             scope: LISTING_ONLY,
         })
     }

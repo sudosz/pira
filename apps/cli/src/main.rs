@@ -499,6 +499,9 @@ enum RemoteAction {
         /// Approval from the same offline review; never authorizes file transfer.
         #[arg(long)]
         approve: Option<String>,
+        /// Check a prospective absolute local file path without creating it.
+        #[arg(long)]
+        destination: Option<String>,
     },
     /// Review or run a one-folder SFTP size/category summary; never recursive.
     Summarize {
@@ -1091,8 +1094,13 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 path,
                 known_hosts,
                 approve,
+                destination,
             } => {
                 let plan = remote::ReviewedFile::prepare(&config, &name, &path, &known_hosts)?;
+                let plan = match destination {
+                    Some(destination) => plan.with_local_destination(&destination)?,
+                    None => plan,
+                };
                 if let Some(approval) = approve {
                     serde_json::to_value(plan.inspect(&approval)?)?
                 } else {
