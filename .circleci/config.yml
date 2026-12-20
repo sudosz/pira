@@ -9,6 +9,9 @@ parameters:
   run_native_copy_validation:
     type: boolean
     default: false
+  run_native_copy_macos_only:
+    type: boolean
+    default: false
   run_desktop_smoke_linux:
     type: boolean
     default: false
@@ -179,7 +182,7 @@ jobs:
           command: bash scripts/ci/circle-rust.sh native-copy
   native-copy-macos:
     macos:
-      xcode: "26.2.0"
+      xcode: "26.6.0"
     resource_class: m4pro.medium
     steps:
       - checkout
@@ -281,6 +284,14 @@ workflows:
       - native-copy-macos:
           filters: *copy_test_filter
       - native-copy-windows:
+          filters: *copy_test_filter
+  manual-native-copy-macos-only:
+    when:
+      and:
+        - << pipeline.parameters.run_native_copy_macos_only >>
+        - not: << pipeline.parameters.run_native_copy_validation >>
+    jobs:
+      - native-copy-macos:
           filters: *copy_test_filter
   manual-portable-copy-probe:
     when: << pipeline.parameters.run_probe >>
