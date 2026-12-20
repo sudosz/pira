@@ -285,8 +285,48 @@ for mode in link missing directory wrong-pin; do
   grep -Fq "$expect" "$d/inspect-denied.log"
 done
 test ! -e "$d/inspect-spawned"
+# Preview an explicit new local name and inspect remote metadata only. A
+# changed or occupied name must refuse without launching the provider.
+dest="$d/proposed.pdf"
+inspect_offline "$chosen" --known-hosts "$d/known_hosts" --destination "$dest" > "$d/local-review.json"
+dest_token=$(inspect_approval "$d/local-review.json" "$chosen" /Folder/)
+test "$dest_token" != "$approved_file"
+test ! -e "$dest"
+if inspect_offline "$chosen" --known-hosts "$d/known_hosts" --destination "$d/other.pdf" --approve "$dest_token" > "$d/local-denied.json" 2> "$d/local-denied.log"; then
+  echo 'Inspect unexpectedly approved a different local destination' >&2
+  exit 1
+fi
+grep -Fq 'review does not match' "$d/local-denied.log"
+printf 'unchanged fixture' > "$dest"
+if inspect_offline "$chosen" --known-hosts "$d/known_hosts" --destination "$dest" --approve "$dest_token" > "$d/local-denied.json" 2> "$d/local-denied.log"; then
+  echo 'Inspect unexpectedly approved an occupied local destination' >&2
+  exit 1
+fi
+grep -Fq 'destination already exists' "$d/local-denied.log"
+test "$(cat "$dest")" = 'unchanged fixture'
+test ! -e "$d/inspect-spawned"
+rm -- "$dest"
+inspect_real /Folder/ "$chosen" --known-hosts "$d/known_hosts" --destination "$dest" --approve "$dest_token" > "$d/local-result.json"
+python3 - "$d/local-result.json" "$dest" <<'PYTHON'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as result:
+    report = json.load(result)
+assert report["local_destination"] == {
+    "path": sys.argv[2],
+    "status": "absent_when_checked",
+    "identity_verified": False,
+    "write_access_checked": False,
+    "content_written": False,
+}
+assert report["logical_bytes"] == 4
+assert report["content_read"] is report["transfer_authorized"] is False
+PYTHON
+test ! -e "$dest" && test ! -e "$d/other.pdf"
+printf 'Prospective destination stayed unwritten; exact parent metadata only.\n'
 # One audited listing per approved request, including provider denials.
-test "$(grep -Fxc 'metadata listing' "$d/inspection-audit")" = 5
+test "$(grep -Fxc 'metadata listing' "$d/inspection-audit")" = 6
 inventory > "$d/inspect-after"
 cmp "$d/inspect-before" "$d/inspect-after"
 test "$(cat "$d/public/Folder/تمرین.PDF")" = 'pdf!'
