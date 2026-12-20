@@ -245,12 +245,17 @@ pub fn systemd_schedule_with_options(
     let source_arg = path_arg(source)?;
     let repo_arg = path_arg(repository)?;
     let pass_arg = path_arg(password_file)?;
+    // This is a lexical check, not validation of aliases or mount identity.
+    if pira.starts_with(repository) || repository.starts_with(pira) {
+        return Err(invalid(
+            "the Pira executable must be outside the backup repository",
+        ));
+    }
     if repository.starts_with(source)
         || source.starts_with(repository)
         || password_file.starts_with(source)
         || password_file.starts_with(repository)
         || pira == password_file
-        || pira == repository
         || pira == source
     {
         return Err(invalid(
@@ -352,6 +357,38 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn systemd_draft_refuses_executables_overlapping_the_repository() {
+        let draft = |pira| {
+            systemd_schedule(
+                Path::new(pira),
+                Path::new("/example/home"),
+                Path::new("/example/repo"),
+                Path::new("/example/keys/pass"),
+                "02:00",
+                "+00:00",
+                None,
+            )
+        };
+        for pira in ["/example/repo", "/example/repo/bin/pira", "/example"] {
+            let err = draft(pira).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(
+                err.to_string(),
+                "the Pira executable must be outside the backup repository"
+            );
+        }
+        // A lexical prefix is not a shared component. A user-installed Pira
+        // inside the (read-only) source remains valid.
+        for pira in [
+            "/example/repository/bin/pira",
+            "/example/home/.local/bin/pira",
+        ] {
+            assert_eq!(draft(pira).unwrap()["configured"], false);
         }
     }
 

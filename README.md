@@ -287,7 +287,9 @@ The draft invokes only a local backup: no initialization, retention,
 deletion, retries, wake-from-sleep request, or replay after timer inactivity.
 It does not follow daylight-saving changes. A missed event during suspend can
 still run when the machine resumes. Use trusted installed Pira and restic
-binaries and stable source, repository and password paths. Check the user
+binaries and stable source, repository and password paths. The draft rejects
+an executable path that overlaps the repository path; it does not resolve
+aliases or verify the binary identity. Check the user
 service result after the first manually approved run; the draft discards
 backup output rather than sending file paths to the service journal.
 
