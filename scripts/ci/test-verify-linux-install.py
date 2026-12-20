@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the actual unsigned Linux install preflight without running APT."""
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -11,6 +12,7 @@ from importlib.util import module_from_spec, spec_from_file_location
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts/ci"
 REVIEW = SCRIPTS / "verify-linux-install.sh"
+CIRCLE = SCRIPTS / "circle-debian-install.sh"
 SPEC = spec_from_file_location("payload_fixture", SCRIPTS / "test-verify-linux-payload.py")
 assert SPEC is not None and SPEC.loader is not None
 PAYLOAD_FIXTURE = module_from_spec(SPEC)
@@ -26,7 +28,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def prepare_bundle(work, issue=None):
+def prepare_bundle(work, issue=None, commit=COMMIT):
     stage, bundle = work / "stage", work / "bundle"
     stage.mkdir(mode=0o755)
     bundle.mkdir()
@@ -63,7 +65,7 @@ def prepare_bundle(work, issue=None):
                    check=True, capture_output=True, timeout=15)
     portable.write_bytes(PAYLOAD_FIXTURE.fixture(PREFIX).read())
     info.write_text(
-        f"commit={COMMIT}\narchitecture={ARCH}\nprofile=release\nrust=rustc fixture\n"
+        f"commit={commit}\narchitecture={ARCH}\nprofile=release\nrust=rustc fixture\n"
         f"cargo_lock_sha256={digest(ROOT / 'Cargo.lock')}\n"
     )
     source.write_text("synthetic source archive placeholder (inventory checked only)\n")
@@ -92,6 +94,64 @@ def expect(issue=None, error=None):
             assert result.returncode != 0 and error in result.stderr, result
 
 
+def expect_circle_preflight():
+    """Real review, with an inert Docker substitute to inspect dispatch."""
+    commit = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True).strip()
+    guards = {k: v for k, v in os.environ.items() if k != "PIRA_TEST_DISPOSABLE"}
+    blocked = subprocess.run(
+        ["bash", str(REVIEW), "accept", "/nonexistent", commit],
+        env=guards, capture_output=True, text=True, timeout=15,
+    )
+    assert blocked.returncode != 0 and "explicitly disposable" in blocked.stderr, blocked
+    if ARCH != "amd64":
+        return  # CircleCI lane is deliberately amd64 only.
+    with tempfile.TemporaryDirectory(prefix="pira-apt-lane-test-") as directory:
+        work = Path(directory)
+        bundle = prepare_bundle(work, commit=commit)
+        capture = work / "dispatch"
+        substitute = work / "docker"
+        substitute.write_text(
+            '#!/bin/sh\nset -e\n[ -z "$DOCKER_HOST$DOCKER_CONTEXT" ]\n'
+            'printf "%s\\n" "$@" > "$PIRA_TEST_DISPATCH"\n'
+        )
+        substitute.chmod(0o700)
+        env = {
+            **guards,
+            "PATH": str(work) + os.pathsep + os.environ["PATH"],
+            "PIRA_TEST_DISPATCH": str(capture),
+            "CIRCLECI": "true", "CIRCLE_BRANCH": "feat/pira-alpha-compare",
+            "CIRCLE_SHA1": commit, "DOCKER_CONTEXT": "not-local",
+            "DOCKER_HOST": "tcp://not-local.invalid",
+        }
+
+        def run(**override):
+            return subprocess.run(
+                ["bash", str(CIRCLE), str(bundle)], env={**env, **override},
+                capture_output=True, text=True, timeout=20,
+            )
+
+        result = run(CIRCLE_SHA1="0" * 40)
+        assert result.returncode != 0 and "exact experimental" in result.stderr, result
+        assert not capture.exists()
+        result = run()
+        assert result.returncode == 0, result
+        args = capture.read_text().splitlines()
+        assert args[:7] == ["--host", "unix:///var/run/docker.sock", "run", "--rm",
+                            "--platform", "linux/amd64", "--env"], args
+        mounts = [args[i + 1] for i, arg in enumerate(args) if arg == "--mount"]
+        assert mounts == [f"type=bind,source={ROOT},target=/pira-source,readonly",
+                          f"type=bind,source={bundle},target=/candidate,readonly"], mounts
+        assert "PIRA_TEST_DISPOSABLE=1" in args
+        assert any("@sha256:" in arg for arg in args)
+        assert any('verify-linux-install.sh accept /candidate "$1"' in arg for arg in args)
+        assert args[-2:] == ["--", commit]
+        capture.unlink()
+        (bundle / f"{PREFIX}.deb").write_bytes(b"not the reviewed bytes")
+        result = run()
+        assert result.returncode != 0 and "checksum manifest" in result.stderr, result
+        assert not capture.exists()
+
+
 if __name__ == "__main__":
     expect()
     expect("hook", "including hooks")
@@ -99,4 +159,5 @@ if __name__ == "__main__":
     expect("version", "workspace version")
     expect("hash", "checksum manifest")
     expect("link", "nonempty regular file")
-    print("Unsigned install preflight: one accepted bundle and five refusals; no package installed.")
+    expect_circle_preflight()
+    print("Unsigned install/lifecycle preflight passed; no container or package was started.")

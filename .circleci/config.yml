@@ -21,6 +21,9 @@ parameters:
   run_backup_scheduler_smoke:
     type: boolean
     default: false
+  run_apt_install_rehearsal:
+    type: boolean
+    default: false
   run_apt_upgrade_rehearsal:
     type: boolean
     default: false
@@ -140,6 +143,16 @@ jobs:
       - store_artifacts:
           path: /tmp/pira-verified-debian
           destination: verified-unsigned-debian
+      - when:
+          condition: << pipeline.parameters.run_apt_install_rehearsal >>
+          steps:
+            - run:
+                name: Rehearse clean APT install, launcher and purge in Ubuntu
+                no_output_timeout: 12m
+                command: |
+                  set -euo pipefail
+                  python3 scripts/ci/test-verify-linux-install.py
+                  timeout --kill-after=20s 655s bash scripts/ci/circle-debian-install.sh /tmp/pira-verified-debian
       - when:
           condition: << pipeline.parameters.run_backup_scheduler_smoke >>
           steps:

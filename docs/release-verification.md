@@ -61,7 +61,9 @@ Run `python3 scripts/ci/test-verify-linux-install.py` for the synthetic prefligh
 fixtures or `python3 scripts/ci/test-verify-linux-installed-payload.py` to check
 the streamed comparison using a disposable .deb and test files. The actual APT
 install, launcher and purge phases still need an
-explicitly disposable Ubuntu 24.04 container.
+explicitly disposable Ubuntu 24.04 amd64 container. The
+[optional clean CircleCI lane](ci.md#optional-circleci-debian-package-check)
+does this with the exact package from the independent verifier.
 
 ## Before a real release
 

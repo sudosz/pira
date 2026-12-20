@@ -84,6 +84,16 @@ bundle before launching the extracted desktop. Only a verified bundle is
 kept as a job artifact. This check does not install, sign or publish Pira;
 clean installation, upgrade and distribution remain separate checks.
 
+For a clean installation rehearsal without a prior version, enable both
+`run_debian_payload_validation` and `run_apt_install_rehearsal`. The latter
+defaults to off. The verifier passes only the exact checkout and reviewed
+bundle into a fresh, digest-pinned Ubuntu 24.04 amd64 container, both
+read-only. APT installs the package inside that container. The test verifies
+the installed bytes, scans a fixture with the installed CLI and opens Pira
+through its installed desktop entry as a non-root user. It then purges the
+package and checks that the fixture's preference file is unchanged. This
+does not install on the runner, test upgrades, or create a public release.
+
 For the Linux backup scheduler smoke, set both
 `run_debian_payload_validation=true` and `run_backup_scheduler_smoke=true`
 on the experimental branch. This is off by default. After package

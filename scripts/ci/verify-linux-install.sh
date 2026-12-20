@@ -67,6 +67,26 @@ prepare_candidate() {
 desktop=/usr/share/applications/io.github.sudosz.pira.desktop
 icon=/usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg
 case "$phase" in
+  accept)
+    disposable_root
+    [[ $# == 2 ]] || fail 'Usage: verify-linux-install.sh accept BUNDLE COMMIT'
+    [[ $(dpkg --print-architecture) == amd64 ]] ||
+      fail 'The clean Ubuntu acceptance rehearsal is scoped to amd64.'
+    # Only a private synthetic home is writable by the desktop test user.
+    # Each child phase keeps its own privilege/container guard.
+    fixture=$(mktemp -d -- /tmp/pira-apt-fixture.XXXXXX)
+    trap 'rm -rf -- "$fixture"' EXIT
+    chown nobody:nogroup "$fixture"
+    runuser -u nobody -- bash "$script/verify-linux-install.sh" prepare "$fixture"
+    bash "$script/verify-linux-install.sh" install "$@"
+    runuser -u nobody -- bash "$script/verify-linux-install.sh" cli "$fixture"
+    apt-get install -y --no-install-recommends xvfb xauth xdotool desktop-file-utils libglib2.0-bin
+    bash "$script/verify-linux-install.sh" prepare-x11
+    runuser -u nobody -- bash "$script/verify-linux-install.sh" desktop "$fixture"
+    bash "$script/verify-linux-install.sh" purge
+    runuser -u nobody -- bash "$script/verify-linux-install.sh" retained "$fixture"
+    printf '%s\n' 'Ubuntu amd64 installed the exact unsigned .deb with APT, launched Pira as non-root, and purged it while preserving synthetic preferences.'
+    ;;
   prepare|prepare-system)
     [[ $# == 1 ]] || fail 'Supply exactly one empty synthetic fixture directory.'
     fixture_env "$@"
