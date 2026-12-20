@@ -7,6 +7,7 @@ use std::{
 };
 
 const DAY: i64 = 86_400;
+const SYSTEMD_DUE_WINDOW_SECONDS: i64 = 120;
 const LAST_DAY: i64 = 2_932_896; // 9999-12-31
 
 fn invalid(message: &str) -> io::Error {
@@ -150,14 +151,41 @@ fn plan(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<
     Ok(report)
 }
 
-/// Preview the next seven future occurrences without opening a repository.
-pub fn preview_schedule(at: &str, offset: &str, weekdays: Option<&str>) -> io::Result<Value> {
+fn unix_now() -> io::Result<i64> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| invalid("system clock is before the Unix epoch"))?;
-    let now = i64::try_from(now.as_secs())
-        .map_err(|_| invalid("system clock is outside the supported date range"))?;
-    plan(at, offset, weekdays, now)
+    i64::try_from(now.as_secs())
+        .map_err(|_| invalid("system clock is outside the supported date range"))
+}
+
+/// Preview the next seven future occurrences without opening a repository.
+pub fn preview_schedule(at: &str, offset: &str, weekdays: Option<&str>) -> io::Result<Value> {
+    plan(at, offset, weekdays, unix_now()?)
+}
+
+fn systemd_due_at(at: &str, offset: &str, weekdays: Option<&str>, now: i64) -> io::Result<bool> {
+    let enabled = enabled_days(weekdays)?;
+    let (scheduled, offset) = time_parts(at, offset)?;
+    if !(0..DAY * (LAST_DAY + 1)).contains(&now) {
+        return Err(invalid("system clock is outside the supported date range"));
+    }
+    let local_now = now + offset;
+    let today = local_now.div_euclid(DAY);
+    let elapsed = local_now.rem_euclid(DAY) - scheduled;
+    // A window opened just before midnight can still be active the next day.
+    let (slot_day, age) = if elapsed < 0 {
+        (today - 1, elapsed + DAY)
+    } else {
+        (today, elapsed)
+    };
+    Ok(age < SYSTEMD_DUE_WINDOW_SECONDS && enabled[(slot_day + 3).rem_euclid(7) as usize])
+}
+
+/// True only during the approved schedule slot's opening window. This is a
+/// wall-clock gate, not evidence of timer activation or backup success.
+pub fn systemd_schedule_due(at: &str, offset: &str, weekdays: Option<&str>) -> io::Result<bool> {
+    systemd_due_at(at, offset, weekdays, unix_now()?)
 }
 
 /// Preview the next seven daily occurrences, using a fixed UTC offset.
@@ -288,7 +316,7 @@ pub fn systemd_schedule_with_options(
         minute_of_day % 60
     );
     let timer = format!(
-        "[Unit]\nDescription=Pira local backup schedule\n\n[Timer]\nOnCalendar={calendar}\nPersistent=no\nWakeSystem=no\nUnit=pira-local-backup.service\n\n[Install]\nWantedBy=timers.target\n"
+        "[Unit]\nDescription=Pira local backup schedule\n\n[Timer]\nOnCalendar={calendar}\nAccuracySec=1s\nPersistent=no\nWakeSystem=no\nUnit=pira-local-backup.service\n\n[Install]\nWantedBy=timers.target\n"
     );
     // Paths are separate arguments, never expanded by a shell or systemd.
     // The pin is validated separately before it can enter the unit text.
@@ -302,8 +330,10 @@ pub fn systemd_schedule_with_options(
             String::new(),
         ),
     };
+    // at/offset/weekdays were parsed above; no unvalidated text enters the unit.
+    let days_arg = weekdays.map_or_else(String::new, |days| format!(" --weekdays \"{days}\""));
     let service = format!(
-        "# Draft only: source and repository identities are not verified during generation. Do not use removable or replaceable mounts.\n{guard_note}\n[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"{guard_arg}\n"
+        "# Draft only: source and repository identities are not verified during generation. Do not use removable or replaceable mounts.\n{guard_note}\n[Unit]\nDescription=Pira local backup\n\n[Service]\nType=oneshot\nWorkingDirectory=/\nNoNewPrivileges=yes\nUMask=0077\nRestart=no\nEnvironment=PATH=/usr/local/bin:/usr/bin:/bin\nStandardOutput=null\nStandardError=null\nExecCondition=\"{pira_arg}\" backup-schedule-due --at \"{at}\" --utc-offset \"{offset}\"{days_arg}\nExecStart=\"{pira_arg}\" backup --repository \"{repo_arg}\" --password-file \"{pass_arg}\" create \"{source_arg}\"{guard_arg}\n"
     );
     Ok(json!({
         "mode": "systemd-user-unit-draft",
@@ -312,6 +342,7 @@ pub fn systemd_schedule_with_options(
         "repository_identity_verified": false,
         "repository_guarded_at_runtime": expect_repository_fingerprint.is_some(),
         "removable_media_supported": false,
+        "start_window_seconds": SYSTEMD_DUE_WINDOW_SECONDS,
         "fixed_utc_offset": offset,
         "observes_daylight_saving_time": false,
         "files": [
@@ -390,6 +421,23 @@ mod tests {
         ] {
             assert_eq!(draft(pira).unwrap()["configured"], false);
         }
+    }
+
+    #[test]
+    fn systemd_due_checks_boundaries_and_local_slot_day() {
+        // Local Thursday 23:59 at +03:30 passes into Friday while the slot is open.
+        let due = |now| systemd_due_at("23:59", "+03:30", Some("thu"), now).unwrap();
+        let start = 20 * 3600 + 29 * 60;
+        assert!(!due(start - 1));
+        assert!(due(start));
+        assert!(due(start + 60));
+        assert!(due(start + 119));
+        assert!(!due(start + 120));
+        assert!(!due(start + 12 * 3600)); // stale resume
+        assert!(!due(start + DAY)); // Friday is not enabled
+        assert!(due(start + 7 * DAY));
+        assert!(systemd_due_at("25:10", "+00:00", None, start).is_err());
+        assert!(systemd_due_at("03:00", "+00:00", None, -1).is_err());
     }
 
     #[test]

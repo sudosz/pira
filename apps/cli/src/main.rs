@@ -323,6 +323,15 @@ enum Command {
         #[arg(long)]
         weekdays: Option<String>,
     },
+    /// Check only whether the systemd backup start window is open (no file access).
+    BackupScheduleDue {
+        #[arg(long)]
+        at: String,
+        #[arg(long, allow_hyphen_values = true)]
+        utc_offset: String,
+        #[arg(long)]
+        weekdays: Option<String>,
+    },
     /// Print a Linux systemd user timer and service draft without installing or running them.
     BackupScheduleSystemd {
         #[arg(long)]
@@ -516,6 +525,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         | Command::TransferPlan { .. }
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => run_transfer(command),
+        Command::BackupScheduleDue {
+            at,
+            utc_offset,
+            weekdays,
+        } => match backup::systemd_schedule_due(&at, &utc_offset, weekdays.as_deref()) {
+            Ok(true) => Ok(()),
+            Ok(false) => std::process::exit(1), // systemd skips ExecStart
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(255); // systemd marks the condition as failed
+            }
+        },
         _ => run_other(command),
     }
 }
@@ -684,6 +705,9 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         | Command::TransferReview { .. }
         | Command::VerifyFiles { .. } => {
             unreachable!("transfer command routed to general dispatch")
+        }
+        Command::BackupScheduleDue { .. } => {
+            unreachable!("schedule condition routed to general dispatch")
         }
         Command::TransferReport {
             report,

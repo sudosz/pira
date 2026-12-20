@@ -285,8 +285,11 @@ guarded draft does not verify the source or password file identity. This command
 opens no source, repository or password file, writes no files, and starts no job.
 The draft invokes only a local backup: no initialization, retention,
 deletion, retries, wake-from-sleep request, or replay after timer inactivity.
-It does not follow daylight-saving changes. A missed event during suspend can
-still run when the machine resumes. Use trusted installed Pira and restic
+It does not follow daylight-saving changes. The service checks a two-minute
+window from the scheduled local time before invoking backup, including after
+resume. A later wake is skipped, not a successful backup. A wake within the
+window can still start a backup. This check is not a lock or proof that a
+snapshot was created or tested. Use trusted installed Pira and restic
 binaries and stable source, repository and password paths. The draft rejects
 an executable path that overlaps the repository path; it does not resolve
 aliases or verify the binary identity. Check the user

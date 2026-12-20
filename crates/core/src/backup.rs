@@ -16,7 +16,7 @@ mod pinned;
 mod schedule;
 pub use schedule::{
     SystemdScheduleOptions, preview_daily_schedule, preview_schedule, systemd_schedule,
-    systemd_schedule_with_options,
+    systemd_schedule_due, systemd_schedule_with_options,
 };
 
 fn validate_repository_fingerprint(fingerprint: &str) -> io::Result<()> {

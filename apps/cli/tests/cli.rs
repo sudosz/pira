@@ -124,6 +124,37 @@ fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn cli_backup_schedule_condition_distinguishes_due_skip_and_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let hhmm = |when| format!("{:02}:{:02}", (when / 3600) % 24, (when / 60) % 60);
+    let status = |when: &str| {
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .current_dir(dir.path())
+            .env("PATH", "")
+            .args([
+                "backup-schedule-due",
+                "--at",
+                when,
+                "--utc-offset",
+                "+00:00",
+            ])
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+    assert_eq!(status(&hhmm(now)), Some(0));
+    assert_eq!(status(&hhmm(now - 3600)), Some(1));
+    assert_eq!(status("24:00"), Some(255));
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
     let temporary = tempfile::tempdir().unwrap();
     let invoke = |source: &str, offset: &str, weekdays: &str, pin: Option<&str>| {
@@ -165,6 +196,11 @@ fn cli_systemd_backup_draft_does_not_touch_paths_or_run_commands() {
     assert!(!service.contains("--expect-repository-fingerprint"));
     assert!(timer.contains("OnCalendar=Tue,Thu,Sun *-*-* 22:30:00 UTC"));
     assert!(timer.contains("Persistent=no"));
+    assert!(timer.contains("AccuracySec=1s"));
+    assert_eq!(report["start_window_seconds"], 120);
+    assert!(service.contains(
+        r#"ExecCondition="/opt/pira bin/pira" backup-schedule-due --at "02:00" --utc-offset "+03:30" --weekdays "mon,wed,fri""#
+    ));
     assert!(timer.contains("WakeSystem=no"));
     assert!(fs::read_dir(temporary.path()).unwrap().next().is_none());
     assert!(
