@@ -381,8 +381,17 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     print("Remote named its blank entries and passed Tab wrap, Advanced and Escape without a connection.")
 
     if Path("/usr/bin/dpkg-query").is_file() and not Path("/usr/bin/pacman").is_file():
-        click(wait(lambda: find("Tools"), "Tools sidebar button"))
-        wait(lambda: current("Tools"), "active Tools section")
+        # Tools can be clipped below the scrollable sidebar viewport. Navigate
+        # through the keyboard palette and assert on the new page's own control.
+        click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
+        wait(lambda: find("Find a section", under=find("Go to section"))
+             if find("Go to section") else None, "the palette query field")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "Tools"], check=True, timeout=5)
+        wait(lambda: find("Tools", under=find("Go to section"))
+             if find("Go to section") else None, "Tools in the palette results")
+        press("Return")
+        wait(lambda: find("List installed packages") if not find("Go to section") else None,
+             "the Tools package inventory control")
         assert not find("Installed packages · dpkg"), "Package query ran on navigation"
         click(wait(lambda: find("List installed packages"), "read-only package inventory button"))
         wait(lambda: find("Installed packages · dpkg"), "dpkg inventory result")
