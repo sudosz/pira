@@ -95,7 +95,9 @@ timer=pira-local-backup.timer
 service=pira-local-backup.service
 as_fixture install -d -m 0700 "$source_dir" "$repository" "$units"
 printf 'pira scheduler fixture\n' | as_fixture tee "$source_dir/payload.txt" >/dev/null
-printf 'disposable fixture only\n' | as_fixture install -m 0600 /dev/stdin "$password"
+# Read the inherited pipe rather than reopening /dev/stdin as a different UID.
+printf 'disposable fixture only\n' | as_fixture bash -c 'umask 077; cat > "$1"' _ "$password"
+[[ $(as_fixture stat -c %a -- "$password") == 600 ]]
 backup() { as_fixture "$work/pira" backup --repository "$repository" --password-file "$password" "$@"; }
 backup init >/dev/null
 pin=$(as_fixture "$work/pira" backup-fingerprint --repository "$repository" | jq -er .fingerprint)
