@@ -27,7 +27,7 @@ Pira is a native, local-first storage workspace. Inspect a full drive or a singl
 
 The desktop is tested on **Linux x86-64**. Windows and Intel Mac have build and CLI checks, not equivalent desktop or installer coverage. See [platform support](docs/platform-support.md) for details.
 
-There is no public one-command installer or signed release yet. Install Git, Rust and the [GPUI system prerequisites](https://gpui.rs/docs/installation/), then try the experimental branch:
+There is no public one-command installer or signed release yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then try the experimental branch:
 
 ```sh
 git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git

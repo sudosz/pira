@@ -2,7 +2,7 @@
 
 Start with the [bug form](https://github.com/sudosz/pira/issues/new?template=bug_report.yml) or [feature form](https://github.com/sudosz/pira/issues/new?template=feature_request.yml) for proposed behavior changes. Use [private reporting](SECURITY.md) for vulnerabilities.
 
-Pira is a Rust workspace. The CLI and core do not need a display server; the native desktop needs the [GPUI dependencies](https://gpui.rs/docs/installation/).
+Pira is a Rust workspace. The CLI and core do not need a display server; the native desktop needs the [desktop build prerequisites](docs/build-from-source.md).
 
 ```sh
 cargo fmt --all -- --check
