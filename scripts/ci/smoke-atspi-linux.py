@@ -116,6 +116,26 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 wait(lambda: find(section), f"{section} in the sidebar")
 
         if quick == "first":
+            click(wait(lambda: find("Open command palette (Ctrl+K)"), "command palette header"))
+            dialog = wait(lambda: find("Go to section"), "the command palette")
+            wait(lambda: find("Find a section", under=dialog), "the named query field")
+
+            def selected(expected):
+                matches = wait(lambda: find("Matching sections", under=find("Go to section")),
+                               "named section results")
+                names = [(node.get_name() or "") for node in tree(matches)
+                         if node.get_state_set().contains(Atspi.StateType.SELECTED)]
+                return names == [expected]
+
+            wait(lambda: selected("Overview"), "Overview marked as the only selected result")
+            send_key("Down")
+            wait(lambda: selected("Files"), "Files marked selected after Down")
+            send_key("Return")
+            wait(lambda: find("Browse without scanning") if not find("Go to section") else None,
+                 "Enter opens the same Files result")
+            sidebar = wait(lambda: find("Workspace sections"), "section sidebar")
+            click(wait(lambda: find("Overview", under=sidebar), "return from Files to Overview"))
+            wait(lambda: find("Try sample"), "return to the first-run Overview")
             assert_sidebar_is_the_only_route()
             assert not marker.exists(), "Intro preference was written before explicit Skip"
             click(wait(lambda: find("Try sample"), "the Try sample button"))

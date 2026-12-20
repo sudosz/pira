@@ -126,7 +126,10 @@ pub(super) fn toggle(this: &mut Workspace, window: &mut Window, cx: &mut Context
         return;
     }
     let return_focus = window.focused(cx);
-    let query = cx.new(|cx| SearchInput::with_placeholder(this.dark, "Find a section", cx));
+    let query = cx.new(|cx| {
+        SearchInput::with_placeholder(this.dark, "Find a section", cx)
+            .with_accessible_name("Find a section")
+    });
     cx.observe(&query, |this, field, cx| {
         if let Some(state) = &mut this.navigation_palette {
             let value = field.read(cx).query();
@@ -218,33 +221,44 @@ pub(super) fn dialog(
                 .when(pages.is_empty(), |body| {
                     body.child(label("No matching sections.", p.muted))
                 })
-                .children(pages.iter().enumerate().skip(start).take(VISIBLE).map(
-                    |(index, &page)| {
-                        let active = index == state.index;
+                .when(!pages.is_empty(), |body| {
+                    body.child(
                         div()
-                            .id(("navigation-result", page as usize))
-                            .role(Role::Button)
-                            .aria_label(page.title())
+                            .id("navigation-results")
+                            .role(Role::ListBox)
+                            .aria_label("Matching sections")
                             .flex()
-                            .items_center()
-                            .gap_3()
-                            .px_3()
-                            .py_2()
-                            .rounded(px(7.))
-                            .cursor_pointer()
-                            .when(active, |row| row.bg(rgb(p.active)))
-                            .hover(move |row| row.bg(rgb(p.active)))
-                            .child(sidebar_icon::icon(page, p.muted))
-                            .child(label(page.title(), p.text).font_weight(if active {
-                                FontWeight::SEMIBOLD
-                            } else {
-                                FontWeight::NORMAL
-                            }))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                open_page(this, page, window, cx)
-                            }))
-                    },
-                ))
+                            .flex_col()
+                            .children(pages.iter().enumerate().skip(start).take(VISIBLE).map(
+                                |(index, &page)| {
+                                    let active = index == state.index;
+                                    div()
+                                        .id(("navigation-result", page as usize))
+                                        .role(Role::ListBoxOption)
+                                        .aria_selected(active)
+                                        .aria_label(page.title())
+                                        .flex()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded(px(7.))
+                                        .cursor_pointer()
+                                        .when(active, |row| row.bg(rgb(p.active)))
+                                        .hover(move |row| row.bg(rgb(p.active)))
+                                        .child(sidebar_icon::icon(page, p.muted))
+                                        .child(label(page.title(), p.text).font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        }))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            open_page(this, page, window, cx)
+                                        }))
+                                },
+                            )),
+                    )
+                })
                 .child(caption("↑ ↓  Choose    Enter  Open    Esc  Close", p)),
         )
 }
