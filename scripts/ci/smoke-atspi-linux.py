@@ -419,7 +419,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: find("List installed packages") if not find("Go to section") else None,
              "the Tools package inventory control")
         check_package_review(provider, find, click, lambda: (
-            node.get_name() for node in tree(app()) if node.get_role() == Atspi.Role.STATUS
+            node.get_name() for node in tree(app()) if node.get_role() == Atspi.Role.STATUS_BAR
         ))
     else:
         print("Tools inventory skipped: no supported native package provider.")
