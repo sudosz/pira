@@ -2749,6 +2749,7 @@ fn explorer_navigation_button(
     if enabled {
         button
             .role(gpui::Role::Button)
+            .aria_label(text)
             .tab_index(0)
             .focus_visible(move |s| s.border_color(rgb(p.focus)))
             .hover(move |s| s.bg(rgb(p.active)))
