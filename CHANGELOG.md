@@ -23,6 +23,7 @@
 - Browse SFTP with optional rclone and a pinned host key. Filter the loaded folder without reconnecting. Persian ی/ي and ک/ك match in search while names and paths remain exact.
 - SFTP CLI review can inspect a proposed local destination without opening file content, creating a file, or transferring data.
 - Use optional local encrypted restic backups, integrity checks, and verified restore to a fresh destination. Browse retention groups and copy full snapshot IDs without pruning.
+- Review source and repository paths before creating a snapshot. The metadata-only CLI preview does not start restic or authorize a backup.
 - Preview scheduled backup times and generate Linux systemd user timer and service drafts. Pira does not install or enable them.
 
 ### Desktop and distribution

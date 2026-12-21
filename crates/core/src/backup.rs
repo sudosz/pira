@@ -48,6 +48,7 @@ fn validate_repository_fingerprint(fingerprint: &str) -> io::Result<()> {
 
 pub enum Operation<'a> {
     Init,
+    PreviewCreate(&'a Path),
     Create(&'a Path),
     CreatePinned {
         source: &'a Path,
@@ -488,7 +489,39 @@ fn run_pinned_backup(
     }
 }
 
+fn preview_create(repository: &Path, password_file: &Path, source: &Path) -> io::Result<Value> {
+    let (repo, pass) = local_paths(repository, password_file)?;
+    let source = backup_source(source, &repo, &pass)?;
+    match fs::symlink_metadata(repo.join("config")) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return Err(invalid("backup repository needs a regular config file")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(invalid(
+                "backup repository config is missing; select an initialized repository",
+            ));
+        }
+        Err(err) => return Err(err),
+    }
+    fn display(path: &Path) -> io::Result<&str> {
+        path.to_str()
+            .ok_or_else(|| invalid("backup review requires paths that can be displayed exactly"))
+    }
+    Ok(json!({
+        "mode": "backup-create-preview",
+        "source": display(&source)?,
+        "repository": display(&repo)?,
+        "one_file_system": true,
+        "metadata_only": true,
+        "provider_started": false,
+        "repository_verified": false,
+        "execution_authorized": false,
+    }))
+}
+
 pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
+    if let Operation::PreviewCreate(source) = operation {
+        return preview_create(repository, password_file, source);
+    }
     if let Operation::CreatePinned {
         source,
         fingerprint,
@@ -508,6 +541,7 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
             }
             command.arg("init");
         }
+        Operation::PreviewCreate(_) => unreachable!("handled without creating a provider command"),
         Operation::Create(source) => {
             command
                 .args(["backup", "--one-file-system", "--"])

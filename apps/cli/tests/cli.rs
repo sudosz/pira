@@ -2362,3 +2362,79 @@ fn cli_transfer_report_inspects_and_rechecks_only_an_explicit_destination() {
     let body: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
     assert_eq!(body["matches"], false);
 }
+
+#[test]
+fn cli_backup_creation_preview_checks_paths_without_running_restic() {
+    let area = tempfile::tempdir().unwrap();
+    let source = area.path().join("source folder");
+    let repo = area.path().join("repository folder");
+    let pass = area.path().join("private password file");
+    fs::create_dir(&source).unwrap();
+    fs::create_dir(&repo).unwrap();
+    fs::write(source.join("file.txt"), b"source fixture").unwrap();
+    fs::write(&pass, b"password fixture").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&pass, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let preview = |source: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .args([
+                "backup",
+                "--repository",
+                path(&repo),
+                "--password-file",
+                path(&pass),
+                "preview-create",
+                path(source),
+            ])
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    assert!(
+        !preview(&source).status.success(),
+        "missing config must fail"
+    );
+    // A deliberately invalid config proves no format check or provider open.
+    fs::write(repo.join("config"), b"not a restic repository").unwrap();
+    let report = json(preview(&source));
+    assert_eq!(report["mode"], "backup-create-preview");
+    assert!(Path::new(report["source"].as_str().unwrap()).eq(&source.canonicalize().unwrap()));
+    assert!(Path::new(report["repository"].as_str().unwrap()).eq(&repo.canonicalize().unwrap()));
+    for flag in [
+        "provider_started",
+        "repository_verified",
+        "execution_authorized",
+    ] {
+        assert_eq!(report[flag], false);
+    }
+    assert_eq!(report["metadata_only"], true);
+    assert_eq!(report["one_file_system"], true);
+    assert!(!report.to_string().contains("private password file"));
+    assert!(
+        !preview(area.path()).status.success(),
+        "source overlaps repository"
+    );
+    assert!(!preview(&repo).status.success(), "source is repository");
+    assert_eq!(
+        fs::read(source.join("file.txt")).unwrap(),
+        b"source fixture"
+    );
+    assert_eq!(
+        fs::read(repo.join("config")).unwrap(),
+        b"not a restic repository"
+    );
+    assert_eq!(fs::read(&pass).unwrap(), b"password fixture");
+    assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
+    #[cfg(unix)]
+    {
+        fs::remove_file(repo.join("config")).unwrap();
+        std::os::unix::fs::symlink(&pass, repo.join("config")).unwrap();
+        assert!(
+            !preview(&source).status.success(),
+            "linked config must fail"
+        );
+    }
+}

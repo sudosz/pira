@@ -453,6 +453,10 @@ enum CatalogAction {
 #[derive(Subcommand)]
 enum BackupAction {
     Init,
+    /// Review source and repository locations without reading file contents or starting restic.
+    PreviewCreate {
+        source: PathBuf,
+    },
     Create {
         source: PathBuf,
         /// Require a previously reviewed Linux repository fingerprint; refuse a replacement.
@@ -1037,6 +1041,7 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         } => {
             let operation = match &action {
                 BackupAction::Init => backup::Operation::Init,
+                BackupAction::PreviewCreate { source } => backup::Operation::PreviewCreate(source),
                 BackupAction::Create {
                     source,
                     expect_repository_fingerprint: Some(fingerprint),

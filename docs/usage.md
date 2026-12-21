@@ -239,6 +239,14 @@ a scheduler, or start a backup. The offset is fixed and does not follow
 daylight-saving changes. For selected local weekdays, add
 `--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
 
+Before creating a snapshot, use
+`pira backup --repository REPO --password-file FILE preview-create SOURCE`
+to check the selected paths without starting restic. The preview shows the
+exact resolved source and repository, rejects overlapping locations, and
+looks for a regular repository config file without reading it. It does not
+open the password file, walk the source, verify the repository, or authorize
+a future backup.
+
 For a manual Linux backup, read the selected repository’s fingerprint first:
 
 ```sh

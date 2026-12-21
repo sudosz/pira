@@ -45,7 +45,7 @@ cargo run --locked -p pira-cli -- scan /path/to/folder
 
 ## Know the limits
 
-A scan doesn't delete files. Cleanup suggestions are a preview, and supported file changes have a separate review. A partial scan may miss files, and apparent file size isn't the space you can necessarily reclaim. Remote browsing is read-only; it doesn't transfer remote files. Local restic backup and restore are available through the CLI, but the Linux scheduler is still experimental and not configured by Pira.
+A scan doesn't delete files. Cleanup suggestions are a preview, and supported file changes have a separate review. A partial scan may miss files, and apparent file size isn't the space you can necessarily reclaim. Remote browsing is read-only; it doesn't transfer remote files. The CLI can [review local backup paths](docs/usage.md#back-up-and-restore-locally) without starting restic, and can back up or restore explicitly. Pira does not configure the experimental Linux scheduler.
 
 - [Using Pira](docs/usage.md): file actions, transfers, backups, remotes, and CLI examples
 - [Safety and permissions](docs/permission-model.md) · [Cleanup design](docs/cleanup-design.md)
