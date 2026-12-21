@@ -18,6 +18,9 @@ parameters:
   run_desktop_smoke_linux:
     type: boolean
     default: false
+  run_windows_portable_validation:
+    type: boolean
+    default: false
   run_windows_native_benchmark:
     type: boolean
     default: false
@@ -204,6 +207,38 @@ jobs:
           name: Run native Windows core and CLI fixtures
           no_output_timeout: 8m
           command: ./scripts/ci/circle-native-copy.ps1
+  build-unsigned-windows-portable:
+    machine: &windows_portable_machine
+      image: windows-server-2022-gui:current
+      shell: powershell.exe
+    resource_class: windows.medium
+    steps:
+      - checkout
+      - run:
+          name: Build and stage Windows x64 portable ZIP and corresponding source
+          no_output_timeout: 15m
+          command: ./scripts/ci/circle-windows-portable.ps1 -Mode Pack
+      - persist_to_workspace:
+          root: pira-win-out
+          paths:
+            - BUILD-INFO.json
+            - Pira-Source.tar.gz
+            - Pira-Windows-x64-debug.zip
+            - SHA256SUMS
+  verify-unsigned-windows-portable:
+    machine: *windows_portable_machine
+    resource_class: windows.medium
+    steps:
+      - checkout
+      - attach_workspace:
+          at: pira-win-out
+      - run:
+          name: Verify and execute the extracted Windows x64 portable candidate
+          no_output_timeout: 8m
+          command: ./scripts/ci/circle-windows-portable.ps1 -Mode Verify
+      - store_artifacts:
+          path: pira-win-verified
+          destination: verified-unsigned-windows-portable
   windows-native-benchmark:
     machine:
       image: windows-server-2022-gui:current
@@ -257,6 +292,19 @@ workflows:
           requires:
             - build-unsigned-debian
           filters: *debian_filter
+  manual-windows-portable-validation:
+    when: << pipeline.parameters.run_windows_portable_validation >>
+    jobs:
+      - build-unsigned-windows-portable:
+          filters: &windows_portable_filter
+            branches:
+              only: feat/pira-alpha-compare
+            tags:
+              ignore: /.*/
+      - verify-unsigned-windows-portable:
+          requires:
+            - build-unsigned-windows-portable
+          filters: *windows_portable_filter
   manual-windows-native-benchmark:
     when: << pipeline.parameters.run_windows_native_benchmark >>
     jobs:

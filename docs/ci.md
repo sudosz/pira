@@ -57,6 +57,17 @@ synthetic paths. These are test workflows, not benchmark, installer, GUI,
 or release checks.
 The two-platform workflow does not satisfy any required macOS check.
 
+### Optional CircleCI Windows portable acceptance
+
+On the experimental branch, enable only `run_windows_portable_validation`.
+An x64 Windows runner builds the locked unsigned debug ZIP and corresponding
+vendored source. A second x64 Windows runner verifies the exact revision, package
+inventory and extracted executable headers before exercising the extracted CLI
+and the desktop's pre-GUI argument path. The CLI checks a scan and a reviewed
+transfer in disposable directories. Only the verification job retains the
+candidate artifacts. This is not an installer, upgrade, GUI launch, signed
+release, or Windows benchmark, and it does not schedule a macOS job.
+
 ### Optional CircleCI desktop smoke
 
 When GitHub-hosted tests aren't being used, run the experimental branch's
