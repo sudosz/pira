@@ -1,10 +1,11 @@
 //! One explicitly opened folder tree, separate from indexed Files.
 use super::{Palette, action, chart_button, file_properties, heading, label, panel};
 use crate::{
+    folders::{FolderStep, FolderTrail},
     typography,
     workspace::{Page, Workspace},
 };
-use gpui::{Context, Div, PathPromptOptions, ScrollHandle, div, prelude::*, px, rgb};
+use gpui::{Context, Div, PathPromptOptions, ScrollHandle, Window, div, prelude::*, px, rgb};
 use pira_core::live_browse::{Kind, Listing, ROW_LIMIT, Root};
 use std::{
     path::{Path, PathBuf},
@@ -15,6 +16,7 @@ use std::{
 pub(crate) struct Browse {
     location: Option<(PathBuf, Arc<Root>)>,
     relative: PathBuf,
+    history: FolderTrail,
     listing: Option<Listing>,
     pending: bool,
     unavailable: bool,
@@ -89,6 +91,7 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
                 Ok((path, root, listing)) => {
                     browse.location = Some((path, root));
                     browse.relative.clear();
+                    browse.history = FolderTrail::default();
                     browse.list_serial = browse.list_serial.wrapping_add(1);
                     browse.scroll = ScrollHandle::new();
                     browse.copied_path = None;
@@ -103,7 +106,52 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
     cx.notify();
 }
 
+#[derive(Clone, Copy)]
+enum Navigation {
+    Visit,
+    History(FolderStep),
+}
+
 fn visit(this: &mut Workspace, relative: PathBuf, cx: &mut Context<Workspace>) {
+    navigate(this, relative, Navigation::Visit, cx);
+}
+
+pub(super) fn step(
+    this: &mut Workspace,
+    direction: FolderStep,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let browse = &this.live_browse;
+    if browse.pending {
+        return;
+    }
+    let Some(relative) = browse.history.step_target(direction).flatten() else {
+        return;
+    };
+    let relative = relative.to_path_buf();
+    window.focus(&this.focus, cx);
+    navigate(this, relative, Navigation::History(direction), cx);
+}
+
+pub(super) fn up(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let browse = &this.live_browse;
+    if browse.pending {
+        return;
+    }
+    let Some(parent) = browse.relative.parent().map(Path::to_path_buf) else {
+        return;
+    };
+    window.focus(&this.focus, cx);
+    visit(this, parent, cx);
+}
+
+fn navigate(
+    this: &mut Workspace,
+    relative: PathBuf,
+    navigation: Navigation,
+    cx: &mut Context<Workspace>,
+) {
     let browse = &mut this.live_browse;
     let Some((_, root)) = browse.location.as_ref() else {
         return;
@@ -130,6 +178,14 @@ fn visit(this: &mut Workspace, relative: PathBuf, cx: &mut Context<Workspace>) {
             match result {
                 Ok(listing) => {
                     if browse.relative != relative {
+                        let previous = Some(browse.relative.clone());
+                        match navigation {
+                            Navigation::Visit => browse.history.visit(previous),
+                            Navigation::History(direction) => {
+                                let advanced = browse.history.step(direction, previous).flatten();
+                                debug_assert_eq!(advanced.as_ref(), Some(&relative));
+                            }
+                        }
                         browse.list_serial = browse.list_serial.wrapping_add(1);
                         browse.scroll = ScrollHandle::new();
                     }
@@ -273,7 +329,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         return div();
     };
     let here = typography::path_label(&path.join(&browse.relative));
-    let up = browse.relative.parent().map(Path::to_path_buf);
+    let can_go_up = !browse.pending && browse.relative.parent().is_some();
     let mut surface = panel(p)
         .flex_1()
         .min_h_0()
@@ -306,26 +362,41 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     },
                     cx,
                 ))
-                .when(!browse.pending, |bar| {
-                    bar.child(action(
-                        "files-live-refresh",
-                        "Refresh",
-                        p,
-                        false,
-                        |this, _, _, cx| visit(this, this.live_browse.relative.clone(), cx),
-                        cx,
-                    ))
-                    .when_some(up, |bar, parent| {
-                        bar.child(action(
-                            "files-live-up",
-                            "Up",
-                            p,
-                            false,
-                            move |this, _, _, cx| visit(this, parent.clone(), cx),
-                            cx,
-                        ))
-                    })
-                }),
+                .child(super::explorer_navigation_button(
+                    "files-live-history-back",
+                    "Back",
+                    !browse.pending && browse.history.can_step(FolderStep::Back),
+                    p,
+                    |this, _, window, cx| step(this, FolderStep::Back, window, cx),
+                    cx,
+                ))
+                .child(super::explorer_navigation_button(
+                    "files-live-history-forward",
+                    "Forward",
+                    !browse.pending && browse.history.can_step(FolderStep::Forward),
+                    p,
+                    |this, _, window, cx| step(this, FolderStep::Forward, window, cx),
+                    cx,
+                ))
+                .child(super::explorer_navigation_button(
+                    "files-live-up",
+                    "Up",
+                    can_go_up,
+                    p,
+                    |this, _, window, cx| up(this, window, cx),
+                    cx,
+                ))
+                .child(super::explorer_navigation_button(
+                    "files-live-refresh",
+                    "Refresh",
+                    !browse.pending,
+                    p,
+                    |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        visit(this, this.live_browse.relative.clone(), cx);
+                    },
+                    cx,
+                )),
         )
         .child(label(here, p.text).truncate())
         .child(label(

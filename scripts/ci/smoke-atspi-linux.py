@@ -68,16 +68,16 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         if not interface or not interface.get_n_actions() or not interface.do_action(0):
             die(f"Cannot activate accessible {node.get_name()!r}")
 
-    if quick:
-        def send_key(key):
-            xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
-                                  "--pid", str(pid), "--name", "^Pira$"],
-                                 capture_output=True, text=True, check=True, timeout=5).stdout.split()
-            if len(xid) != 1:
-                die("Expected exactly one Pira window on the private display")
-            subprocess.run(["xdotool", "windowfocus", "--sync", xid[0], "key", key],
-                           check=True, timeout=7)
+    def send_key(key):
+        xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                              "--pid", str(pid), "--name", "^Pira$"],
+                             capture_output=True, text=True, check=True, timeout=5).stdout.split()
+        if len(xid) != 1:
+            die("Expected exactly one Pira window on the private display")
+        subprocess.run(["xdotool", "windowfocus", "--sync", xid[0], "key", key],
+                       check=True, timeout=7)
 
+    if quick:
         def frame(name):
             if screenshots is None:
                 return
@@ -224,6 +224,10 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                     return node
             return None
 
+        def nav_button(label):
+            return next((node for node in tree(app()) if node.get_name() == label
+                         and node.get_role() == Atspi.Role.PUSH_BUTTON), None)
+
         def copy_path(file):
             clip = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
             canary = b"pira disposable clipboard"
@@ -240,25 +244,46 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             wait(lambda: clipboard_is(os.fsencode(file)), "exact path in clipboard")
 
         copy_path(file)
+        assert not any(nav_button(command) for command in ("Back", "Forward", "Up"))
         click(wait(lambda: find(f"Open folder \u2066{name}\u2069"), "actionable subfolder row"))
         copy_path(fixture / name / "child.txt")
         assert not target("Copy path", file.name), "root rows stayed in another folder"
-        click(wait(lambda: find("Refresh"), "refresh only the open live subfolder"))
+        click(wait(lambda: nav_button("Refresh"), "refresh only the open live subfolder"))
         wait(lambda: target("Copy path", "child.txt"),
              "refresh cleared the copy acknowledgement and retained the child")
         assert not target("Copy path", file.name), "refresh left the live subfolder"
         assert_live_controls()
-        click(wait(lambda: find("Up"), "Up to the explicitly chosen root"))
-        wait(lambda: target("Copy path", file.name), "fresh root rows")
-        assert not find("Up"), "Up was offered beyond the chosen root"
+        send_key("alt+Left")
+        wait(lambda: target("Copy path", file.name), "root after a single Back despite Refresh")
+        assert not nav_button("Back"), "Refresh created a second history entry"
+        assert not nav_button("Up"), "Up was offered beyond the chosen root"
         assert not target("Path copied", file.name), "copy feedback survived folder change"
+
+        empty_name = "temporary empty folder"
+        click(wait(lambda: find(f"Open folder \u2066{empty_name}\u2069"), "empty sibling folder"))
+        wait(lambda: find("This folder is empty."), "successful visit to the sibling")
+        assert not nav_button("Forward"), "a new visit did not discard old Forward history"
+        click(wait(lambda: nav_button("Back"), "accessible Back"))
+        wait(lambda: target("Copy path", file.name), "root before a failed history step")
+        (fixture / empty_name).rmdir()
+        send_key("alt+Right")
+        wait(lambda: find("Could not read the requested folder. Showing the previous listing."),
+             "failed Forward warns while keeping the root listing")
+        assert target("Copy path", file.name), "failed history step replaced the root listing"
+        (fixture / empty_name).mkdir()
+        click(wait(lambda: nav_button("Forward"), "same Forward after failure"))
+        wait(lambda: find("This folder is empty."), "the failed history step can be retried")
+        send_key("alt+Up")
+        wait(lambda: target("Copy path", file.name), "back at the chosen root with Alt+Up")
+        assert not nav_button("Up"), "Up was offered beyond the chosen root"
+        assert_live_controls()
         back = "Back to indexed files" if live_browse_indexed else "Back to Files"
         click(wait(lambda: find(back), "return to the Files view"))
         return_control = "Rescan" if live_browse_indexed else "Browse without scanning"
         wait(lambda: find(return_control) if not find("Live folder") else None,
              "restore the same Files mode only after leaving Live Files")
         print("Live Files opened a subfolder, copied both exact paths, and stopped at the chosen root.")
-        print(f"Live Files ({browse_label}) scoped Refresh/Up and kept recursive actions out.")
+        print(f"Live Files ({browse_label}) kept Back/Forward/Up within scope and retryable.")
         return
 
     if cleanup:
@@ -502,6 +527,7 @@ def main():
         (indexed / "indexed-only.txt").write_bytes(b"separate synthetic scan root")
     if args.live_browse:
         (fixture / "nested fixture").mkdir()
+        (fixture / "temporary empty folder").mkdir()
         (fixture / "nested fixture" / "child.txt").write_bytes(b"nested synthetic file")
         (fixture / "گزارش-2026.txt").write_bytes(b"synthetic mixed-script file")
         (fixture / "link to folder").symlink_to("nested fixture", target_is_directory=True)

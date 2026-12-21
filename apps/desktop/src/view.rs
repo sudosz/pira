@@ -91,7 +91,7 @@ pub fn bind(cx: &mut App) {
     } else {
         ("alt-left", "alt-right")
     };
-    let browsing = Some("PiraFiles && !CategoryChooser && !FileDetails");
+    let browsing = Some("(PiraFiles || PiraLiveFiles) && !CategoryChooser && !FileDetails");
     let go_to = if cfg!(target_os = "macos") {
         "cmd-k"
     } else {
@@ -110,11 +110,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
         KeyBinding::new(back, GoBackInFiles, browsing),
         KeyBinding::new(forward, GoForwardInFiles, browsing),
-        KeyBinding::new(
-            parent,
-            GoToParentFolder,
-            Some("PiraFiles && !CategoryChooser && !FileDetails"),
-        ),
+        KeyBinding::new(parent, GoToParentFolder, browsing),
         KeyBinding::new(parent, GoToParentChart, Some("PiraOverview")),
         KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
@@ -4177,7 +4173,9 @@ impl Render for Workspace {
                 "Pira NavigationPalette"
             } else if self.file_inspection.is_some() {
                 "Pira FileDetails"
-            } else if self.page == Page::Files && self.scan.is_some() && !self.browsing_live() {
+            } else if self.page == Page::Files && self.browsing_live() {
+                "Pira PiraLiveFiles"
+            } else if self.page == Page::Files && self.scan.is_some() {
                 if self.categories_open {
                     "Pira PiraFiles CategoryChooser"
                 } else {
@@ -4224,6 +4222,12 @@ impl Render for Workspace {
                 window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
             }))
             .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.browsing_live() {
+                    live_browse::up(this, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.page != Page::Files
                     || this.folder_path.as_deref().and_then(Path::parent).is_none()
                 {
@@ -4236,9 +4240,21 @@ impl Render for Workspace {
                 cx.stop_propagation();
             }))
             .on_action(cx.listener(|this, _: &GoBackInFiles, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.browsing_live() {
+                    live_browse::step(this, FolderStep::Back, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 step_file_history(this, FolderStep::Back, window, cx);
             }))
             .on_action(cx.listener(|this, _: &GoForwardInFiles, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.browsing_live() {
+                    live_browse::step(this, FolderStep::Forward, window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
                 step_file_history(this, FolderStep::Forward, window, cx);
             }))
             .on_action(cx.listener(|this, _: &CloseCategoryChooser, window, cx| {

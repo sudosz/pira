@@ -38,6 +38,17 @@ impl FolderTrail {
         }
     }
 
+    /// Preview a history step without committing it. Live Files only steps
+    /// after the requested directory has been listed successfully.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn step_target(&self, direction: FolderStep) -> Option<Option<&Path>> {
+        let path = match direction {
+            FolderStep::Back => self.earlier.back(),
+            FolderStep::Forward => self.later.last(),
+        };
+        path.map(|p| p.as_deref())
+    }
+
     pub fn step(
         &mut self,
         direction: FolderStep,
@@ -258,6 +269,37 @@ mod tests {
         trail.visit(first);
         assert!(!trail.can_step(FolderStep::Forward));
         assert_eq!(trail.step(FolderStep::Forward, second), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn previewing_live_history_leaves_failed_steps_retryable() {
+        let mut trail = FolderTrail::default();
+        let root = PathBuf::new();
+        let child = PathBuf::from("گزارش");
+        trail.visit(Some(root.clone()));
+
+        assert_eq!(
+            trail.step_target(FolderStep::Back),
+            Some(Some(root.as_path()))
+        );
+        assert_eq!(
+            trail.step_target(FolderStep::Back),
+            Some(Some(root.as_path()))
+        );
+        assert_eq!(trail.step_target(FolderStep::Forward), None);
+
+        assert_eq!(
+            trail.step(FolderStep::Back, Some(child.clone())),
+            Some(Some(root))
+        );
+        assert_eq!(
+            trail.step_target(FolderStep::Forward),
+            Some(Some(child.as_path()))
+        );
+        trail.visit(None);
+        assert_eq!(trail.step_target(FolderStep::Back), Some(None));
+        assert_eq!(trail.step_target(FolderStep::Forward), None);
     }
 
     #[test]
