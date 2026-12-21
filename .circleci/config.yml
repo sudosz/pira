@@ -9,6 +9,9 @@ parameters:
   run_native_copy_validation:
     type: boolean
     default: false
+  run_native_copy_linux_windows_only:
+    type: boolean
+    default: false
   run_native_copy_macos_only:
     type: boolean
     default: false
@@ -282,6 +285,16 @@ workflows:
             tags:
               ignore: /.*/
       - native-copy-macos:
+          filters: *copy_test_filter
+      - native-copy-windows:
+          filters: *copy_test_filter
+  manual-native-copy-linux-windows:
+    when:
+      and:
+        - << pipeline.parameters.run_native_copy_linux_windows_only >>
+        - not: << pipeline.parameters.run_native_copy_validation >>
+    jobs:
+      - native-copy-linux:
           filters: *copy_test_filter
       - native-copy-windows:
           filters: *copy_test_filter

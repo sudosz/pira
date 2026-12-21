@@ -43,6 +43,18 @@ Locally run `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `ca
 See [offline signed release verification](release-verification.md) for the release trust contract and synthetic Linux candidate tests. The Linux package producer binds the exact committed Cargo.lock into BUILD-INFO.txt, and its independent consumer checks that binding against the committed lockfile before recording the verified inventory digest for later review. The digest is not signing or provenance attestation; unsigned CI dry runs do not satisfy the release trust contract.
 
 
+### Optional CircleCI native copy validation
+
+To validate Core and CLI on Linux and Windows without requesting a macOS
+runner, trigger the experimental branch with
+`run_native_copy_linux_windows_only=true` and all other manual parameters
+false. The workflow has no macOS job or dependency. Run macOS separately with
+`run_native_copy_macos_only=true` when a runner is available. Both lanes are
+opt-in. `run_native_copy_validation=true` still runs the full three-platform
+matrix and suppresses both separate lanes so jobs cannot run twice.
+These are test workflows, not benchmark, installer, GUI, or release checks.
+The two-platform workflow does not satisfy any required macOS check.
+
 ### Optional CircleCI desktop smoke
 
 When GitHub-hosted tests aren't being used, run the experimental branch's
