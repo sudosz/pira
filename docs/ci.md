@@ -52,7 +52,9 @@ false. The workflow has no macOS job or dependency. Run macOS separately with
 `run_native_copy_macos_only=true` when a runner is available. Both lanes are
 opt-in. `run_native_copy_validation=true` still runs the full three-platform
 matrix and suppresses both separate lanes so jobs cannot run twice.
-These are test workflows, not benchmark, installer, GUI, or release checks.
+The Windows job also tests reviewed transfers through the built CLI on
+synthetic paths. These are test workflows, not benchmark, installer, GUI,
+or release checks.
 The two-platform workflow does not satisfy any required macOS check.
 
 ### Optional CircleCI desktop smoke

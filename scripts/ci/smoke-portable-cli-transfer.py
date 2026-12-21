@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a real packaged Pira CLI in disposable directories, not an installer."""
+"""Exercise a real Pira CLI in disposable directories, not an installer."""
 
 import argparse
 import json
@@ -116,7 +116,7 @@ def main():
     cli = args.cli.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="pira-portable-transfer-") as work:
         smoke(cli, Path(work).resolve())
-    print("Packaged CLI passed review, stale approval, no overwrite and Verify smoke.")
+    print("CLI passed review, stale approval, no overwrite and Verify smoke.")
 
 
 if __name__ == "__main__":
