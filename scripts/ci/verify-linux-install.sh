@@ -138,6 +138,7 @@ case "$phase" in
     grep -Eq '"logical_bytes"[[:space:]]*:[[:space:]]*7([,[:space:]]|$)' "$fixture/installed-scan.json"
     grep -Eq '"truncated"[[:space:]]*:[[:space:]]*false([,[:space:]]|$)' "$fixture/installed-scan.json"
     grep -Eq '"error_count"[[:space:]]*:[[:space:]]*0([,[:space:]]|$)' "$fixture/installed-scan.json"
+    TMPDIR="$fixture" python3 "$script/smoke-portable-cli-transfer.py" /usr/bin/pira
     ;;
   prepare-x11)
     disposable_root

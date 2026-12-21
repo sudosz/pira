@@ -32,6 +32,7 @@ for tree in "$tmp/deb" "${unpacked[0]}"; do
   "$tree/usr/bin/pira" --version
   "$tree/usr/bin/pira" scan "$tmp/fixture" > "$tmp/scan.json"
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["logical_bytes"] == 7 and not d["truncated"] and not d["error_count"]' "$tmp/scan.json"
+  TMPDIR="$tmp" python3 "$root/scripts/ci/smoke-portable-cli-transfer.py" "$tree/usr/bin/pira"
   test -f "$tree/usr/share/applications/io.github.sudosz.pira.desktop"
   for doc in LICENSE LICENSE-APACHE MIT-legacy.txt licensing.md Inter-OFL.txt Vazirmatn-OFL.txt; do
     test -s "$tree/usr/share/doc/pira/$doc"
