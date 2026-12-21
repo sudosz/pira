@@ -189,6 +189,7 @@ try {
         if ($scan.logical_bytes -ne 7 -or $scan.error_count -ne 0 -or $scan.truncated -or $scan.cancelled -or
             @($scan.files).Count -ne 1 -or $scan.files[0].category -cne 'document' -or
             (Get-FileHash -LiteralPath $sample).Hash -cne $before) { throw 'Unexpected scan, or the synthetic fixture changed' }
+        Invoke-Checked python @('-B', (Join-Path $PSScriptRoot 'smoke-portable-cli-transfer.py'), $cli)
         Test-DesktopEntrypoint (Join-Path $extract 'pira-desktop.exe') $fixture
         Invoke-Checked python @('-B', (Join-Path $PSScriptRoot 'test-windows-transfer-menu.py'),
             (Join-Path $extract 'pira-desktop.exe'))
