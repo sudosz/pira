@@ -247,6 +247,16 @@ looks for a regular repository config file without reading it. It does not
 open the password file, walk the source, verify the repository, or authorize
 a future backup.
 
+Before restoring from the CLI, review the destination:
+`pira backup --repository REPO --password-file FILE preview-restore SNAPSHOT_ID NEW_FOLDER`.
+Use the full ID from `backup … list` and a new folder under an existing directory.
+The preview resolves the destination and rejects existing folders, files, and
+links. It only checks metadata: no folder is created, restic is not started,
+and it does not verify that the snapshot exists or that your account can write
+to the parent. It does not reserve the destination. Use the separate
+`restore SNAPSHOT_ID NEW_FOLDER` command when ready. Use a trusted local parent
+directory; restore creates a new folder and refuses if that name is already in use.
+
 For a manual Linux backup, read the selected repository’s fingerprint first:
 
 ```sh

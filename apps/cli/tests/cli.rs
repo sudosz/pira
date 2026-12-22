@@ -764,6 +764,10 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     let snapshots = json(backup(&["list"]));
     let id = snapshots[0]["id"].as_str().unwrap();
     assert_eq!(id.len(), 64);
+    let restore_preview = json(backup(&["preview-restore", id, path(&destination)]));
+    assert_eq!(restore_preview["snapshot"], id);
+    assert!(!destination.exists());
+    assert_eq!(json(backup(&["list"])), snapshots);
     fs::write(
         source.join("نسخه-report.txt"),
         b"newer version with different size",
@@ -2522,4 +2526,97 @@ fn cli_backup_creation_preview_checks_paths_without_running_restic() {
             "linked config must fail"
         );
     }
+}
+
+#[test]
+fn cli_backup_restore_preview_refuses_occupied_targets_without_starting_restic() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().canonicalize().unwrap();
+    let repo = root.join("repository");
+    let pass = root.join("private password file");
+    let target = root.join("بازیابی");
+    let occupied = root.join("occupied");
+    let existing_dir = root.join("existing dir");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&existing_dir).unwrap();
+    fs::write(&pass, b"password fixture").unwrap();
+    fs::write(&occupied, b"keep me").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&pass, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let run_restore = |action: &str, id: &str, target: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_pira"))
+            .args([
+                "backup",
+                "--repository",
+                path(&repo),
+                "--password-file",
+                path(&pass),
+                action,
+                id,
+            ])
+            .arg(target)
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    let preview = |id: &str, target: &Path| run_restore("preview-restore", id, target);
+    let id = "b".repeat(64);
+    assert!(!preview(&id, &target).status.success(), "missing config");
+    assert!(!run_restore("restore", &id, &target).status.success());
+    assert!(!target.exists(), "missing config must not create a folder");
+    let invalid_config = b"intentionally not a repository";
+    fs::write(repo.join("config"), invalid_config).unwrap();
+    let report = json(preview(&id, &target));
+    assert_eq!(report["mode"], "backup-restore-preview");
+    assert_eq!(report["snapshot"], id);
+    assert_eq!(report["destination"], path(&target));
+    assert_eq!(report["repository"], path(&repo));
+    assert_eq!(report["metadata_only"], true);
+    for flag in [
+        "destination_created",
+        "provider_started",
+        "snapshot_verified",
+        "execution_authorized",
+    ] {
+        assert_eq!(report[flag], false);
+    }
+    assert!(!report.to_string().contains("private password file"));
+    for (id, target) in [
+        ("latest", &target),
+        (&id, &occupied),
+        (&id, &existing_dir),
+        (&id, &repo.join("nested")),
+        (&id, &root.join("missing").join("child")),
+    ] {
+        let result = preview(id, target);
+        assert!(!result.status.success(), "{target:?}");
+        assert!(result.stdout.is_empty());
+    }
+    #[cfg(unix)]
+    {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt, os::unix::fs::symlink};
+        let dangling = root.join("dangling");
+        let nonexistent = root.join("link target");
+        symlink(&nonexistent, &dangling).unwrap();
+        assert!(dangling.is_symlink());
+        assert!(!preview(&id, &dangling).status.success());
+        assert!(!nonexistent.exists());
+
+        let raw_name = root.join(OsStr::from_bytes(b"restore-\xff"));
+        assert!(!preview(&id, &raw_name).status.success());
+        let result = run_restore("restore", &id, &raw_name);
+        assert!(!result.status.success());
+        assert!(
+            !raw_name.exists(),
+            "an undisplayable target must stay absent"
+        );
+    }
+    assert!(!target.exists());
+    assert_eq!(fs::read(&occupied).unwrap(), b"keep me");
+    assert_eq!(fs::read(&pass).unwrap(), b"password fixture");
+    assert_eq!(fs::read(repo.join("config")).unwrap(), invalid_config);
+    assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
 }

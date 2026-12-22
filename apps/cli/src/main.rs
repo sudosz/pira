@@ -480,6 +480,11 @@ enum BackupAction {
         keep_monthly: Option<u16>,
     },
     Check,
+    /// Review a restore destination without starting restic or creating the folder.
+    PreviewRestore {
+        snapshot: String,
+        destination: PathBuf,
+    },
     Restore {
         snapshot: String,
         destination: PathBuf,
@@ -1066,6 +1071,13 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     keep_monthly: *keep_monthly,
                 }),
                 BackupAction::Check => backup::Operation::Check,
+                BackupAction::PreviewRestore {
+                    snapshot,
+                    destination,
+                } => backup::Operation::PreviewRestore {
+                    snapshot,
+                    destination,
+                },
                 BackupAction::Restore {
                     snapshot,
                     destination,

@@ -60,6 +60,10 @@ pub enum Operation<'a> {
     },
     RetentionPolicyPreview(RetentionPolicy),
     Check,
+    PreviewRestore {
+        snapshot: &'a str,
+        destination: &'a Path,
+    },
     Restore {
         snapshot: &'a str,
         destination: &'a Path,
@@ -489,27 +493,30 @@ fn run_pinned_backup(
     }
 }
 
+fn check_repository_config(repo: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(repo.join("config")) {
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(invalid("backup repository needs a regular config file")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(invalid(
+            "backup repository config is missing; select an initialized repository",
+        )),
+        Err(err) => Err(err),
+    }
+}
+
+fn display_path(path: &Path) -> io::Result<&str> {
+    path.to_str()
+        .ok_or_else(|| invalid("backup review requires paths that can be displayed exactly"))
+}
+
 fn preview_create(repository: &Path, password_file: &Path, source: &Path) -> io::Result<Value> {
     let (repo, pass) = local_paths(repository, password_file)?;
     let source = backup_source(source, &repo, &pass)?;
-    match fs::symlink_metadata(repo.join("config")) {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Err(invalid("backup repository needs a regular config file")),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            return Err(invalid(
-                "backup repository config is missing; select an initialized repository",
-            ));
-        }
-        Err(err) => return Err(err),
-    }
-    fn display(path: &Path) -> io::Result<&str> {
-        path.to_str()
-            .ok_or_else(|| invalid("backup review requires paths that can be displayed exactly"))
-    }
+    check_repository_config(&repo)?;
     Ok(json!({
         "mode": "backup-create-preview",
-        "source": display(&source)?,
-        "repository": display(&repo)?,
+        "source": display_path(&source)?,
+        "repository": display_path(&repo)?,
         "one_file_system": true,
         "metadata_only": true,
         "provider_started": false,
@@ -518,9 +525,69 @@ fn preview_create(repository: &Path, password_file: &Path, source: &Path) -> io:
     }))
 }
 
+fn restore_target(repo: &Path, snapshot: &str, destination: &Path) -> io::Result<PathBuf> {
+    if snapshot.len() != 64 || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(invalid(
+            "restore requires an explicit full 64-character snapshot ID",
+        ));
+    }
+    let parent = existing(
+        destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+        true,
+    )?;
+    let target = parent.join(
+        destination
+            .file_name()
+            .ok_or_else(|| invalid("invalid destination"))?,
+    );
+    if target.starts_with(repo) || repo.starts_with(&target) {
+        return Err(invalid("restore target overlaps repository"));
+    }
+    // Validate serialization before the actual restore can create a directory.
+    display_path(&target)?;
+    Ok(target)
+}
+
+fn preview_restore(
+    repository: &Path,
+    password_file: &Path,
+    snapshot: &str,
+    destination: &Path,
+) -> io::Result<Value> {
+    let (repo, _) = local_paths(repository, password_file)?;
+    check_repository_config(&repo)?;
+    let target = restore_target(&repo, snapshot, destination)?;
+    match fs::symlink_metadata(&target) {
+        Ok(_) => return Err(invalid("restore destination must not already exist")),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(err),
+    }
+    Ok(json!({
+        "mode": "backup-restore-preview",
+        "repository": display_path(&repo)?,
+        "snapshot": snapshot,
+        "destination": display_path(&target)?,
+        "metadata_only": true,
+        "destination_created": false,
+        "provider_started": false,
+        "snapshot_verified": false,
+        "execution_authorized": false,
+    }))
+}
+
 pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) -> io::Result<Value> {
     if let Operation::PreviewCreate(source) = operation {
         return preview_create(repository, password_file, source);
+    }
+    if let Operation::PreviewRestore {
+        snapshot,
+        destination,
+    } = operation
+    {
+        return preview_restore(repository, password_file, snapshot, destination);
     }
     if let Operation::CreatePinned {
         source,
@@ -531,7 +598,7 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
     }
     let (mut command, repo, pass) = local_command(repository, password_file)?;
     let creating = matches!(operation, Operation::Create(_));
-    let mut restore_target = None;
+    let mut created_restore_target = None;
     match operation {
         Operation::Init => {
             if fs::read_dir(&repo)?.next().is_some() {
@@ -566,49 +633,34 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         Operation::Check => {
             command.args(["check", "--read-data"]);
         }
+        Operation::PreviewRestore { .. } => {
+            unreachable!("handled without creating a provider command")
+        }
         Operation::Restore {
             snapshot,
             destination,
         } => {
-            if snapshot.len() != 64 || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(invalid(
-                    "restore requires an explicit full 64-character snapshot ID",
-                ));
-            }
-            let parent = existing(
-                destination
-                    .parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .unwrap_or(Path::new(".")),
-                true,
-            )?;
-            let target = parent.join(
-                destination
-                    .file_name()
-                    .ok_or_else(|| invalid("invalid destination"))?,
-            );
-            if target.starts_with(&repo) || repo.starts_with(&target) {
-                return Err(invalid("restore target overlaps repository"));
-            }
+            let target = restore_target(&repo, snapshot, destination)?;
+            check_repository_config(&repo)?;
             create_restore_directory(&target)?;
             command
                 .args(["restore", "--verify", "--sparse", "--target"])
                 .arg(&target)
                 .arg(snapshot);
-            restore_target = Some(target);
+            created_restore_target = Some(target);
         }
     }
     let result = match command.output() {
         Ok(output) if creating && output.status.code() == Some(3) => {
             return Err(io::Error::other(BackupFailure::IncompleteSnapshot));
         }
-        output if restore_target.is_some() => output.and_then(report).map_err(|_| {
+        output if created_restore_target.is_some() => output.and_then(report).map_err(|_| {
             // The directory was created successfully. Do not delete or retry into it.
             io::Error::other(BackupFailure::UnverifiedRestore)
         })?,
         output => output.and_then(report)?,
     };
-    Ok(if let Some(target) = restore_target {
+    Ok(if let Some(target) = created_restore_target {
         json!({"restored_to":target,"verified":true,"restic":result})
     } else {
         result
