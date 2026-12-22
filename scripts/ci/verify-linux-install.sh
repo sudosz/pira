@@ -131,14 +131,17 @@ case "$phase" in
       if grep -Fq 'not found' <<<"$dependencies"; then fail "Unresolved runtime dependency for $binary"; fi
     done
     ;;
-  cli)
+  cli|cli-baseline)
     fixture_env "$@"
     /usr/bin/pira --version
     /usr/bin/pira scan "$fixture/scan" > "$fixture/installed-scan.json"
     grep -Eq '"logical_bytes"[[:space:]]*:[[:space:]]*7([,[:space:]]|$)' "$fixture/installed-scan.json"
     grep -Eq '"truncated"[[:space:]]*:[[:space:]]*false([,[:space:]]|$)' "$fixture/installed-scan.json"
     grep -Eq '"error_count"[[:space:]]*:[[:space:]]*0([,[:space:]]|$)' "$fixture/installed-scan.json"
-    TMPDIR="$fixture" python3 "$script/smoke-portable-cli-transfer.py" /usr/bin/pira
+    # Only the installed candidate is held to today's transfer contract.
+    if [[ "$phase" == cli ]]; then
+      TMPDIR="$fixture" python3 "$script/smoke-portable-cli-transfer.py" /usr/bin/pira
+    fi
     ;;
   prepare-x11)
     disposable_root

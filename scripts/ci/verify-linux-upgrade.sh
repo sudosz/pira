@@ -131,7 +131,7 @@ apt-get update
 apt-get -y --no-remove install "$work/packages/baseline.deb"
 dpkg_status_version "$old_version" || fail 'APT did not install the exact baseline version.'
 assert_package_files "$work/packages/baseline.deb"
-as_test_user cli "$legacy"
+as_test_user cli-baseline "$legacy"
 apt-get -y --no-install-recommends install xvfb xauth xdotool desktop-file-utils libglib2.0-bin
 bash "$lifecycle" prepare-x11
 launch_and_check_preferences
