@@ -202,18 +202,47 @@ fn navigate(
     cx.notify();
 }
 
+fn status(
+    id: &'static str,
+    message: impl Into<gpui::SharedString>,
+    p: Palette,
+) -> impl IntoElement {
+    let message = message.into();
+    label(message.clone(), p.muted)
+        .id(id)
+        .role(gpui::Role::Status)
+        .aria_label(message)
+}
+
 pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    div().flex().items_center().gap_3()
-        .when(!this.picker_open && !this.live_browse.pending, |bar| bar.child(action(
-            "files-live-choose",
-            if this.scan.is_some() { "Browse live" } else { "Browse without scanning" },
-            p, false,
-            |this, _, _, cx| choose(this, cx), cx,
-        )))
-        .when(this.live_browse.pending, |bar| bar.child(label("Opening folder…", p.muted)))
-        .when(this.live_browse.unavailable, |bar| bar.child(label(
-            "This folder could not be opened safely. Try a directly accessible folder, not a link.", p.muted,
-        )))
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .when(!this.picker_open && !this.live_browse.pending, |bar| {
+            bar.child(action(
+                "files-live-choose",
+                if this.scan.is_some() {
+                    "Browse live"
+                } else {
+                    "Browse without scanning"
+                },
+                p,
+                false,
+                |this, _, _, cx| choose(this, cx),
+                cx,
+            ))
+        })
+        .when(this.live_browse.pending, |bar| {
+            bar.child(status("files-live-open-status", "Opening folder…", p))
+        })
+        .when(this.live_browse.unavailable, |bar| {
+            bar.child(status(
+                "files-live-open-status",
+                "This folder could not be opened safely. Try a directly accessible folder, not a link.",
+                p,
+            ))
+        })
 }
 
 fn row(
@@ -344,6 +373,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                         .id("live-folder-title")
                         .role(gpui::Role::Heading)
                         .aria_label("Live folder")
+                        .aria_description(here.clone())
                         .flex_1(),
                 )
                 .child(action(
@@ -404,21 +434,23 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             p.muted,
         ));
     if browse.pending {
-        surface = surface.child(label("Reading folder…", p.muted));
+        surface = surface.child(status("files-live-navigation-status", "Reading folder…", p));
     } else if browse.unavailable {
-        surface = surface.child(label(
+        surface = surface.child(status(
+            "files-live-navigation-status",
             "Could not read the requested folder. Showing the previous listing.",
-            p.muted,
+            p,
         ));
     }
     if let Some(listing) = browse.listing.as_ref() {
         if listing.items.is_empty() {
-            return surface.child(label("This folder is empty.", p.muted));
+            return surface.child(status("files-live-list-status", "This folder is empty.", p));
         }
         surface = surface.when(listing.limited, |panel| {
-            panel.child(label(
+            panel.child(status(
+                "files-live-list-status",
                 format!("Showing {ROW_LIMIT} entries. This folder contains more."),
-                p.muted,
+                p,
             ))
         });
         surface = surface.child(

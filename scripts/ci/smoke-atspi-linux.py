@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 import hashlib
+from itertools import islice
 import os
 from pathlib import Path
 import subprocess
@@ -259,20 +260,53 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         assert not nav_button("Up"), "Up was offered beyond the chosen root"
         assert not target("Path copied", file.name), "copy feedback survived folder change"
 
+        def here(folder):
+            heading = find("Live folder")
+            return heading and heading.get_description() == f"\u2066{folder}\u2069"
+
+        def status(label):
+            return next((node for node in tree(app())
+                         if node.get_role() == Atspi.Role.STATUS_BAR
+                         and node.get_name() == label), None)
+
+        def wait_live(callback, name):
+            try:
+                return wait(callback, name)
+            except RuntimeError:
+                # Only this disposable app tree; prioritize navigation and status nodes.
+                roles = {Atspi.Role.HEADING, Atspi.Role.PUSH_BUTTON, Atspi.Role.STATUS_BAR}
+                try:
+                    nodes = (node for node in islice(tree(app()), 240)
+                             if node.get_role() in roles)
+                    details = [(node.get_role_name(), (node.get_name() or "")[:120],
+                                (node.get_description() or "")[:240])
+                               for node in islice(nodes, 40)]
+                    print("Live Files AT-SPI state:", details, file=sys.stderr)
+                except GLib.Error as error:
+                    print("Could not read Live Files AT-SPI state:", error, file=sys.stderr)
+                raise
+
         empty_name = "temporary empty folder"
+        empty = fixture / empty_name
+        empty_status = "This folder is empty."
+        failure_status = "Could not read the requested folder. Showing the previous listing."
         click(wait(lambda: find(f"Open folder \u2066{empty_name}\u2069"), "empty sibling folder"))
-        wait(lambda: find("This folder is empty."), "successful visit to the sibling")
+        wait_live(lambda: here(empty), "the exact empty sibling location")
+        wait_live(lambda: status(empty_status), "the named empty status")
+        assert not target("Copy path", file.name), "root listing stayed visible in the empty folder"
         assert not nav_button("Forward"), "a new visit did not discard old Forward history"
         click(wait(lambda: nav_button("Back"), "accessible Back"))
-        wait(lambda: target("Copy path", file.name), "root before a failed history step")
-        (fixture / empty_name).rmdir()
+        wait_live(lambda: here(fixture) and target("Copy path", file.name),
+                  "root location and listing before a failed history step")
+        empty.rmdir()
         send_key("alt+Right")
-        wait(lambda: find("Could not read the requested folder. Showing the previous listing."),
-             "failed Forward warns while keeping the root listing")
+        wait_live(lambda: status(failure_status), "the named failed Forward status")
+        assert here(fixture), "failed history step changed the reported location"
         assert target("Copy path", file.name), "failed history step replaced the root listing"
-        (fixture / empty_name).mkdir()
+        empty.mkdir()
         click(wait(lambda: nav_button("Forward"), "same Forward after failure"))
-        wait(lambda: find("This folder is empty."), "the failed history step can be retried")
+        wait_live(lambda: here(empty) and status(empty_status) and not status(failure_status),
+                  "the retried empty sibling with the failure status cleared")
         send_key("alt+Up")
         wait(lambda: target("Copy path", file.name), "back at the chosen root with Alt+Up")
         assert not nav_button("Up"), "Up was offered beyond the chosen root"
@@ -484,6 +518,7 @@ def main():
             scenarios = ("--cleanup",)
         else:
             scenarios = (None,)
+        failures = []
         for scenario in scenarios:
             with tempfile.TemporaryDirectory(prefix="pira-atspi-") as scratch:
                 env["PIRA_ATSPI_SMOKE_ROOT"] = scratch
@@ -497,7 +532,14 @@ def main():
                     command.append(scenario)
                 if args.screenshots and scenario != "--live-browse-indexed":
                     command.extend(["--screenshots", str(args.screenshots)])
-                subprocess.run(command, env=env, check=True, timeout=120)
+                try:
+                    subprocess.run(command, env=env, check=True, timeout=120)
+                except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+                    label = scenario or "general"
+                    print(f"AT-SPI {label} failed: {error}", file=sys.stderr)
+                    failures.append(label)
+        if failures:
+            die("Failed AT-SPI scenarios: " + ", ".join(failures))
         return
 
     args.live_browse = args.live_browse or args.live_browse_indexed
