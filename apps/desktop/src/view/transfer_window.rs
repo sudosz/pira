@@ -33,6 +33,16 @@ mod cut_ui;
 
 const MAX_FILES: usize = 256;
 
+fn verify_error_message(kind: std::io::ErrorKind) -> &'static str {
+    match kind {
+        std::io::ErrorKind::NotFound => "A selected file is no longer available. Choose it again.",
+        std::io::ErrorKind::PermissionDenied => {
+            "Pira can't read one of these files. Choose a file you can open and try again."
+        }
+        _ => "Pira couldn't read one of these files. Check that both open, then try again.",
+    }
+}
+
 fn transfer_path_label(path: &Path) -> String {
     if path.to_str().is_some() {
         return typography::path_label(path);
@@ -313,10 +323,7 @@ impl TransferWindow {
                         this.notice = Some("Comparison cancelled. No result recorded.".into());
                     }
                     Err(error) => {
-                        this.notice = Some(format!(
-                            "Could not verify: {}",
-                            typography::path_label(Path::new(&error.to_string()))
-                        ));
+                        this.notice = Some(verify_error_message(error.kind()).into());
                     }
                 }
                 cx.notify();
@@ -328,7 +335,10 @@ impl TransferWindow {
 
     fn verify_panel(&self, p: Palette, cx: &Context<Self>) -> Div {
         let mut pair = panel(p);
-        for (index, title) in [(0, "FIRST FILE"), (1, "SECOND FILE")] {
+        for (index, title, action) in [
+            (0, "FIRST FILE", "Choose first file"),
+            (1, "SECOND FILE", "Choose second file"),
+        ] {
             let value = self.verify_paths[index]
                 .as_deref()
                 .map_or_else(|| "No file selected".into(), transfer_path_label);
@@ -341,7 +351,7 @@ impl TransferWindow {
                     .when(!self.busy(), |row| {
                         row.child(button(
                             ("transfer-verify-pick", index),
-                            "Choose file",
+                            action,
                             p,
                             false,
                             move |this, _, _, cx| this.pick_verify_file(index, cx),

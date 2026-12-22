@@ -396,17 +396,15 @@ def exercise(binary, root, screenshots, cut, report):
                     exercise_report(screen, fixtures, root, screenshots)
                     return
                 screen.want("Verify only", click=True)
-                screen.want("First file")
-                screen.want("Second file")
-                screen.want("Choose file", duplicates=2, occurrence=0, click=True)
+                screen.want("Choose first file", click=True)
                 screen.want("first.txt")
-                screen.want("Choose file", duplicates=2, occurrence=1, click=True)
+                screen.want("Choose second file", click=True)
                 screen.want("equal.txt")
                 screen.want("Verify files", click=True, primary_footer=True)
                 screen.want("Files match")
                 if screenshots:
                     shutil.copyfile(screen.image, screenshots / "verify-match.png")
-                screen.want("Choose file", duplicates=2, occurrence=1, click=True)
+                screen.want("Choose second file", click=True)
                 screen.want("other.txt")
                 if screen.boxes("Files match"):
                     raise RuntimeError("Replacing the second input did not clear the stale result")
