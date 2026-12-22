@@ -14,10 +14,11 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def run(cli, work, *argv, code=0):
+def run(cli, work, *argv, code=0, stdin=None):
     result = subprocess.run(
         [str(cli), *map(str, argv)],
         cwd=work,
+        input=stdin,
         capture_output=True,
         encoding="utf-8",
         timeout=20,
@@ -108,6 +109,57 @@ def smoke(cli, work):
     require(equal["matches"] is True and different["matches"] is False, "Bad verification receipt")
     require(files(source) == contents and files(dest) == expected, "Verification changed fixture bytes")
 
+    # The native file-manager integrations pass this plan by stdin. Exercise
+    # that boundary separately from direct argv selection.
+    planned = work / "plan destination"
+    planned.mkdir()
+    envelope = run(cli, work, "transfer-plan", planned, *paths).stdout
+    require(not files(planned), "Exporting a plan changed its destination")
+    review = json.loads(run(cli, work, "transfer-review", stdin=envelope).stdout)
+    expected_files = [
+        {
+            "index": index,
+            "source_display": row["source_display"],
+            "destination_display": row["destination_display"],
+            "bytes": len(contents[path.name]),
+            "destination_exists_at_review": False,
+        }
+        for index, (row, path) in enumerate(zip(review["files"], paths))
+    ]
+    require(
+        len(review["files"]) == len(paths)
+        and review["files"] == expected_files
+        and all(
+            Path(row["source_display"]).samefile(path)
+            and Path(row["destination_display"]).name == path.name
+            and Path(row["destination_display"]).parent.samefile(planned)
+            for row, path in zip(review["files"], paths)
+        ),
+        "Imported plan did not review the exact files in selection order",
+    )
+    token = review["approval"]
+    reversed_plan = run(cli, work, "transfer-plan", planned, *reversed(paths)).stdout
+    for changed, reason in (
+        (reversed_plan, "copy approval does not match this review"),
+        (envelope + "\n{}", "invalid transfer intent JSON"),
+    ):
+        denied = run(cli, work, "transfer-review", "--approve", token, code=1, stdin=changed)
+        require(reason in denied.stderr and not denied.stdout, "Unexpected plan refusal")
+        require(not files(planned), "A rejected plan wrote to its destination")
+    imported = json.loads(
+        run(cli, work, "transfer-review", "--approve", token, stdin=envelope).stdout
+    )
+    require(
+        [row["file"] for row in imported["files"]] == expected_files
+        and [row["status"] for row in imported["files"]] == ["copied"] * len(paths)
+        and imported["copied_bytes"] == sum(map(len, contents.values())),
+        "Incorrect approved plan result",
+    )
+    require(
+        files(source) == contents and files(planned) == contents,
+        "Plan execution changed source bytes or published an unexpected destination",
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -116,7 +168,7 @@ def main():
     cli = args.cli.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="pira-portable-transfer-") as work:
         smoke(cli, Path(work).resolve())
-    print("CLI passed review, stale approval, no overwrite and Verify smoke.")
+    print("CLI passed review, stale approval, no overwrite, Verify and plan import smoke.")
 
 
 if __name__ == "__main__":
