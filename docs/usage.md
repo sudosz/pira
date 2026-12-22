@@ -501,7 +501,9 @@ This is a manual hold, not a recommendation that the file is disposable or safe
 to interrupt. Select exactly one regular file you recognize and close apps using
 it first. The same private-directory, supported-local-filesystem and 16 MiB
 limits as Organizer apply; hidden folders, `target` directories and Python
-bytecode are excluded. The file moves into the private journal on the same
+bytecode are excluded. Known browser/profile folders and filenames, Trash and
+recovery locations are also excluded. Pira cannot recognize all relocated
+profiles. The file moves into the private journal on the same
 filesystem, reclaiming **0 bytes**. Inspect the saved receipt to see its actual
 state and the held path. Restoration requires a fresh review and never replaces
 another item. The hold workflow never purges or permanently deletes files.

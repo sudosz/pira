@@ -251,6 +251,15 @@ fn is_home_trash_path(path: &Path) -> bool {
     })
 }
 
+/// Recognize protected namespaces on the path itself, without probing any files.
+pub(crate) fn is_protected_cleanup_path(path: &Path, inspect_firefox: bool) -> bool {
+    is_home_trash_path(path)
+        || path.components().any(|component| {
+            let name = component.as_os_str();
+            is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
+        })
+}
+
 fn propose_with_probe(
     scan: &Scan,
     filter: ProposalFilter,
@@ -267,12 +276,7 @@ fn propose_with_probe(
     // Firefox inspection is still available to an explicit CLI caller; it is
     // not part of the default plan (including the desktop view).
     let inspect_firefox = filter.kind == Some(CandidateKind::FirefoxHttp);
-    if is_home_trash_path(&scan.root)
-        || scan.root.components().any(|component| {
-            let name = component.as_os_str();
-            is_protected_review_scope(name) || (!inspect_firefox && is_browser_scope(name))
-        })
-    {
+    if is_protected_cleanup_path(&scan.root, inspect_firefox) {
         return plan;
     }
     let mut project_hints = HashMap::<&Path, bool>::new();

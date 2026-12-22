@@ -248,7 +248,17 @@ mod linux {
     }
     pub(super) fn quarantine(root: &Path, name: &str, approval: Option<&str>) -> io::Result<Value> {
         validate_name(name)?;
-        let profile = profile(root)?;
+        // Apply the same protected-scope policy as Cleanup suggestions to a
+        // direct hold request, including replay of a previously reviewed token.
+        // Existing receipts remain inspectable/restorable through their own checks.
+        let root = std::path::absolute(root)?;
+        if crate::plan::is_protected_cleanup_path(&root, false) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "cleanup holds are unavailable in protected folders",
+            ));
+        }
+        let profile = profile(&root)?;
         let plan = Plan {
             schema: 1,
             project: profile.path.clone(),

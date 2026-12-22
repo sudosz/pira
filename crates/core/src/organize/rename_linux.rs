@@ -492,7 +492,65 @@ fn manual_source_allowed(folder: &Folder, source: &str) -> bool {
         )
 }
 
+fn hold_folder_allowed(folder: &Folder) -> bool {
+    !folder.path.components().any(|part| {
+        let name = crate::organize::key(part.as_os_str().to_str().unwrap_or_default());
+        crate::plan::is_browser_scope(std::ffi::OsStr::new(&name))
+            || matches!(
+                name.as_str(),
+                "chrome"
+                    | "chrome for testing"
+                    | "brave"
+                    | "edge"
+                    | "vivaldi"
+                    | "opera"
+                    | "waterfox"
+                    | "librewolf"
+                    | "floorp"
+                    | "zen"
+                    | "user data"
+                    | "profiles"
+                    | "cache2"
+                    | "code cache"
+                    | "gpucache"
+            )
+    })
+}
+
+fn hold_name_allowed(name: &str) -> bool {
+    // Also refuse characteristic state files when a known profile has been
+    // moved to an otherwise unrecognized directory. This does not prove an
+    // arbitrary selected file is unrelated to a browser or other live app.
+    !matches!(
+        crate::organize::key(name).as_str(),
+        "cookies"
+            | "cookies.sqlite"
+            | "history"
+            | "login data"
+            | "places.sqlite"
+            | "logins.json"
+            | "web data"
+            | "local state"
+            | "secure preferences"
+            | "sessionstore.jsonlz4"
+            | "key4.db"
+            | "cert9.db"
+    )
+}
+
 fn manual_plan(folder: &Folder, source: &str) -> io::Result<Plan> {
+    // Keep the single-file and batch entry points on the same policy. Do not
+    // apply new-hold rules when inspecting or restoring an existing receipt.
+    if !hold_folder_allowed(folder) || crate::plan::is_protected_cleanup_path(&folder.path, false) {
+        return Err(invalid(
+            "cleanup holds are unavailable in protected folders",
+        ));
+    }
+    if !hold_name_allowed(source) {
+        return Err(invalid(
+            "known browser profile files are excluded from holds",
+        ));
+    }
     if !manual_source_allowed(folder, source) || equivalent_names(folder, source)? != [source] {
         return Err(invalid(
             "choose one exact, eligible filename in this folder",

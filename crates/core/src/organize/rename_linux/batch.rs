@@ -54,67 +54,11 @@ fn prepare(folder: &Folder, selected: &[String], options: &Options<'_>) -> io::R
     })
 }
 
-fn hold_folder_allowed(folder: &Folder) -> bool {
-    !folder.path.components().any(|part| {
-        let name = crate::organize::key(part.as_os_str().to_str().unwrap_or_default());
-        crate::plan::is_browser_scope(std::ffi::OsStr::new(&name))
-            || matches!(
-                name.as_str(),
-                "chrome"
-                    | "chrome for testing"
-                    | "brave"
-                    | "edge"
-                    | "vivaldi"
-                    | "opera"
-                    | "waterfox"
-                    | "librewolf"
-                    | "floorp"
-                    | "zen"
-                    | "user data"
-                    | "profiles"
-                    | "cache2"
-                    | "code cache"
-                    | "gpucache"
-            )
-    })
-}
-
-fn hold_name_allowed(name: &str) -> bool {
-    // Also refuse characteristic state files when a known profile has been
-    // moved to an otherwise unrecognized directory. This does not prove an
-    // arbitrary selected file is unrelated to a browser or other live app.
-    !matches!(
-        crate::organize::key(name).as_str(),
-        "cookies"
-            | "cookies.sqlite"
-            | "history"
-            | "login data"
-            | "places.sqlite"
-            | "logins.json"
-            | "web data"
-            | "local state"
-            | "secure preferences"
-            | "sessionstore.jsonlz4"
-            | "key4.db"
-            | "cert9.db"
-    )
-}
-
 fn prepare_hold(folder: &Folder, selected: &[String]) -> io::Result<Batch> {
     selection_size(selected)?;
-    if !hold_folder_allowed(folder) {
-        return Err(invalid(
-            "browser and profile locations are excluded from batch holds",
-        ));
-    }
     let mut plans = Vec::with_capacity(selected.len());
     let mut distinct = BTreeSet::new();
     for name in selected {
-        if !hold_name_allowed(name) {
-            return Err(invalid(
-                "known browser profile files are excluded from batch holds",
-            ));
-        }
         if !distinct.insert(crate::organize::key(name)) {
             return Err(invalid("select each filename only once"));
         }
@@ -272,7 +216,7 @@ fn execute(
         apply_prepared(folder, journal, &plan, &receipt, || match plan.operation {
             Operation::Rename => revalidate_names(folder, &plan),
             Operation::Quarantine => {
-                if !hold_folder_allowed(folder) || manual_plan(folder, &plan.original)? != *bare {
+                if manual_plan(folder, &plan.original)? != *bare {
                     return Err(invalid(
                         "the reviewed hold no longer matches the selected file",
                     ));

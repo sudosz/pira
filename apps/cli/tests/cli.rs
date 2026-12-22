@@ -1099,6 +1099,91 @@ fn cli_cargo_quarantine_requires_review_and_restores_without_clobbering() {
     assert!(!restore().status.success());
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_cleanup_holds_refuse_known_protected_scopes_and_leave_no_journal() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let area = tempfile::Builder::new()
+        .prefix("pira-cleanup-policy-cli-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    for scope in [
+        "AppData/Local/Google/CHROMIUM/Nested",
+        "Library/Caches/COM.APPLE.SAFARI/Project",
+        "relocated/Trash/files/Project",
+        "work/chrome-extension-project",
+    ] {
+        let project = area.path().join(scope);
+        let debug = project.join("target/debug");
+        fs::create_dir_all(&debug).unwrap();
+        fs::set_permissions(&project, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::write(project.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(
+            project.join("target/CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        fs::write(project.join("A.tmp"), "A fixture").unwrap();
+        fs::write(project.join("B.tmp"), "B fixture").unwrap();
+        fs::write(debug.join(".cargo-lock"), "").unwrap();
+        fs::write(debug.join("proof.d"), "Cargo fixture").unwrap();
+        let commands = [
+            vec!["quarantine-file", path(&project), "A.tmp"],
+            vec!["quarantine-batch", path(&project), "A.tmp", "B.tmp"],
+            vec!["quarantine-cargo", path(&project), "proof.d"],
+        ];
+        if scope == "work/chrome-extension-project" {
+            // Exact known path components, not substring matching.
+            for args in commands {
+                assert!(json(run(&args))["approval"].is_string(), "{args:?}");
+            }
+            fs::write(project.join("Cookies.sqlite"), "profile fixture").unwrap();
+            for args in [
+                vec!["quarantine-file", path(&project), "Cookies.sqlite"],
+                vec![
+                    "quarantine-batch",
+                    path(&project),
+                    "A.tmp",
+                    "Cookies.sqlite",
+                ],
+            ] {
+                let reply = run(&args);
+                assert!(!reply.status.success(), "{args:?}");
+                assert!(
+                    String::from_utf8_lossy(&reply.stderr).contains("known browser profile files")
+                );
+            }
+            assert_eq!(
+                fs::read(project.join("Cookies.sqlite")).unwrap(),
+                b"profile fixture"
+            );
+        } else {
+            let old_approval = "0".repeat(64);
+            for mut args in commands {
+                for phase in ["preview", "apply"] {
+                    if phase == "apply" {
+                        args.extend(["--approve", old_approval.as_str()]);
+                    }
+                    let reply = run(&args);
+                    assert!(!reply.status.success(), "{args:?} {phase}");
+                    assert!(reply.stdout.is_empty(), "{args:?} {phase}");
+                    assert!(
+                        String::from_utf8_lossy(&reply.stderr).contains("protected folders"),
+                        "{args:?} {phase}: {}",
+                        String::from_utf8_lossy(&reply.stderr)
+                    );
+                }
+            }
+        }
+        assert!(!project.join(".pira-organizer").exists(), "{scope}");
+        assert!(!debug.join(".pira-quarantine").exists(), "{scope}");
+        assert_eq!(fs::read(project.join("A.tmp")).unwrap(), b"A fixture");
+        assert_eq!(fs::read(project.join("B.tmp")).unwrap(), b"B fixture");
+        assert_eq!(fs::read(debug.join("proof.d")).unwrap(), b"Cargo fixture");
+    }
+}
+
 #[test]
 fn cli_scan_clean_and_copy() {
     let d = tempfile::tempdir().unwrap();
