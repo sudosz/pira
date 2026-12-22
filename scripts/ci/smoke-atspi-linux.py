@@ -262,7 +262,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         def here(folder):
             heading = find("Live folder")
-            return heading and heading.get_description() == f"\u2066{folder}\u2069"
+            if not heading:
+                return False
+            expected = str(folder)
+            description = heading.get_description()
+            # The chooser may preserve one trailing slash on the selected root.
+            return description == f"\u2066{expected}\u2069" or (
+                folder == fixture and expected != "/" and description == f"\u2066{expected}/\u2069"
+            )
 
         def status(label):
             return next((node for node in tree(app())
