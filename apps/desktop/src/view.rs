@@ -3992,6 +3992,21 @@ impl Workspace {
                 self.live_browse.close();
             }
             self.page = page;
+            // Both pointer and Ctrl+K navigation keep the active row visible.
+            // The two section captions are direct children of the same scroll view.
+            let index = STORAGE_PAGES
+                .iter()
+                .position(|item| *item == page)
+                .map(|index| index + 1)
+                .or_else(|| {
+                    MORE_PAGES
+                        .iter()
+                        .position(|item| *item == page)
+                        .map(|index| index + STORAGE_PAGES.len() + 2)
+                });
+            if let Some(index) = index {
+                self.navigation_scroll.scroll_to_item(index);
+            }
             #[cfg(target_os = "linux")]
             if page == Page::Health {
                 self.find_smart_devices(cx);

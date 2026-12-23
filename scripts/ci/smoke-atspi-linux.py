@@ -192,14 +192,17 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             # The sidebar is its own scroll viewport. At the ordinary 800px
             # window height all navigation rows should fit, including Tools.
             def visible_in_sidebar(section):
-                nav = find("Workspace sections")
-                target = find(section, under=nav) if nav else None
-                if not target:
+                try:
+                    nav = find("Workspace sections")
+                    target = find(section, under=nav) if nav else None
+                    if not target:
+                        return None
+                    r, region = bounds(target), bounds(nav)
+                    return (r if r.height > 0 and region.height > 0
+                            and r.y >= region.y and r.y + r.height <= region.y + region.height
+                            else None)
+                except GLib.Error:
                     return None
-                r, region = bounds(target), bounds(nav)
-                return (r if r.height > 0 and region.height > 0
-                        and r.y >= region.y and r.y + r.height <= region.y + region.height
-                        else None)
 
             wait(lambda: visible_in_sidebar("Tools"), "all navigation visible at normal height")
             xid, = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
@@ -227,6 +230,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                  "ordinary mouse click on the visible Tools row")
             assert not find("Scan activity"), "Tools started a recursive scan"
             frame("compact-sidebar")
+            send_key("ctrl+k")
+            wait(lambda: find("Find a section"), "palette in compact window")
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "Overview"],
+                           check=True, timeout=5)
+            wait(lambda: find("Overview", under=find("Go to section")) if find("Go to section") else None,
+                 "Overview palette result in the compact window")
+            send_key("Return")
+            wait(lambda: visible_in_sidebar("Overview"), "palette selection reveals the active navigation row")
             subprocess.run(["xdotool", "windowsize", "--sync", xid,
                             geometry["WIDTH"], geometry["HEIGHT"]], check=True, timeout=8)
             print("Sidebar compact navigation: all rows fit at normal height; wheel and mouse reach Tools at 880×550.")
