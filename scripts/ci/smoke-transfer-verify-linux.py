@@ -85,6 +85,11 @@ def serve_portal(root, mode):
     report = mode == "report"
     if mode == "live-browse":
         fixture_picks = [("OpenFile", "Choose a folder to browse without scanning", ["browse"], True, False)]
+    elif mode == "catalog":
+        fixture_picks = [
+            ("OpenFile", "Select the indexed folder", ["catalog"], True, False),
+            ("OpenFile", "Select the private catalog store", ["catalog-store"], True, False),
+        ]
     elif report:
         fixture_picks = [
             ("OpenFile", "Add files to copy", ["first.txt", "equal.txt"], False, True),
@@ -501,7 +506,7 @@ def exercise_report(screen, fixtures, root, screenshots):
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut", "report", "live-browse"):
+    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut", "report", "live-browse", "catalog"):
         serve_portal(Path(sys.argv[2]), sys.argv[3])
         return
     parser = argparse.ArgumentParser(description=__doc__)

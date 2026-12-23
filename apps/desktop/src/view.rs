@@ -3155,10 +3155,16 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         ));
     }
     if let Some(outcome) = &model.refresh_result {
-        refresh = refresh.child(match outcome {
-            Ok(summary) => label(format!("Index updated · {} files", summary.entries), p.text),
-            Err(error) => label(error.clone(), p.text),
-        });
+        let message = match outcome {
+            Ok(summary) => format!("Index updated · {} files", summary.entries),
+            Err(error) => error.clone(),
+        };
+        refresh = refresh.child(
+            label(message.clone(), p.text)
+                .id("catalog-refresh-result")
+                .role(Role::Status)
+                .aria_label(message),
+        );
     }
     body = body.child(refresh);
     match &model.result {
@@ -3170,15 +3176,18 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         ),
         Some(Ok((root, result))) => {
             let summary = &result.summary;
+            let caption = format!(
+                "{} shown · {} indexed",
+                result.matches.len(),
+                summary.entries
+            );
             let mut list = panel(p)
-                .child(heading(
-                    format!(
-                        "{} shown · {} indexed",
-                        result.matches.len(),
-                        summary.entries
-                    ),
-                    p,
-                ))
+                .child(
+                    heading(caption.clone(), p)
+                        .id("catalog-result-count")
+                        .role(Role::Heading)
+                        .aria_label(caption),
+                )
                 .child(label(
                     format!(
                         "Last refresh: {}",

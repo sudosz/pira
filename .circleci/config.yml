@@ -130,6 +130,10 @@ jobs:
               echo 'Organizer indexed impact counts, rule contributions, or stale comparison did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --catalog; then
+              echo 'Catalog review, exact staged metadata index or accessible result did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-app-inventory-linux.py target/debug/pira-desktop; then
               echo 'Explicit Linux App descriptor inventory, scoped reads, or stale reset did not pass.'
               outcome=1

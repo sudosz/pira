@@ -31,7 +31,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False):
+          live_browse=False, live_browse_indexed=False, catalog=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -192,6 +192,53 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if catalog:
+        import json
+        import sqlite3
+
+        store = stage / "fixtures" / "catalog-store"
+        assert not list(store.iterdir()), "Private fixture store already populated"
+        send_key("ctrl+k")
+        wait(lambda: find("Find a section"), "command palette")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "Catalog"], check=True, timeout=5)
+        wait(lambda: find("Catalog", under=find("Go to section")) if find("Go to section") else None,
+             "Catalog palette result")
+        send_key("Return")
+        wait(lambda: current("Catalog"), "active Catalog section")
+        click(wait(lambda: find("Choose indexed folder"), "catalog folder picker"))
+        wait(lambda: list((stage / "picks.jsonl").read_text().splitlines()) if (stage / "picks.jsonl").exists() else None,
+             "explicit root picker")
+        click(wait(lambda: find("Choose private store"), "private store picker"))
+        wait(lambda: find("Review refresh"), "explicit refresh review action")
+        assert not list(store.iterdir()), "Selecting locations built an index"
+        click(wait(lambda: find("Review refresh"), "review exact refresh"))
+        wait(lambda: find("Scan and save index"), "refresh confirmation")
+        assert not list(store.iterdir()), "Review wrote a database"
+        click(wait(lambda: find("Not now"), "dismiss review"))
+        wait(lambda: find("Review refresh"), "dismissed refresh review")
+        assert not list(store.iterdir()), "Dismissed review wrote a database"
+        click(wait(lambda: find("Review refresh"), "review again"))
+        click(wait(lambda: find("Scan and save index"), "approve fixture-only refresh"))
+        wait(lambda: find("Index updated · 2 files"), "accessible exact completed count")
+        dbs = list(store.glob("*.sqlite3"))
+        assert len(dbs) == 1, "Expected one private catalog database"
+        assert dbs[0].stat().st_mode & 0o777 == 0o600, "Catalog database not private"
+        with sqlite3.connect(dbs[0].as_uri() + "?mode=ro", uri=True) as conn:
+            rows = conn.execute("SELECT path, category, bytes FROM files ORDER BY path").fetchall()
+            count, errors, truncated = conn.execute("SELECT entries, errors, truncated FROM state").fetchone()
+        assert [(path, cat, int.from_bytes(size, "big")) for path, cat, size in rows] == [
+            ("photo.png", "image", 5), ("گزارش.txt", "document", 3)]
+        assert (count, errors, truncated) == (2, 0, 0)
+        click(wait(lambda: find("Search catalog"), "read-only saved catalog search"))
+        wait(lambda: find("2 shown · 2 indexed"), "accessible saved result summary")
+        assert not find("Scan activity"), "Catalog search started an ordinary scan"
+        assert [json.loads(row) for row in (stage / "picks.jsonl").read_text().splitlines()] == [
+            ["Select the indexed folder", "catalog"],
+            ["Select the private catalog store", "catalog-store"],
+        ]
+        print("Native catalog refresh: pick, review and dismiss without writes; exact two-file SQLite index, private mode and read-only search.")
+        return
 
     if live_browse:
         fixture = stage / "fixtures" / "browse"
@@ -564,11 +611,12 @@ def main():
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--live-browse", action="store_true")
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog)) > 1:
         parser.error("Choose only one specialized smoke scenario")
     if not args.inside:
         env = os.environ.copy()
@@ -583,6 +631,8 @@ def main():
             scenarios = ("--quick-start",)
         elif args.cleanup:
             scenarios = ("--cleanup",)
+        elif args.catalog:
+            scenarios = ("--catalog",)
         else:
             scenarios = (None,)
         failures = []
@@ -628,8 +678,11 @@ def main():
     prefs = stage / "config/pira"
     prefs.mkdir(mode=0o700)
     (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
-    fixture = stage / "fixtures" / "browse" if args.live_browse else stage / "fixture"
-    fixture.mkdir(parents=args.live_browse, mode=0o700)
+    fixture = (stage / "fixtures" / ("catalog" if args.catalog else "browse")
+               if args.live_browse or args.catalog else stage / "fixture")
+    fixture.mkdir(parents=args.live_browse or args.catalog, mode=0o700)
+    if args.catalog:
+        (stage / "fixtures" / "catalog-store").mkdir(mode=0o700)
     if args.live_browse_indexed:
         indexed = stage / "indexed-fixture"
         indexed.mkdir(mode=0o700)
@@ -641,6 +694,9 @@ def main():
         (fixture / "گزارش-2026.txt").write_bytes(b"synthetic mixed-script file")
         (fixture / "link to folder").symlink_to("nested fixture", target_is_directory=True)
         (fixture / "invalid-\udcff.txt").write_bytes(b"synthetic non-UTF-8 name")
+    elif args.catalog:
+        (fixture / "گزارش.txt").write_bytes(b"abc")
+        (fixture / "photo.png").write_bytes(b"image")
     elif args.cleanup:
         for folder in ("نمونه-Alpha", "نمونه-Beta"):
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
@@ -655,7 +711,7 @@ def main():
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)
     observed_atimes = {}
-    if args.live_browse:
+    if args.live_browse or args.catalog:
         for name, _ in expected:
             path = fixture / name
             os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
@@ -668,11 +724,11 @@ def main():
     if args.screenshots is not None:
         args.screenshots.mkdir(mode=0o700)
     with ExitStack() as portal_scope:
-        if args.live_browse:
+        if args.live_browse or args.catalog:
             portal_log = portal_scope.enter_context((stage / "portal.log").open("w+"))
             portal = subprocess.Popen(
                 [sys.executable, str(Path(__file__).with_name("smoke-transfer-verify-linux.py")),
-                 "--portal", str(stage), "live-browse"],
+                 "--portal", str(stage), "catalog" if args.catalog else "live-browse"],
                 stdout=portal_log, stderr=subprocess.STDOUT,
             )
 
@@ -696,14 +752,14 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             command = [str(args.binary)]
             if args.live_browse_indexed:
                 command.append(str(stage / "indexed-fixture"))
-            elif not phase and not args.live_browse:
+            elif not phase and not args.live_browse and not args.catalog:
                 command.append(str(fixture))
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed)
+                      args.live_browse, args.live_browse_indexed, args.catalog)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
-                    die("Live browse opened synthetic file content")
+                    die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
             except Exception:
