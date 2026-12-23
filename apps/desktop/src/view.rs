@@ -3954,6 +3954,7 @@ fn sort_header<C: Copy + Eq + 'static>(
     columns: [(C, &'static str, Option<f32>); 3],
     id: &'static str,
     order: &TableOrder<C>,
+    focus_handles: &[gpui::FocusHandle; 3],
     p: Palette,
     change_sort: fn(&mut Workspace, C, &mut Context<Workspace>),
     cx: &Context<Workspace>,
@@ -3971,8 +3972,20 @@ fn sort_header<C: Copy + Eq + 'static>(
             (true, Direction::Ascending) => "↑",
             (true, Direction::Descending) => "↓",
         };
+        let state = match (selected, order.direction) {
+            (false, _) => "not sorted",
+            (true, Direction::Ascending) => "ascending",
+            (true, Direction::Descending) => "descending",
+        };
+        let focus = focus_handles[index].clone();
+        let click_focus = focus.clone();
+        let a11y_focus = focus.clone();
+        let entity = cx.weak_entity();
         let mut cell = div()
             .id((id, index))
+            .role(gpui::Role::Button)
+            .aria_label(format!("Sort by {title}: {state}"))
+            .track_focus(&focus)
             .tab_index(0)
             .border_1()
             .border_color(transparent_black())
@@ -3994,7 +4007,26 @@ fn sort_header<C: Copy + Eq + 'static>(
             .text_color(rgb(if selected { p.text } else { p.muted }))
             .child(div().truncate().child(title))
             .child(div().flex_none().child(arrow))
-            .on_click(cx.listener(move |workspace, _, _, cx| change_sort(workspace, column, cx)));
+            .on_click(cx.listener(move |workspace, _, window, cx| {
+                window.focus(&click_focus, cx);
+                change_sort(workspace, column, cx);
+            }))
+            .on_key_down(
+                cx.listener(move |workspace, event: &gpui::KeyDownEvent, _, cx| {
+                    if event.keystroke.modifiers.number_of_modifiers() == 0
+                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                    {
+                        change_sort(workspace, column, cx);
+                        cx.stop_propagation();
+                    }
+                }),
+            )
+            .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+                let _ = entity.update(app, |workspace, cx| {
+                    window.focus(&a11y_focus, cx);
+                    change_sort(workspace, column, cx);
+                });
+            });
         cell = if let Some(width) = width {
             cell.w(px(width)).flex_none()
         } else {
@@ -4068,6 +4100,7 @@ fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<
             ],
             "compare-sort",
             &this.compare_order,
+            &this.compare_sort_focus,
             p,
             Workspace::sort_comparison,
             cx,
@@ -4884,6 +4917,7 @@ impl Render for Workspace {
                                         ],
                                         "files-sort",
                                         &self.file_order,
+                                        &self.file_sort_focus,
                                         p,
                                         Workspace::sort_files,
                                         cx,
