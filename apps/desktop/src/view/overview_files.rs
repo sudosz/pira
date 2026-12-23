@@ -5,8 +5,8 @@ use super::{
 use crate::workspace::Page;
 use crate::{table_order, typography, workspace::Workspace};
 use gpui::{
-    Anchor, Context, Div, Edges, FocusHandle, Pixels, Role, ScrollHandle, Window, anchored, canvas,
-    div, point, prelude::*, px, rgb,
+    Anchor, ClipboardItem, Context, Div, Edges, FocusHandle, Pixels, Role, ScrollHandle, Window,
+    anchored, canvas, div, point, prelude::*, px, rgb,
 };
 use pira_core::scan::{Entry, IssueKind, Scan};
 #[cfg(target_os = "linux")]
@@ -375,14 +375,35 @@ fn issue_groups(scan: &Scan) -> [(IssueKind, &'static str, u64); 3] {
     ]
 }
 
+/// Explicitly shared counts only; never filenames, paths or raw I/O errors.
+fn shareable_scan_summary(scan: &Scan) -> String {
+    let [(_, _, denied), (_, _, changed), (_, _, other)] = issue_groups(scan);
+    format!(
+        "Pira scan summary (paths omitted)\nFiles indexed: {}\nFolders visited: {}\nLogical bytes indexed: {}\nRead issues: {}\n  No read permission: {}\n  Path changed during scan: {}\n  Other read errors: {}\nLinks skipped: {}\nDirectories excluded: {}\nStopped early: {}\nScan limit reached: {}\nUnvisited paths and their contents are unknown.",
+        scan.files.len(),
+        scan.directories,
+        scan.logical_bytes,
+        scan.error_count,
+        denied,
+        changed,
+        other,
+        scan.skipped_links,
+        scan.excluded_directories,
+        if scan.cancelled { "yes" } else { "no" },
+        if scan.truncated { "yes" } else { "no" },
+    )
+}
+
 /// Transient, read-only presentation of the currently indexed snapshot.
 pub(crate) struct ScanCoverageDialog {
     return_focus: FocusHandle,
     close: FocusHandle,
+    copy_summary: FocusHandle,
     groups: [FocusHandle; 3],
     copies: Vec<FocusHandle>,
     scroll: ScrollHandle,
     copied: Option<usize>,
+    summary_copied: bool,
 }
 
 fn coverage_control(
@@ -445,6 +466,7 @@ fn open_coverage(this: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
     let state = ScanCoverageDialog {
         return_focus: this.scan_coverage_trigger_focus.clone(),
         close: cx.focus_handle(),
+        copy_summary: cx.focus_handle(),
         groups: std::array::from_fn(|_| cx.focus_handle()),
         copies: scan
             .coverage
@@ -454,6 +476,7 @@ fn open_coverage(this: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
             .collect(),
         scroll: ScrollHandle::new(),
         copied: None,
+        summary_copied: false,
     };
     window.focus(&state.close, cx);
     this.scan_coverage_dialog = Some(state);
@@ -531,6 +554,7 @@ pub(super) fn cycle_coverage_focus(
             row += 1;
         }
     }
+    controls.push((&state.copy_summary, None));
     controls.push((&state.close, None));
     let next = controls
         .iter()
@@ -659,6 +683,7 @@ pub(super) fn coverage_dialog(
                             {
                                 if let Some(dialog) = &mut this.scan_coverage_dialog {
                                     dialog.copied = Some(index);
+                                    dialog.summary_copied = false;
                                 }
                                 cx.notify();
                             }
@@ -691,6 +716,14 @@ pub(super) fn coverage_dialog(
         }
     }
     let caption = coverage_summary(scan).unwrap_or_else(|| "Folder scan details".into());
+    let snapshot = std::sync::Arc::downgrade(scan);
+    let feedback = if state.summary_copied {
+        "Summary copied without paths."
+    } else if state.copied.is_some() {
+        "Path copied to clipboard."
+    } else {
+        "Read-only scan report"
+    };
     div().id("scan-coverage-layer").absolute().inset_0().occlude()
         .bg(rgb(0).alpha(if this.dark { 0.63 } else { 0.40 }))
         .flex().items_center().justify_center().p_4()
@@ -706,9 +739,24 @@ pub(super) fn coverage_dialog(
             .child(div().flex().min_h_0().child(body).child(
                 super::files_interactions::named_scrollbar("scan-coverage-scrollbar", state.scroll.clone(), p)))
             .child(div().flex().items_center().justify_between().gap_2()
-                .child(label(if state.copied.is_some() { "Path copied to clipboard." } else { "Read-only scan report" }, p.muted)
-                    .id("scan-coverage-feedback").role(Role::Status)
-                    .aria_label(if state.copied.is_some() { "Path copied to clipboard." } else { "Read-only scan report" }))
+                .child(label(feedback, p.muted).flex_1().min_w_0().truncate()
+                    .id("scan-coverage-feedback").role(Role::Status).aria_label(feedback))
+                .child(coverage_control("copy-scan-summary", &state.copy_summary, p, move |this, _, cx| {
+                    if this.scan_coverage_dialog.is_some()
+                        && this.cancel.is_none()
+                        && let (Some(old), Some(current)) = (snapshot.upgrade(), this.scan.as_ref())
+                        && std::sync::Arc::ptr_eq(&old, current)
+                    {
+                        let summary = shareable_scan_summary(current);
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary));
+                        if let Some(dialog) = &mut this.scan_coverage_dialog {
+                            dialog.copied = None;
+                            dialog.summary_copied = true;
+                        }
+                        cx.notify();
+                    }
+                }, cx).aria_label("Copy scan summary without paths").flex_none().px_3().py_2()
+                    .child(label("Copy summary", p.text)))
                 .child(coverage_control("close-scan-coverage", &state.close, p, close_coverage, cx)
                     .aria_label("Close scan details").bg(rgb(p.active)).px_4().py_2().child(label("Close", p.text)))))
 }
@@ -801,6 +849,35 @@ mod coverage_tests {
             issue_full_path(Path::new("relative"), Some(Path::new("file"))),
             None
         );
+    }
+
+    #[test]
+    fn shared_summary_does_not_contain_paths_or_raw_errors() {
+        let mut scan = scan_with_errors(10, 6);
+        scan.root = PathBuf::from("/private/sensitive-root");
+        scan.errors
+            .push("sensitive error /private/sensitive-root".into());
+        scan.coverage.changed_during_scan = 2;
+        scan.coverage.samples.push(pira_core::scan::ScanIssue {
+            kind: IssueKind::Other,
+            relative_path: Some(PathBuf::from("sensitive-file")),
+        });
+        scan.logical_bytes = u64::MAX;
+        scan.directories = 3;
+        scan.skipped_links = 4;
+        scan.excluded_directories = 5;
+        scan.cancelled = true;
+        let output = shareable_scan_summary(&scan);
+        assert!(!output.contains("sensitive"));
+        assert!(output.contains("paths omitted"));
+        assert!(output.contains("Logical bytes indexed: 18446744073709551615"));
+        assert!(output.contains("No read permission: 6"));
+        assert!(output.contains("Path changed during scan: 2"));
+        assert!(output.contains("Other read errors: 2"));
+        assert!(output.contains("Links skipped: 4"));
+        assert!(output.contains("Directories excluded: 5"));
+        assert!(output.contains("Stopped early: yes"));
+        assert!(output.contains("Scan limit reached: no"));
     }
 
     #[test]
