@@ -36,7 +36,7 @@ try {
     if (!$ProvisionOnly) {
         & rustup run $target rustc --version --verbose
         if ($LASTEXITCODE -ne 0) { throw 'Could not identify the Windows compiler.' }
-        & rustup run $target cargo test --locked -p pira-core -p pira-cli -- --test-threads=1
+        & rustup run $target cargo test --locked -p pira-core -p pira-cli -p pira-windows-apps -- --test-threads=1
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows tests failed.' }
         & rustup run $target cargo build --locked -p pira-cli --bin pira
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows CLI build failed.' }

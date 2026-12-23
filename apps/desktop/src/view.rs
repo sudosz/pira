@@ -1,5 +1,8 @@
 #[cfg(target_os = "linux")]
 pub(crate) mod app_inventory;
+#[cfg(windows)]
+#[path = "view/windows_app_inventory.rs"]
+pub(crate) mod app_inventory;
 mod appearance_controls;
 mod backup_retention;
 mod cleanup_panel;
@@ -3948,7 +3951,7 @@ impl Workspace {
             if self.page == Page::Cleanup {
                 self.manual_hold.leave();
             }
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             if self.page == Page::Tools {
                 self.app_inventory.clear();
             }
@@ -4707,10 +4710,20 @@ impl Render for Workspace {
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", windows))]
                 {
                     body = body.child(app_inventory::render(self, p, cx));
+                }
+                #[cfg(target_os = "linux")]
+                {
                     body = body.child(package_inventory::render(self, p, cx));
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    body = body.child(panel(p).child(heading("Apps", p)).child(label(
+                        "App inventory is not yet available on macOS.",
+                        p.muted,
+                    )));
                 }
                 body = body.child(
                     panel(p)

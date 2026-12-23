@@ -77,7 +77,13 @@ impl Page {
             Self::Compare => "See how two folders differ without changing either.",
             Self::Health => "See your drives and their reported health.",
             Self::Tools => {
-                "Review desktop apps and installed packages on Linux, and find optional tools."
+                if cfg!(target_os = "linux") {
+                    "Review desktop apps and installed packages, and find optional tools."
+                } else if cfg!(windows) {
+                    "Review installed-program registry metadata and find optional tools."
+                } else {
+                    "Find optional tools."
+                }
             }
             Self::Remote => "Add an SSH server and browse its files without changing them.",
             Self::Organizer => "Preview numbered names for selected files without changing them.",
@@ -302,7 +308,7 @@ pub struct Workspace {
     pub tools: Vec<providers::Provider>,
     #[cfg(target_os = "linux")]
     pub package_inventory: crate::view::package_inventory::State,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", windows))]
     pub app_inventory: crate::view::app_inventory::State,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
@@ -478,7 +484,7 @@ impl Workspace {
             tools: providers::discover(),
             #[cfg(target_os = "linux")]
             package_inventory: Default::default(),
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", windows))]
             app_inventory: Default::default(),
             health_result: None,
             health_pending: false,
