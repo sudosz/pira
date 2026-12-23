@@ -243,6 +243,14 @@ fn check_extra(mut bytes: &[u8], concerns: &mut Vec<Concern>) -> io::Result<()> 
 
 #[cfg(any(target_os = "linux", test))]
 fn inspect_directory(reader: &mut (impl Read + Seek), length: u64) -> io::Result<Report> {
+    inspect_directory_raw(reader, length).map(|(report, _)| report)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn inspect_directory_raw(
+    reader: &mut (impl Read + Seek),
+    length: u64,
+) -> io::Result<(Report, Vec<u8>)> {
     if length < 22 {
         return Err(invalid("ZIP end record is absent"));
     }
@@ -487,7 +495,7 @@ fn inspect_directory(reader: &mut (impl Read + Seek), length: u64) -> io::Result
         .iter()
         .filter(|row| !row.concerns.is_empty())
         .count();
-    Ok(report)
+    Ok((report, directory))
 }
 
 /// Desktop preview is deliberately limited to explicit indexed .zip files.
@@ -537,10 +545,29 @@ pub fn inspect(path: &Path) -> io::Result<Report> {
 
 #[cfg(target_os = "linux")]
 fn inspect_linux(path: &Path, indexed: Option<&crate::scan::Entry>) -> io::Result<Report> {
+    with_pinned_linux(path, indexed, |file, length, _, _| {
+        inspect_directory(file, length)
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn with_pinned_linux<T>(
+    path: &Path,
+    indexed: Option<&crate::scan::Entry>,
+    operation: impl FnOnce(
+        &mut std::fs::File,
+        u64,
+        &str,
+        &dyn Fn(&std::fs::File) -> io::Result<()>,
+    ) -> io::Result<T>,
+) -> io::Result<T> {
     use rustix::fs::{self, CWD, Mode, OFlags, ResolveFlags};
     use std::{
         fs::File,
-        os::{fd::AsRawFd, unix::fs::MetadataExt},
+        os::{
+            fd::AsRawFd,
+            unix::{ffi::OsStrExt, fs::MetadataExt},
+        },
         path::{Component, PathBuf},
     };
     let absolute: PathBuf = if path.is_absolute() {
@@ -626,10 +653,20 @@ fn inspect_linux(path: &Path, indexed: Option<&crate::scan::Entry>) -> io::Resul
             "Current archive metadata differs from the live scan",
         ));
     }
-    let result = inspect_directory(&mut file, before.2)?;
-    if stamp(&file)? != before || stamp(&anchor()?)? != before {
-        return Err(invalid("Archive changed during inspection"));
-    }
+    let validate = |file: &File| {
+        if stamp(file)? != before || stamp(&anchor()?)? != before {
+            return Err(invalid("Archive changed during inspection"));
+        }
+        Ok(())
+    };
+    let mut identity = blake3::Hasher::new();
+    identity.update(b"pira-archive-descriptor-v1");
+    identity.update(&(absolute.as_os_str().as_bytes().len() as u64).to_le_bytes());
+    identity.update(absolute.as_os_str().as_bytes());
+    identity.update(&serde_json::to_vec(&before).map_err(io::Error::other)?);
+    let identity = identity.finalize().to_hex();
+    let result = operation(&mut file, before.2, &identity, &validate)?;
+    validate(&file)?;
     Ok(result)
 }
 
@@ -640,6 +677,11 @@ pub fn inspect(_: &Path) -> io::Result<Report> {
         "Pinned ZIP metadata inspection is currently available on Linux only",
     ))
 }
+
+#[cfg(target_os = "linux")]
+mod verification;
+#[cfg(target_os = "linux")]
+pub use verification::{Verification, verify};
 
 #[cfg(test)]
 mod tests {

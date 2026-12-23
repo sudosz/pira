@@ -147,6 +147,31 @@ prints a JSON comparison and exits nonzero if the digests differ. This reads
 the selected file without creating sidecars; it does not authenticate the
 source of a digest.
 
+### Verify one ZIP member without extraction (Linux)
+
+First inspect the ZIP metadata to identify a zero-based member index. Review
+the selected member and its exact local header and range before reading its
+payload:
+
+~~~sh
+pira archive-inspect ./archive.zip
+pira archive-verify ./archive.zip --member 0
+pira archive-verify ./archive.zip --member 0 --approve APPROVAL_FROM_REVIEW
+~~~
+
+The review reads bounded central metadata and local headers, not member
+payloads. The approval binds the selected index, exact metadata, path and
+current file descriptor stamp. A changed selection or replacement archive
+requires a new review. The approved check reads just the selected member,
+streams stored or raw Deflate data and compares declared CRC32 and
+uncompressed length. It caps compressed input at 64 MiB and uncompressed
+output at 128 MiB and refuses trailing Deflate input, unexpected sizes or
+ambiguous archive structure. The strict verifier refuses extra metadata,
+comments, descriptors, encrypted/ZIP64 records, links, unknown or unsafe
+names, and noncontiguous or overlapping local extents. CRC32 is not a signature
+or a cryptographic integrity proof; this does not verify other members or
+authorize extraction. No files are written.
+
 ### Check a set of files against a manifest (Linux)
 
 Create a versioned JSON checksum manifest for 1–64 explicitly named files,

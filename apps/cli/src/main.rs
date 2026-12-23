@@ -87,6 +87,14 @@ enum Command {
     LiveVolumeRoot { drive: String },
     /// Inspect bounded ZIP32 central-directory metadata, without extracting (Linux).
     ArchiveInspect { file: PathBuf },
+    /// Review one ZIP32 member, then verify its CRC32 with exact approval (Linux).
+    ArchiveVerify {
+        file: PathBuf,
+        #[arg(long)]
+        member: usize,
+        #[arg(long)]
+        approve: Option<String>,
+    },
 
     /// Compute or compare a digest for one local regular file without writing.
     Checksum {
@@ -846,6 +854,27 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         #[cfg(windows)]
         Command::LiveVolumeRoot { drive } => {
             serde_json::to_value(pira_core::windows_live_browse::first_page(&drive)?)?
+        }
+        Command::ArchiveVerify {
+            file,
+            member,
+            approve,
+        } => {
+            #[cfg(target_os = "linux")]
+            {
+                let result = pira_core::zip_inventory::verify(&file, member, approve.as_deref())?;
+                complete = result.member_verified != Some(false);
+                serde_json::to_value(result)?
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (file, member, approve);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "Pinned ZIP member verification is Linux only",
+                )
+                .into());
+            }
         }
         Command::ArchiveInspect { file } => {
             serde_json::to_value(pira_core::zip_inventory::inspect(&file)?)?

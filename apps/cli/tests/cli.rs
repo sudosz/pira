@@ -2786,6 +2786,61 @@ fn cli_archive_inspect_is_metadata_only_and_refuses_unsupported_archives() {
     assert_eq!(result["extraction_authorized"], false);
     assert_eq!(result["integrity_verified"], false);
     assert_eq!(fs::read(&archive).unwrap(), bytes);
+    let review = json(run(&["archive-verify", path(&archive), "--member", "0"]));
+    assert_eq!(review["mode"], "zip32_single_member_review");
+    assert_eq!(review["payload_read"], false);
+    assert_eq!(review["member_verified"], serde_json::Value::Null);
+    assert_eq!(review["declared_crc32"], "352441c2");
+    let approval = review["approval"].as_str().unwrap();
+    let verified = json(run(&[
+        "archive-verify",
+        path(&archive),
+        "--member",
+        "0",
+        "--approve",
+        approval,
+    ]));
+    assert_eq!(verified["member_verified"], true);
+    assert_eq!(verified["actual_uncompressed_bytes"], 3);
+    assert_eq!(verified["actual_crc32"], "352441c2");
+    assert_eq!(verified["archive_integrity_verified"], false);
+    assert_eq!(verified["extraction_authorized"], false);
+    let bad = run(&[
+        "archive-verify",
+        path(&archive),
+        "--member",
+        "0",
+        "--approve",
+        "wrong",
+    ]);
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    let corrupt = dir.path().join("corrupt.zip");
+    let mut corrupted = bytes.clone();
+    corrupted[30 + name.len()] ^= 1;
+    fs::write(&corrupt, &corrupted).unwrap();
+    let stale = run(&[
+        "archive-verify",
+        path(&corrupt),
+        "--member",
+        "0",
+        "--approve",
+        approval,
+    ]);
+    assert!(!stale.status.success() && stale.stdout.is_empty());
+    let review = json(run(&["archive-verify", path(&corrupt), "--member", "0"]));
+    let mismatch = run(&[
+        "archive-verify",
+        path(&corrupt),
+        "--member",
+        "0",
+        "--approve",
+        review["approval"].as_str().unwrap(),
+    ]);
+    assert!(!mismatch.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&mismatch.stdout).unwrap();
+    assert_eq!(report["member_verified"], false);
+    assert_eq!(report["payload_read"], true);
+    assert_eq!(fs::read(&corrupt).unwrap(), corrupted);
     let unsupported = dir.path().join("unsupported.zip");
     let mut malformed = bytes;
     malformed.push(1);
