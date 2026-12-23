@@ -60,10 +60,10 @@ fn transfer_path_label(path: &Path) -> String {
 fn shell_selection(args: impl Iterator<Item = OsString>) -> Result<Vec<PathBuf>, &'static str> {
     let paths: Vec<_> = args.take(MAX_FILES + 1).map(PathBuf::from).collect();
     if paths.len() > MAX_FILES {
-        return Err("Select no more than 256 files.");
+        return Err("Select no more than 256 files or folders.");
     }
     if paths.iter().any(|path| !path.is_absolute()) {
-        return Err("Supply absolute file paths.");
+        return Err("Supply absolute file or folder paths.");
     }
     Ok(paths)
 }
@@ -72,7 +72,7 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) {
     let files = match shell_selection(args) {
         Ok(files) => files,
         Err(error) => {
-            eprintln!("{error} Usage: pira-desktop --transfer [FILE ...]");
+            eprintln!("{error} Usage: pira-desktop --transfer [SOURCE ...]");
             std::process::exit(2);
         }
     };

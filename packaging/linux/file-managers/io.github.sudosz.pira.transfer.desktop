@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Service
 Name=Pira Transfer
-MimeType=application/octet-stream;
+MimeType=application/octet-stream;inode/directory;
 Actions=PiraTransfer;
 X-KDE-Protocol=file
 X-KDE-MaxNumberOfUrls=256

@@ -1,7 +1,7 @@
 # File-manager menus for Pira Transfer
 
 These optional Linux actions open Pira's transfer review with the selected local
-paths (up to 256 regular files in this version). They do not start a copy,
+paths (up to 256 files or folders). They do not start a copy,
 choose a destination, change clipboard behavior,
 or replace the file manager's normal Copy/Paste. Use a Pira desktop build that
 supports `pira-desktop --transfer [SOURCE ...]`, and make sure `pira-desktop` is
@@ -61,10 +61,10 @@ action, remove only the script you added. See [GNOME's file manager documentatio
 In **Edit → Configure custom actions**, add an action named **Copy with Pira…**
 with the command `pira-desktop --transfer %F`. Leave `%F` unquoted and on its
 own. Set the file pattern to `*` and enable the appearance conditions for the
-regular file types you want to send to Pira. Leave directories disabled. Remove the action from the same
+regular file types and directories you want to send to Pira. Remove the action from the same
 dialog to opt out. See [Thunar's custom action documentation](https://docs.xfce.org/xfce/thunar/custom-actions).
 
-In each case the review window and its own validation determine which of the
+Mixed file/folder menu visibility can depend on the file-manager version; the action forwards one argument per selected path. No action is installed automatically. In each case the review window and its own validation determine which of the
 selected items can be copied; menu visibility does not promise that every item
 type is supported.
 

@@ -68,7 +68,7 @@ class TransferMenus(unittest.TestCase):
         entry = menu["Desktop Entry"]
         self.assertEqual(entry["Type"], "Service")
         self.assertEqual(entry["X-KDE-Protocol"], "file")
-        self.assertEqual(entry["MimeType"], "application/octet-stream;")
+        self.assertEqual(entry["MimeType"], "application/octet-stream;inode/directory;")
         self.assertEqual(entry["Actions"], "PiraTransfer;")
         action = menu["Desktop Action PiraTransfer"]
         self.assertEqual(action["Exec"], "pira-desktop --transfer %F")
@@ -91,6 +91,9 @@ class TransferMenus(unittest.TestCase):
         for source in sources:
             with open(source, "xb"):
                 pass
+        folder = os.fsencode(self.root) + b"/mixed folder"
+        os.mkdir(folder)
+        sources.append(folder)
         subprocess.run(
             [shutil.which("gio"), "launch", str(fixture), *sources],
             env=self.env,
