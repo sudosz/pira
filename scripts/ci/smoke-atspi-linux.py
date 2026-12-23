@@ -796,6 +796,25 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: current("Overview"), "the current Overview button")
     click(wait(lambda: find("Files"), "the Files button"))
     wait(lambda: current("Files"), "Files becoming the current section")
+    def file_order():
+        names = []
+        for node in tree(app()):
+            name = (node.get_name() or "").replace("\u2066", "").replace("\u2069", "")
+            if node.get_role() == Atspi.Role.PUSH_BUTTON and name in (
+                "Select read-only.txt", "Select small-sort.txt"
+            ):
+                names.append(name.removeprefix("Select "))
+        return names
+    sort_button = wait(lambda: find("Sort by LOGICAL SIZE: descending"), "named descending size header")
+    assert sort_button.get_role() == Atspi.Role.PUSH_BUTTON
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "initial largest-first rows")
+    click(sort_button)
+    ascending = wait(lambda: find("Sort by LOGICAL SIZE: ascending"), "ascending sort after AT-SPI action")
+    wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "actual smallest-first rows")
+    assert ascending.get_state_set().contains(Atspi.StateType.FOCUSED), "Sort lost keyboard focus"
+    send_key("Return")
+    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "descending sort from keyboard")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "actual largest-first rows")
     click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
     dialog = wait(lambda: find("Go to section"), "the Go to dialog")
     click(wait(lambda: find("Overview", under=dialog), "Overview inside the Go to dialog"))
@@ -1105,6 +1124,7 @@ def main():
                 stream.truncate(size)
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
+        (fixture / "small-sort.txt").write_bytes(b"a")
     expected = fixture_state(fixture)
     observed_atimes = {}
     if args.live_browse or args.catalog:
