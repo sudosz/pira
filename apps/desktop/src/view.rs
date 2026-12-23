@@ -5029,7 +5029,10 @@ impl Render for Workspace {
                             "Stop check",
                             p,
                             false,
-                            |this, _, _, cx| {
+                            |this, _, window, cx| {
+                                // The stop control disappears while the worker settles.
+                                // Keep navigation shortcuts in the workspace focus scope.
+                                window.focus(&this.focus, cx);
                                 this.leave_optional_tools();
                                 cx.notify();
                             },
@@ -5046,7 +5049,12 @@ impl Render for Workspace {
                         },
                         p,
                         false,
-                        |this, _, _, cx| this.check_optional_tools(cx),
+                        |this, _, window, cx| {
+                            // The action is replaced by a progress row. Move focus
+                            // before that render so Ctrl+K remains available.
+                            window.focus(&this.focus, cx);
+                            this.check_optional_tools(cx);
+                        },
                         cx,
                     )));
                 }
