@@ -302,6 +302,23 @@ def drive(binary, stage):
             assert not sentinel.exists()
             time.sleep(.35)
             assert reads.drain() == set(), "Leaving/reopening Tools automatically opened descriptors"
+            # Accessibility activation must not depend on a pointer at the
+            # sidebar's clipped row center (e.g. a compact desktop session).
+            navigate("Overview", "Overview")
+            wait(lambda: find("Scan a folder", Atspi.Role.PUSH_BUTTON), "Overview before compact navigation")
+            run("xdotool", "windowsize", "--sync", window, "880", "550")
+            def tools_node():
+                nodes = find("Tools", Atspi.Role.PUSH_BUTTON)
+                return nodes[0] if len(nodes) == 1 else None
+            tools = wait(tools_node, "compact Tools sidebar action")
+            action = tools.get_action_iface()
+            indexes = [i for i in range(action.get_n_actions())
+                       if action.get_action_name(i).lower() in ("click", "press", "activate")]
+            assert len(indexes) == 1, "Expected one accessible Tools activation action"
+            assert action.do_action(indexes[0]), "AT-SPI Tools activation failed"
+            wait(idle, "compact accessibility activation reaches Tools without reading apps")
+            time.sleep(.35)
+            assert reads.drain() == set(), "Accessible navigation opened metadata without request"
             check_fixture(stage, before, final=True)
             print("Native Apps inventory: no reads at launch/entry; explicit query and refresh "
                   "read exact direct descriptors only, duplicate IDs scoped, Hidden/NoDisplay "
