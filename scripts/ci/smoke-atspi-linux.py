@@ -815,6 +815,15 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     send_key("Return")
     wait(lambda: find("Sort by LOGICAL SIZE: descending"), "descending sort from keyboard")
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "actual largest-first rows")
+    modified = wait(lambda: find("Sort by MODIFIED: not sorted"), "indexed modified column on wide layout")
+    click(modified)
+    wait(lambda: find("Sort by MODIFIED: descending"), "newest-first state")
+    wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "newest-first indexed rows")
+    wait(lambda: find("Indexed modified time: 2001-09-09 01:46 UTC"), "exact earlier indexed time")
+    wait(lambda: find("Indexed modified time: 2023-11-14 22:13 UTC"), "exact later indexed time")
+    send_key("Return")
+    wait(lambda: find("Sort by MODIFIED: ascending"), "oldest-first state")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "oldest-first indexed rows")
     click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
     dialog = wait(lambda: find("Go to section"), "the Go to dialog")
     click(wait(lambda: find("Overview", under=dialog), "Overview inside the Go to dialog"))
@@ -1125,6 +1134,8 @@ def main():
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
         (fixture / "small-sort.txt").write_bytes(b"a")
+        os.utime(fixture / "read-only.txt", (1000000000, 1000000000))
+        os.utime(fixture / "small-sort.txt", (1700000000, 1700000000))
     expected = fixture_state(fixture)
     observed_atimes = {}
     if args.live_browse or args.catalog:
