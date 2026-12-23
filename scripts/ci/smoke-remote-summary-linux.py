@@ -152,8 +152,8 @@ def inside(binary, stage):
             click("Folder summary")
             wait(lambda: find("1 folder · 2 files · 0 unknown sizes",Atspi.Role.STATUS_BAR),"summary counts")
             wait(lambda: find("Known logical size: 10 B",Atspi.Role.STATUS_BAR),"exact sum")
-            wait(lambda: find("Document: 1 file, known size 6 B, 0 unknown sizes",Atspi.Role.GROUP),"document hint")
-            wait(lambda: find("Image: 1 file, known size 4 B, 0 unknown sizes",Atspi.Role.GROUP),"image hint")
+            wait(lambda: find("Document: 1 file, known size 6 B, 0 unknown sizes",Atspi.Role.PANEL),"document hint")
+            wait(lambda: find("Image: 1 file, known size 4 B, 0 unknown sizes",Atspi.Role.PANEL),"image hint")
             assert calls()==["request"], "Opening summary reconnected"
             click("Hide folder summary")
             wait(lambda: find("Folder summary",Atspi.Role.PUSH_BUTTON),"summary dismissed")

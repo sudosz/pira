@@ -271,7 +271,7 @@ def drive(binary, stage):
             navigate("Apps", "Tools")
             wait(idle, "explicit Apps and Packages controls with no automatic inventory")
             wait(lambda: find("Check optional tools", Atspi.Role.PUSH_BUTTON), "explicit optional tool check")
-            assert not find("PATH candidate: restic", Atspi.Role.GROUP), "PATH candidates surfaced before request"
+            assert not find("PATH candidate: restic", Atspi.Role.PANEL), "PATH candidates surfaced before request"
             time.sleep(.35)
             assert reads.drain() == set(), "Launcher metadata opened before explicit request"
             check_fixture(stage, before)
@@ -289,7 +289,7 @@ def drive(binary, stage):
 
             click("Check optional tools")
             wait(lambda: find("Refresh tool check", Atspi.Role.PUSH_BUTTON), "metadata check completed")
-            observed = wait(lambda: find("PATH candidate: restic", Atspi.Role.GROUP), "synthetic PATH candidate")
+            observed = wait(lambda: find("PATH candidate: restic", Atspi.Role.PANEL), "synthetic PATH candidate")
             assert len(observed) == 1 and str(candidate) in observed[0].get_description()
             assert not sentinel.exists(), "Pira executed the optional tool"
             assert reads.drain() == set(), "Tool metadata check opened app descriptors"
@@ -298,7 +298,7 @@ def drive(binary, stage):
             navigate("Apps", "Tools")
             wait(idle, "leaving Tools clears inventory; package action preserved")
             wait(lambda: find("Check optional tools", Atspi.Role.PUSH_BUTTON), "optional tool results cleared on leave")
-            assert not find("PATH candidate: restic", Atspi.Role.GROUP)
+            assert not find("PATH candidate: restic", Atspi.Role.PANEL)
             assert not sentinel.exists()
             time.sleep(.35)
             assert reads.drain() == set(), "Leaving/reopening Tools automatically opened descriptors"

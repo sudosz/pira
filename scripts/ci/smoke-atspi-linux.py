@@ -504,39 +504,6 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         assert_live_controls()
         print("Live Files name filter: explicit Ctrl+F, refresh preserved query, clear, dotfile toggle, name order and no-match recovery.")
 
-        # Pagination holds the original directory stream, rather than repeatedly
-        # walking the directory or claiming the first 256 names are complete.
-        big = fixture / "many entries"
-        click(wait(lambda: find("Open folder \u2066many entries\u2069"), "large direct folder"))
-        first_page = "Page 1 · 256 of 256 loaded entries · more in this folder"
-        last_page = "Page 2 · 1 of 1 loaded entries · last page"
-        wait(lambda: find(first_page), "explicit partial page")
-        click(wait(lambda: find("Next page"), "next direct page"))
-        wait(lambda: find(last_page), "exact last page")
-        assert not find("Next page"), "page offered after final entry"
-        click(wait(lambda: nav_button("Refresh from start"), "restart paging"))
-        wait(lambda: find(first_page), "first page restored")
-        marker = big / "new-entry"
-        marker.touch()
-        try:
-            click(wait(lambda: find("Next page"), "attempt stale continuation"))
-            wait(lambda: find("Could not read the next page. Refresh from start to reload this folder."),
-                 "detected mutated directory")
-            assert find(first_page), "stale continuation replaced existing page"
-            assert not find("Next page"), "stale cursor remained usable"
-        finally:
-            marker.unlink()
-        click(wait(lambda: nav_button("Refresh from start"), "recover after change"))
-        wait(lambda: find(first_page), "fresh page after directory changed")
-        send_key("alt+Up")
-        wait(lambda: find("7 of 7 entries"), "return to selected root")
-        # Up adds a normal history step; return to a clean chosen-root traversal
-        # before the independent history assertions below.
-        click(wait(lambda: find("Back to indexed files" if live_browse_indexed else "Back to Files"),
-                   "leave completed pagination test"))
-        click(wait(lambda: find(browse_label), "reopen fresh live folder"))
-        wait(lambda: find("7 of 7 entries"), "fresh root")
-        print("Live Files pagination: exact 256+1 entries, no next on final page, directory change rejected, refresh recovery.")
         copy_path(file)
         assert not any(nav_button(command) for command in ("Back", "Forward", "Up"))
         click(wait(lambda: find(f"Open folder \u2066{name}\u2069"), "actionable subfolder row"))
@@ -618,6 +585,33 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: target("Copy path", file.name), "back at the chosen root with Alt+Up")
         assert not nav_button("Up"), "Up was offered beyond the chosen root"
         assert_live_controls()
+        # Pagination holds the original directory stream, rather than repeatedly
+        # walking the directory or claiming the first 256 names are complete.
+        big = fixture / "many entries"
+        click(wait(lambda: find("Open folder \u2066many entries\u2069"), "large direct folder"))
+        first_page = "Page 1 · 256 of 256 loaded entries · more in this folder"
+        last_page = "Page 2 · 1 of 1 loaded entries · last page"
+        wait(lambda: find(first_page), "explicit partial page")
+        click(wait(lambda: find("Next page"), "next direct page"))
+        wait(lambda: find(last_page), "exact last page")
+        assert not find("Next page"), "page offered after final entry"
+        click(wait(lambda: nav_button("Refresh from start"), "restart paging"))
+        wait(lambda: find(first_page), "first page restored")
+        marker = big / "new-entry"
+        marker.touch()
+        try:
+            click(wait(lambda: find("Next page"), "attempt stale continuation"))
+            wait(lambda: find("Could not read the next page. Refresh from start to reload this folder."),
+                 "detected mutated directory")
+            assert find(first_page), "stale continuation replaced existing page"
+            assert not find("Next page"), "stale cursor remained usable"
+        finally:
+            marker.unlink()
+        click(wait(lambda: nav_button("Refresh from start"), "recover after change"))
+        wait(lambda: find(first_page), "fresh page after directory changed")
+        send_key("alt+Up")
+        wait(lambda: find("7 of 7 entries"), "return to selected root")
+        print("Live Files pagination: exact 256+1 entries, no next on final page, directory change rejected, refresh recovery.")
         back = "Back to indexed files" if live_browse_indexed else "Back to Files"
         click(wait(lambda: find(back), "return to the Files view"))
         return_control = "Rescan" if live_browse_indexed else "Browse without scanning"

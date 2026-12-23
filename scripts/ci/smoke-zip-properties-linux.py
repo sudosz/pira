@@ -226,11 +226,13 @@ def drive(binary, stage):
             wait(lambda: page(first,second,"Members 1–4 of 6"), "exact first page of archive metadata")
             assert reads.drain() == {archive}, "Explicit archive inspection did not read selected archive"
             unchanged(archive, before)
-            # Inspect returns focus to Close; reverse-tab reaches the only
-            # page action. Then real pointer activation proves pagination.
+            # Inspect returns focus to Close; reverse-tab traverses the two
+            # checksum controls and then the archive page action. Then real
+            # pointer activation proves pagination.
             wait(lambda: focused("Close"), "Close retains focus after explicit inspection")
-            run("xdotool", "key", "shift+Tab")
-            wait(lambda: focused("Next members"), "keyboard reaches Next members")
+            for name in ("Calculate BLAKE3", "Calculate SHA-256", "Next members"):
+                run("xdotool", "key", "shift+Tab")
+                wait(lambda: focused(name), "keyboard reaches " + name)
             click("Next members", modal=True)
             wait(lambda: page(second,first,"Members 5–6 of 6"), "exact second page including raw hex")
             wait(lambda: focused("Previous members"), "focus moves to available page action")
