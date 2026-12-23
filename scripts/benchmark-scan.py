@@ -12,6 +12,7 @@ All generated files are automatically removed; no real user paths are scanned.
 """
 import argparse
 import json
+import itertools
 import math
 import os
 import platform
@@ -34,7 +35,7 @@ def scan(binary, root, *extra):
     return json.loads(subprocess.check_output(command))
 
 
-def verify_semantics(binaries, workspace):
+def verify_semantics(binaries, workspace, summary_binary=None):
     root = workspace / "correctness"
     root.mkdir()
     outside = workspace / "outside"
@@ -71,6 +72,8 @@ def verify_semantics(binaries, workspace):
             assert rejected.returncode != 0 and b"incomplete inventories" in rejected.stderr
             symlink_root = subprocess.run([binary, "scan", root / "other-folder"], capture_output=True)
             assert symlink_root.returncode != 0
+        if summary_binary:
+            assert_summary_matches(scan(summary_binary, root), scan(summary_binary, root, "--summary"))
     finally:
         blocked.chmod(0o700)
 
@@ -86,16 +89,37 @@ def generate(root, files, extensions, reserve_bytes):
         file_with_size(directory / f"file-{i:07d}{extensions[i % len(extensions)]}", i % 4096 + 1)
 
 
-def measure(binary, root, result_file):
+def measure(binary, root, result_file, *extra):
     start = time.perf_counter()
     subprocess.run(
-        ["/usr/bin/time", "-f", "%M %U %S", "-o", result_file, binary, "scan", root],
+        ["/usr/bin/time", "-f", "%M %U %S", "-o", result_file, binary, "scan", root, *extra],
         check=True,
         stdout=subprocess.DEVNULL,
     )
     sec = time.perf_counter() - start
     peak, user, system = result_file.read_text().split()
     return {"seconds": sec, "peak_rss_kib": int(peak), "user_seconds": float(user), "system_seconds": float(system)}
+
+
+def assert_summary_matches(full, summary):
+    assert summary["mode"] == "logical_summary" and summary["allocated_bytes"] is None
+    assert summary["files"] == len(full["files"])
+    for field in ("root", "directories", "logical_bytes", "category_bytes", "skipped_links",
+                  "excluded_directories", "errors", "error_count", "cancelled", "truncated"):
+        assert summary[field] == full[field], field
+
+
+def verify_fixture(binary, against, root, files, summary_lane):
+    primary = scan(binary, root)
+    assert len(primary["files"]) == files and not primary["truncated"]
+    assert not primary["cancelled"] and not primary["errors"]
+    if against:
+        baseline = scan(against, root)
+        for report in (primary, baseline):
+            report["files"].sort(key=lambda entry: entry["path"])
+        assert primary == baseline, "full inventory differs between binaries"
+    if summary_lane:
+        assert_summary_matches(primary, scan(binary, root, "--summary"))
 
 
 def summarize(samples, files):
@@ -115,6 +139,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Pira CLI build (prefer release)")
     parser.add_argument("--against", type=Path, help="optional second CLI; measurements alternate on the same fixture")
+    parser.add_argument("--summary-lane", action="store_true", help="also measure primary logical-only summary; not equivalent to full inventory output")
     parser.add_argument("--files", type=int, default=10000, help="files per fixture; max 1000000")
     parser.add_argument("--runs", type=int, default=7, help="measured warm runs per fixture and binary")
     parser.add_argument("--scratch", type=Path, default=None, help="parent directory for isolated fixture; defaults to the OS temp directory")
@@ -143,27 +168,33 @@ def main():
         cpu = next((s.partition(":")[2].strip() for s in Path("/proc/cpuinfo").read_text().splitlines() if s.startswith("model name")), None)
         report = {
             "host": {"os": platform.platform(), "cpu": cpu, "available_cpu_count": len(os.sched_getaffinity(0)), "filesystem_stat_type": filesystem},
-            "method": "pre-warmed synthetic sparse fixture; timed full scan CLI with JSON sent to /dev/null",
+            "method": "pre-warmed synthetic sparse fixture; timed CLI with JSON sent to /dev/null; primary_summary is logical-only when enabled",
             "files_per_fixture": args.files,
             "directories_per_fixture_excluding_root": math.ceil(args.files / 128) + math.ceil(args.files / 16384),
             "runs_per_binary": args.runs,
             "binaries": {name: subprocess.check_output([binary, "--version"], text=True).strip() for name, binary in binaries.items()},
             "fixtures": {},
         }
-        verify_semantics(binaries.values(), work)
+        verify_semantics(binaries.values(), work, binaries["primary"] if args.summary_lane else None)
+        report["summary_lane"] = args.summary_lane
+
         report["semantics"] = "static directory/file/dangling symlink skips, hardlink accounting, mixed-case categories, permission-denied errors, truncation, and rejection of incomplete comparison"
         for name, extensions in (("mixed_extensions", MIXED), ("uniform_unknown_extension", (".unknown",))):
             with tempfile.TemporaryDirectory(prefix="fixture-", dir=work) as fixture:
                 root = Path(fixture)
                 generate(root, args.files, extensions, reserve_bytes)
                 usage = work / "time-output"
-                samples = {name: [] for name in binaries}
-                order = list(binaries.items())
-                for _, binary in order:
-                    measure(binary, root, usage)  # warm-up, not reported
+                verify_fixture(binaries["primary"], binaries.get("against"), root, args.files, args.summary_lane)
+                lanes = [(key, binary, ()) for key, binary in binaries.items()]
+                if args.summary_lane:
+                    lanes.append(("primary_summary", binaries["primary"], ("--summary",)))
+                samples = {key: [] for key, _, _ in lanes}
+                orders = list(itertools.permutations(lanes))
+                for _, binary, flags in lanes:
+                    measure(binary, root, usage, *flags)  # warm-up, not reported
                 for repeat in range(args.runs):
-                    for key, binary in order if repeat % 2 == 0 else reversed(order):
-                        samples[key].append(measure(binary, root, usage))
+                    for key, binary, flags in orders[repeat % len(orders)]:
+                        samples[key].append(measure(binary, root, usage, *flags))
                 report["fixtures"][name] = {name: summarize(values, args.files) for name, values in samples.items()}
         print(json.dumps(report, indent=2))
 

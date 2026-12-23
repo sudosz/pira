@@ -7,7 +7,7 @@ cargo build --release --locked -p pira-cli
 python3 scripts/benchmark-scan.py target/release/pira --files 100000 --runs 9
 ```
 
-For a lower-memory logical-only result (file count, logical bytes, per-category totals and traversal coverage), use `pira scan /path/to/folder --summary`. This does not retain per-file rows or calculate physical allocation; `allocated_bytes` is explicitly null. The script below benchmarks the full inventory, not this smaller summary.
+For a lower-memory logical-only result (file count, logical bytes, per-category totals and traversal coverage), use `pira scan /path/to/folder --summary`. This does not retain per-file rows or calculate physical allocation; `allocated_bytes` is explicitly null. The benchmark defaults to the full inventory; pass `--summary-lane` to also measure the smaller logical-only workload. It verifies matching logical totals and coverage before timing; the summary measurement is not a like-for-like full-inventory speedup.
 
 The script checks mixed-case categorization, static symlink skipping, hardlink accounting, denied-directory reporting, entry limits, and refusal to compare an incomplete inventory. It reports per-run wall time, process CPU times and peak RSS as JSON. For an A/B on one host, pass another release CLI with `--against`. Do not run the permission case as root.
 
