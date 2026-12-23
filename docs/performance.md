@@ -33,3 +33,23 @@ measures a reviewed batch and also reports preview latency separately. Its
 execution measurement includes process launch, fresh review, and per-file
 readback verification. Both are warm-cache, same-volume measurements, not
 raw disk throughput or comparisons against other applications.
+
+## Measuring a catalog refresh
+
+Use the real release CLIs with a fresh synthetic SQLite store for each run.
+
+```sh
+python3 scripts/benchmark-catalog.py /path/to/new/pira --against /path/to/old/pira --scratch /path/to/scratch --files 200000 --runs 3
+```
+
+The benchmark checks identical sorted path/category/size records rather than comparing different results. It records process wall time, Linux peak RSS and SQLite database bytes, with a 1 GiB scratch reserve.
+
+In a same-host, Linux 6.18.64 x86-64 tmpfs fixture (200,000 files, 1,280,000 logical bytes, three alternating pairs), independently verified optimized CLI archives at `10fba72` (collected scan) and `8efcaef` (streaming metadata) produced identical row digests.
+
+| Median | Collected scan | Streaming metadata, initial implementation |
+| --- | ---: | ---: |
+| Refresh wall time | 0.931 s | 0.824 s |
+| Peak RSS | 44.24 MiB | 16.04 MiB |
+| Final SQLite database | 33.92 MiB | 60.03 MiB |
+
+[Raw paired results](benchmarks/catalog-streaming-200k.json). The initial streaming variant lowered measured peak RSS by 63.7% on this fixture, but produced a 77% larger database from random B-tree insertion. That is a storage regression, not a blanket improvement. The subsequent implementation stages rows in SQLite and builds ordered, compact indexes in bulk with cancellation; its optimized binary still needs an equivalent rerun. These are metadata operations in RAM-backed scratch, not a claim about physical-disk speed, cold-cache behavior or a desktop memory budget.

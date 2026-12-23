@@ -1,0 +1,87 @@
+{
+  "files": 200000,
+  "logical_bytes": 1280000,
+  "runs": 3,
+  "kernel": "6.18.64",
+  "architecture": "x86_64",
+  "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+  "records": [
+    {
+      "seconds": 1.061147,
+      "max_rss_kib": 45300,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 1
+    },
+    {
+      "seconds": 0.903908,
+      "max_rss_kib": 16416,
+      "db_bytes": 62943232,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 1
+    },
+    {
+      "seconds": 0.823664,
+      "max_rss_kib": 16428,
+      "db_bytes": 62943232,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 2
+    },
+    {
+      "seconds": 0.797496,
+      "max_rss_kib": 45268,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 2
+    },
+    {
+      "seconds": 0.931336,
+      "max_rss_kib": 45304,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 3
+    },
+    {
+      "seconds": 0.685235,
+      "max_rss_kib": 16428,
+      "db_bytes": 62943232,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 3
+    }
+  ],
+  "medians": {
+    "baseline": {
+      "seconds": 0.931336,
+      "max_rss_kib": 45300,
+      "db_bytes": 35569664
+    },
+    "candidate": {
+      "seconds": 0.823664,
+      "max_rss_kib": 16428,
+      "db_bytes": 62943232
+    }
+  },
+  "rss_reduction_pct": 63.74,
+  "baseline_revision": "10fba72525b1e4d26f1e4e0771f1e95a73aa1c1a",
+  "candidate_revision": "8efcaef208b73f569aa034b765a8c976f9b1dc0b",
+  "filesystem": "tmpfs",
+  "provenance": "Verified unsigned release CLI in CircleCI job 158 and 161, exact BUILD-INFO and tar SHA-256; 200000 generated files, 400 folders, 3 alternating pairs and fresh index stores on the same cloud computer. Not physical-disk throughput."
+}
