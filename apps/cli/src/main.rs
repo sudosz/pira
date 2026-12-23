@@ -478,6 +478,22 @@ fn parse_category(name: &str) -> Result<Category, String> {
     })
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+enum CatalogOrder {
+    Largest,
+    Smallest,
+    Path,
+}
+impl From<CatalogOrder> for catalog::SearchOrder {
+    fn from(value: CatalogOrder) -> Self {
+        match value {
+            CatalogOrder::Largest => Self::Largest,
+            CatalogOrder::Smallest => Self::Smallest,
+            CatalogOrder::Path => Self::Path,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum CatalogAction {
     /// Rescan a directory and atomically refresh its catalog.
@@ -502,6 +518,15 @@ enum CatalogAction {
         /// Match Persian and Arabic spellings of yeh and kaf without changing file paths.
         #[arg(long)]
         persian: bool,
+        /// Inclusive minimum indexed logical file size, in bytes.
+        #[arg(long)]
+        min_bytes: Option<u64>,
+        /// Inclusive maximum indexed logical file size, in bytes.
+        #[arg(long)]
+        max_bytes: Option<u64>,
+        /// Order the matching rows before applying the limit.
+        #[arg(long, value_enum, default_value = "largest")]
+        sort: CatalogOrder,
     },
 }
 
@@ -1158,16 +1183,24 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 category,
                 limit,
                 persian,
-            } => serde_json::to_value(catalog::search_with_mode(
+                min_bytes,
+                max_bytes,
+                sort,
+            } => serde_json::to_value(catalog::search_with_options(
                 &store,
                 &root,
                 &query,
-                category,
-                limit,
-                if persian {
-                    catalog::SearchMode::Persian
-                } else {
-                    catalog::SearchMode::Literal
+                catalog::SearchOptions {
+                    category,
+                    limit,
+                    min_bytes,
+                    max_bytes,
+                    order: sort.into(),
+                    mode: if persian {
+                        catalog::SearchMode::Persian
+                    } else {
+                        catalog::SearchMode::Literal
+                    },
                 },
             )?)?,
         },

@@ -494,6 +494,38 @@ pub enum SearchMode {
     Persian,
 }
 
+/// Ordering applies before the bounded result limit; ties use the exact path.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum SearchOrder {
+    #[default]
+    Largest,
+    Smallest,
+    Path,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SearchOptions {
+    pub category: Option<Category>,
+    pub limit: u16,
+    pub mode: SearchMode,
+    pub min_bytes: Option<u64>,
+    pub max_bytes: Option<u64>,
+    pub order: SearchOrder,
+}
+
+impl Default for SearchOptions {
+    fn default() -> Self {
+        Self {
+            category: None,
+            limit: 50,
+            mode: SearchMode::Literal,
+            min_bytes: None,
+            max_bytes: None,
+            order: SearchOrder::Largest,
+        }
+    }
+}
+
 pub fn search(
     store: &Path,
     root: &Path,
@@ -512,6 +544,36 @@ pub fn search_with_mode(
     limit: u16,
     mode: SearchMode,
 ) -> io::Result<Results> {
+    search_with_options(
+        store,
+        root,
+        query,
+        SearchOptions {
+            category,
+            limit,
+            mode,
+            ..Default::default()
+        },
+    )
+}
+
+pub fn search_with_options(
+    store: &Path,
+    root: &Path,
+    query: &str,
+    options: SearchOptions,
+) -> io::Result<Results> {
+    let SearchOptions {
+        category,
+        limit,
+        mode,
+        min_bytes,
+        max_bytes,
+        order,
+    } = options;
+    if min_bytes.zip(max_bytes).is_some_and(|(min, max)| min > max) {
+        return Err(invalid("catalog minimum size cannot exceed maximum size"));
+    }
     if !(1..=1000).contains(&limit) || query.len() > 4096 {
         return Err(invalid(
             "catalog limit must be 1–1000 and query at most 4096 bytes",
@@ -554,12 +616,36 @@ pub fn search_with_mode(
     } else {
         "?2 IS NULL"
     };
+    // Sizes are eight-byte, unsigned big-endian BLOBs in both existing schemas.
+    // Compare like-typed values lexicographically; never cast into signed SQLite
+    // INTEGERs (which cannot represent u64::MAX) or rewrite the stored index.
+    let lower = if min_bytes.is_some() {
+        "bytes >= ?4"
+    } else {
+        "?4 IS NULL"
+    };
+    let upper = if max_bytes.is_some() {
+        "bytes <= ?5"
+    } else {
+        "?5 IS NULL"
+    };
+    let ordering = match order {
+        SearchOrder::Largest => "bytes DESC,path ASC",
+        SearchOrder::Smallest => "bytes ASC,path ASC",
+        SearchOrder::Path => "path ASC",
+    };
     let sql = format!(
-        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr({folded},?1)>0) AND {category_sql} ORDER BY bytes DESC,path LIMIT ?3"
+        "SELECT path,category,bytes FROM files WHERE (?1='' OR instr({folded},?1)>0) AND {category_sql} AND {lower} AND {upper} ORDER BY {ordering} LIMIT ?3"
     );
     let mut stmt = tx.prepare(&sql).map_err(database_error)?;
     let mut rows = stmt
-        .query(params![key, category.map(category_text), limit])
+        .query(params![
+            key,
+            category.map(category_text),
+            limit,
+            min_bytes.map(|n| n.to_be_bytes().to_vec()),
+            max_bytes.map(|n| n.to_be_bytes().to_vec())
+        ])
         .map_err(database_error)?;
     let mut matches = Vec::new();
     while let Some(row) = rows.next().map_err(database_error)? {
@@ -660,6 +746,112 @@ mod tests {
         assert!(search(&store, root, "", None, 0).is_err());
         cancel.store(true, Ordering::Relaxed);
         assert!(refresh(&store, root, &normal, false, &cancel).is_err());
+    }
+
+    #[test]
+    fn bounded_size_ranges_and_order_are_exact_unsigned_metadata_only() {
+        let (root, store) = fixture();
+        let root = root.path();
+        for (path, bytes) in [
+            ("a.txt", vec![b'a'; 0]),
+            ("b.txt", vec![b'b'; 9]),
+            ("c.txt", vec![b'c'; 9]),
+            ("d.png", vec![b'd'; 10]),
+        ] {
+            fs::write(root.join(path), bytes).unwrap();
+        }
+        refresh(
+            &store,
+            root,
+            &ScanOptions::default(),
+            false,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        // Synthetic database record exercises the full unsigned representation
+        // without allocating a giant file or opening any indexed content.
+        let (_, _, dbpath) = database_path(&store, root).unwrap();
+        let db = open(&dbpath, true).unwrap();
+        db.execute(
+            "INSERT INTO files(path,folded,category,bytes) VALUES(?1,?2,?3,?4)",
+            params![
+                "huge.txt",
+                "huge.txt",
+                "document",
+                u64::MAX.to_be_bytes().to_vec()
+            ],
+        )
+        .unwrap();
+        drop(db);
+        fs::remove_file(root.join("b.txt")).unwrap();
+        let paths = |opts| {
+            search_with_options(&store, root, "", opts)
+                .unwrap()
+                .matches
+                .into_iter()
+                .map(|hit| hit.relative_path)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(SearchOptions {
+                min_bytes: Some(9),
+                max_bytes: Some(10),
+                category: Some(Category::Document),
+                ..Default::default()
+            }),
+            ["b.txt", "c.txt"]
+        );
+        assert_eq!(
+            paths(SearchOptions {
+                limit: 2,
+                order: SearchOrder::Smallest,
+                ..Default::default()
+            }),
+            ["a.txt", "b.txt"]
+        );
+        assert_eq!(
+            paths(SearchOptions {
+                min_bytes: Some(u64::MAX),
+                ..Default::default()
+            }),
+            ["huge.txt"]
+        );
+        assert_eq!(
+            paths(SearchOptions {
+                max_bytes: Some(0),
+                ..Default::default()
+            }),
+            ["a.txt"]
+        );
+        assert_eq!(
+            paths(SearchOptions {
+                limit: 2,
+                order: SearchOrder::Path,
+                ..Default::default()
+            }),
+            ["a.txt", "b.txt"]
+        );
+        assert_eq!(
+            paths(SearchOptions {
+                limit: 1,
+                ..Default::default()
+            }),
+            ["huge.txt"]
+        );
+        assert!(
+            search_with_options(
+                &store,
+                root,
+                "",
+                SearchOptions {
+                    min_bytes: Some(10),
+                    max_bytes: Some(9),
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert!(!root.join("huge.txt").exists());
     }
 
     #[test]
