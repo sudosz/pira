@@ -237,10 +237,21 @@ fn action(
     handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
+    named_action(id, text, text, p, primary, handler, cx)
+}
+fn named_action(
+    id: impl Into<gpui::ElementId>,
+    text: &'static str,
+    accessible_name: impl Into<gpui::SharedString>,
+    p: Palette,
+    primary: bool,
+    handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
+    cx: &Context<Workspace>,
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
-        .aria_label(text)
+        .aria_label(accessible_name.into())
         .tab_index(0)
         .border_1()
         .border_color(transparent_black())

@@ -1,10 +1,10 @@
-use super::{Palette, action, label};
+use super::{Palette, action, label, named_action};
 use crate::{
     saved_backup::{RetentionGroup, RetentionPreview},
     typography,
     workspace::Workspace,
 };
-use gpui::{ClipboardItem, Context, Div, div, prelude::*, rgb};
+use gpui::{ClipboardItem, Context, Div, Role, div, prelude::*, rgb};
 use std::path::Path;
 
 fn group_label(group: &RetentionGroup, p: Palette) -> Div {
@@ -22,7 +22,7 @@ fn group_label(group: &RetentionGroup, p: Palette) -> Div {
         .child(label(typography::path_label(Path::new(&group.host)), p.text).truncate())
         .child(label(scope, p.muted).truncate())
         .child(label(
-            format!("{kept} kept · {candidates} older candidates"),
+            format!("Would keep {kept} · {candidates} older candidates"),
             p.muted,
         ))
 }
@@ -35,10 +35,10 @@ enum PageKind {
 }
 
 fn pager(current: usize, pages: usize, kind: PageKind, p: Palette, cx: &Context<Workspace>) -> Div {
-    let (previous, next) = match kind {
-        PageKind::Groups => ("Previous groups", "Next groups"),
-        PageKind::Sources => ("Previous source paths", "Next source paths"),
-        PageKind::Ids => ("Previous snapshot IDs", "Next snapshot IDs"),
+    let (title, previous, next) = match kind {
+        PageKind::Groups => ("Groups", "Previous groups", "Next groups"),
+        PageKind::Sources => ("Source paths", "Previous source paths", "Next source paths"),
+        PageKind::Ids => ("Snapshot IDs", "Previous snapshot IDs", "Next snapshot IDs"),
     };
     let move_page = move |this: &mut Workspace, step, cx: &mut Context<Workspace>| {
         if let Some(preview) = this.saved_backup.retention.as_mut()
@@ -57,7 +57,12 @@ fn pager(current: usize, pages: usize, kind: PageKind, p: Palette, cx: &Context<
         .flex_wrap()
         .items_center()
         .gap_2()
-        .child(label(format!("{} / {pages}", current + 1), p.muted))
+        .child(
+            label(format!("{} / {pages}", current + 1), p.muted)
+                .id(("backup-retention-page-status", kind as usize))
+                .role(Role::Status)
+                .aria_label(format!("{title} page {} of {pages}", current + 1)),
+        )
         .when(current > 0, |row| {
             row.child(action(
                 ("backup-retention-prev", kind as usize),
@@ -115,6 +120,13 @@ pub(super) fn report(
             let exact = path.to_owned();
             card = card.child(
                 div()
+                    .id(("backup-retention-source-row", index))
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "Source path {}: {}",
+                        index + 1,
+                        typography::path_label(Path::new(path))
+                    ))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -126,9 +138,10 @@ pub(super) fn report(
                             .flex_1()
                             .truncate(),
                     )
-                    .child(action(
+                    .child(named_action(
                         ("backup-retention-copy-source", index),
                         "Copy source path",
+                        format!("Copy source path {}", index + 1),
                         p,
                         false,
                         move |this, _, _, cx| {
@@ -165,6 +178,17 @@ pub(super) fn report(
             let exact = id.to_owned();
             card = card.child(
                 div()
+                    .id(("backup-retention-id-row", index))
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "Snapshot {}: {} — {id}",
+                        index + 1,
+                        if kept {
+                            "Would keep"
+                        } else {
+                            "Older candidate"
+                        }
+                    ))
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -178,12 +202,20 @@ pub(super) fn report(
                             .flex()
                             .flex_col()
                             .min_w_0()
-                            .child(label(if kept { "Keep" } else { "Older candidate" }, p.text))
+                            .child(label(
+                                if kept {
+                                    "Would keep"
+                                } else {
+                                    "Older candidate"
+                                },
+                                p.text,
+                            ))
                             .child(label(format!("{} {}", &id[..32], &id[32..]), p.muted)),
                     )
-                    .child(action(
+                    .child(named_action(
                         ("backup-retention-copy-id", index),
                         "Copy snapshot ID",
+                        format!("Copy snapshot ID {}", index + 1),
                         p,
                         false,
                         move |this, _, _, cx| {
@@ -216,7 +248,7 @@ pub(super) fn report(
     }
     card = card.child(label(
         format!(
-            "{} kept · {} older candidates · {} groups",
+            "Would keep {} · {} older candidates · {} groups",
             preview.kept,
             preview.candidates,
             preview.group_count()
@@ -226,6 +258,14 @@ pub(super) fn report(
     for (index, group) in preview.visible_groups() {
         card = card.child(
             div()
+                .id(("backup-retention-group-row", index))
+                .role(Role::Group)
+                .aria_label(format!(
+                    "Retention group {} · {} · {} source paths",
+                    index + 1,
+                    typography::path_label(Path::new(&group.host)),
+                    group.path_count()
+                ))
                 .flex()
                 .flex_wrap()
                 .justify_between()
@@ -235,9 +275,10 @@ pub(super) fn report(
                 .border_color(rgb(p.border))
                 .pt_2()
                 .child(group_label(group, p).flex_1())
-                .child(action(
+                .child(named_action(
                     ("backup-retention-view-ids", index),
                     "View group details",
+                    format!("View group {} details", index + 1),
                     p,
                     false,
                     move |this, _, _, cx| {
