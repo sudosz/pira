@@ -29,6 +29,8 @@ pub(crate) struct Browse {
     descending: bool,
     hide_dotfiles: bool,
     last_filter: String,
+    page_number: usize,
+    page_failed: bool,
 }
 
 impl Browse {
@@ -105,7 +107,7 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
         let result = task.await;
         let _ = weak.update(cx, |this, cx| {
             let browse = &mut this.live_browse;
-            if this.page != Page::Files || browse.epoch != epoch {
+            if browse.epoch != epoch {
                 return;
             }
             browse.pending = false;
@@ -118,6 +120,8 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
                     browse.scroll = ScrollHandle::new();
                     browse.copied_path = None;
                     browse.listing = Some(listing);
+                    browse.page_number = 1;
+                    browse.page_failed = false;
                     this.live_query.update(cx, |input, cx| {
                         input.set_exact_line("", cx);
                     });
@@ -196,7 +200,7 @@ fn navigate(
         let (relative, result) = task.await;
         let _ = weak.update(cx, |this, cx| {
             let browse = &mut this.live_browse;
-            if this.page != Page::Files || browse.epoch != epoch {
+            if browse.epoch != epoch {
                 return;
             }
             browse.pending = false;
@@ -220,8 +224,58 @@ fn navigate(
                     browse.relative = relative;
                     browse.copied_path = None;
                     browse.listing = Some(listing);
+                    browse.page_number = 1;
+                    browse.page_failed = false;
+                    browse.reset_scroll();
                 }
                 Err(_) => browse.unavailable = true,
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+fn next_page(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let browse = &mut this.live_browse;
+    if browse.pending {
+        return;
+    }
+    let Some((_, root)) = browse.location.as_ref() else {
+        return;
+    };
+    let Some(cursor) = browse
+        .listing
+        .as_mut()
+        .and_then(|listing| listing.continuation.take())
+    else {
+        return;
+    };
+    let root = Arc::clone(root);
+    let epoch = browse.epoch;
+    browse.pending = true;
+    browse.unavailable = false;
+    browse.page_failed = false;
+    window.focus(&this.focus, cx);
+    let task = cx.background_spawn(async move { root.next_page(cursor) });
+    cx.spawn(async move |weak, cx| {
+        let result = task.await;
+        let _ = weak.update(cx, |this, cx| {
+            let browse = &mut this.live_browse;
+            if browse.epoch != epoch {
+                return;
+            }
+            browse.pending = false;
+            match result {
+                Ok(listing) => {
+                    browse.listing = Some(listing);
+                    browse.page_number = browse.page_number.saturating_add(1);
+                    browse.list_serial = browse.list_serial.wrapping_add(1);
+                    browse.scroll = ScrollHandle::new();
+                    browse.copied_path = None;
+                }
+                Err(_) => browse.page_failed = true,
             }
             cx.notify();
         });
@@ -488,7 +542,11 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                 ))
                 .child(super::explorer_navigation_button(
                     "files-live-refresh",
-                    "Refresh",
+                    if browse.page_number > 1 || browse.page_failed {
+                        "Refresh from start"
+                    } else {
+                        "Refresh"
+                    },
                     !browse.pending,
                     p,
                     |this, _, window, cx| {
@@ -505,6 +563,12 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         ));
     if browse.pending {
         surface = surface.child(status("files-live-navigation-status", "Reading folder…", p));
+    } else if browse.page_failed {
+        surface = surface.child(status(
+            "files-live-page-status",
+            "Could not read the next page. Refresh from start to reload this folder.",
+            p,
+        ));
     } else if browse.unavailable {
         surface = surface.child(status(
             "files-live-navigation-status",
@@ -523,11 +587,17 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             browse.descending,
             browse.hide_dotfiles,
         );
-        let count = if listing.limited {
+        let count = if listing.limited || browse.page_number > 1 {
             format!(
-                "{} of {} loaded entries · more in this folder",
+                "Page {} · {} of {} loaded entries{}",
+                browse.page_number,
                 visible.len(),
-                listing.items.len()
+                listing.items.len(),
+                if listing.limited {
+                    " · more in this folder"
+                } else {
+                    " · last page"
+                }
             )
         } else {
             format!("{} of {} entries", visible.len(), listing.items.len())
@@ -593,12 +663,35 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                         cx,
                     )),
             )
-            .child(status("files-live-list-status", count, p));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(status(
+                        "files-live-list-status",
+                        count,
+                        p,
+                    )))
+                    .when(
+                        listing.limited && !browse.pending && !browse.page_failed,
+                        |bar| {
+                            bar.child(action(
+                                "live-next-page",
+                                "Next page",
+                                p,
+                                false,
+                                |this, _, window, cx| next_page(this, window, cx),
+                                cx,
+                            ))
+                        },
+                    ),
+            );
         if visible.is_empty() {
             return surface.child(status(
                 "files-live-filter-empty",
-                if listing.limited {
-                    "No matches in the loaded entries. More entries may exist."
+                if listing.limited || browse.page_number > 1 {
+                    "No matches on this page. Other pages may contain matches."
                 } else {
                     "No matching entries. Clear the filter or show dotfiles."
                 },
