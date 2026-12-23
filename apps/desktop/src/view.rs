@@ -4077,8 +4077,9 @@ impl Workspace {
             if self.page == Page::Cleanup {
                 self.manual_hold.leave();
             }
-            #[cfg(any(target_os = "linux", windows))]
             if self.page == Page::Tools {
+                self.leave_optional_tools();
+                #[cfg(any(target_os = "linux", windows))]
                 self.app_inventory.clear();
             }
             if self.page == Page::History {
@@ -4885,11 +4886,78 @@ impl Render for Workspace {
                         p.muted,
                     )));
                 }
-                body = body.child(
-                    panel(p)
-                        .child(heading(format!("{} available tools", self.tools.len()), p))
-                        .children(self.tools.iter().map(|tool| {
+                let mut tools = panel(p).child(heading("Optional tools", p)).child(label(
+                    "Check filenames on PATH without opening or running them. Installed versions and trust are not verified.", p.muted));
+                if let Some(cancel) = &self.tools_cancel {
+                    let stopping = cancel.load(std::sync::atomic::Ordering::Relaxed);
+                    tools = tools.child(
+                        label(
+                            if stopping {
+                                "Stopping after the current check…"
+                            } else {
+                                "Checking PATH…"
+                            },
+                            p.muted,
+                        )
+                        .id("optional-tools-status")
+                        .role(gpui::Role::Status)
+                        .aria_label(if stopping {
+                            "Stopping after the current check"
+                        } else {
+                            "Checking PATH"
+                        }),
+                    );
+                    if !stopping {
+                        tools = tools.child(div().flex().child(action(
+                            "cancel-optional-tools",
+                            "Stop check",
+                            p,
+                            false,
+                            |this, _, _, cx| {
+                                this.leave_optional_tools();
+                                cx.notify();
+                            },
+                            cx,
+                        )));
+                    }
+                } else {
+                    tools = tools.child(div().flex().child(action(
+                        "check-optional-tools",
+                        if self.tools.is_some() {
+                            "Refresh tool check"
+                        } else {
+                            "Check optional tools"
+                        },
+                        p,
+                        false,
+                        |this, _, _, cx| this.check_optional_tools(cx),
+                        cx,
+                    )));
+                }
+                if let Some(review) = &self.tools {
+                    let status = format!(
+                        "{} candidates · {} absolute PATH folders{}",
+                        review.candidates.len(),
+                        review.directories,
+                        if review.limited {
+                            " · limit reached"
+                        } else {
+                            ""
+                        }
+                    );
+                    tools = tools
+                        .child(
+                            label(status.clone(), p.text)
+                                .id("optional-tools-result")
+                                .role(gpui::Role::Status)
+                                .aria_label(status),
+                        )
+                        .children(review.candidates.iter().enumerate().map(|(index, tool)| {
                             div()
+                                .id(("optional-tool", index))
+                                .role(gpui::Role::Group)
+                                .aria_label(format!("PATH candidate: {}", tool.name))
+                                .aria_description(typography::path_label(&tool.executable))
                                 .flex()
                                 .items_center()
                                 .gap_3()
@@ -4901,8 +4969,9 @@ impl Render for Workspace {
                                     typography::path_label(&tool.executable),
                                     p.muted,
                                 )))
-                        })),
-                );
+                        }));
+                }
+                body = body.child(tools);
             }
         }
         if self.page == Page::Health {

@@ -164,6 +164,13 @@ def drive(binary, stage):
     app_env = os.environ.copy()
     app_env["XDG_DATA_HOME"] = str(stage / "data")
     app_env["XDG_DATA_DIRS"] = str(stage / "shared")
+    candidate_dir = stage / "candidate-bin"
+    candidate_dir.mkdir(mode=0o700)
+    candidate = candidate_dir / "restic"
+    sentinel = stage / "tool-executed"
+    candidate.write_text(f"#!/bin/sh\ntouch '{sentinel}'\n")
+    candidate.chmod(0o700)
+    app_env["PATH"] = str(candidate_dir) + os.pathsep + app_env.get("PATH", "")
     with Reads(before) as reads, (stage / "app.log").open("w+") as log:
         app = subprocess.Popen([str(binary)], env=app_env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -263,6 +270,8 @@ def drive(binary, stage):
 
             navigate("Apps", "Tools")
             wait(idle, "explicit Apps and Packages controls with no automatic inventory")
+            wait(lambda: find("Check optional tools", Atspi.Role.PUSH_BUTTON), "explicit optional tool check")
+            assert not find("PATH candidate: restic", Atspi.Role.GROUP), "PATH candidates surfaced before request"
             time.sleep(.35)
             assert reads.drain() == set(), "Launcher metadata opened before explicit request"
             check_fixture(stage, before)
@@ -278,10 +287,19 @@ def drive(binary, stage):
             assert reads.drain() == direct, "Refresh did not repeat only the direct metadata reads"
             check_fixture(stage, before)
 
+            click("Check optional tools")
+            wait(lambda: find("Refresh tool check", Atspi.Role.PUSH_BUTTON), "metadata check completed")
+            observed = wait(lambda: find("PATH candidate: restic", Atspi.Role.GROUP), "synthetic PATH candidate")
+            assert len(observed) == 1 and str(candidate) in observed[0].get_description()
+            assert not sentinel.exists(), "Pira executed the optional tool"
+            assert reads.drain() == set(), "Tool metadata check opened app descriptors"
             navigate("Overview", "Overview")
             wait(lambda: find("Scan a folder", Atspi.Role.PUSH_BUTTON), "Overview without a scan")
             navigate("Apps", "Tools")
             wait(idle, "leaving Tools clears inventory; package action preserved")
+            wait(lambda: find("Check optional tools", Atspi.Role.PUSH_BUTTON), "optional tool results cleared on leave")
+            assert not find("PATH candidate: restic", Atspi.Role.GROUP)
+            assert not sentinel.exists()
             time.sleep(.35)
             assert reads.drain() == set(), "Leaving/reopening Tools automatically opened descriptors"
             check_fixture(stage, before, final=True)

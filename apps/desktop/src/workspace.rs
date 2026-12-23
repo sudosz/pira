@@ -327,7 +327,8 @@ pub struct Workspace {
     #[cfg(target_os = "linux")]
     pub live_query: Entity<SearchInput>,
     pub compare_scroll: UniformListScrollHandle,
-    pub tools: Vec<providers::Provider>,
+    pub tools: Option<providers::Review>,
+    pub tools_cancel: Option<Arc<AtomicBool>>,
     #[cfg(target_os = "linux")]
     pub package_inventory: crate::view::package_inventory::State,
     #[cfg(any(target_os = "linux", windows))]
@@ -541,7 +542,8 @@ impl Workspace {
             #[cfg(target_os = "linux")]
             live_query,
             compare_scroll: UniformListScrollHandle::new(),
-            tools: providers::discover(),
+            tools: None,
+            tools_cancel: None,
             #[cfg(target_os = "linux")]
             package_inventory: Default::default(),
             #[cfg(any(target_os = "linux", windows))]
@@ -1664,6 +1666,38 @@ impl Workspace {
             self.message = "Appearance changed for this session; could not save it.".into();
         }
         cx.notify();
+    }
+
+    pub(crate) fn check_optional_tools(&mut self, cx: &mut Context<Self>) {
+        if self.tools_cancel.is_some() {
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.tools_cancel = Some(Arc::clone(&cancel));
+        self.tools = None;
+        let job = cx.background_spawn(async move { providers::review(&cancel) });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                let cancelled = this
+                    .tools_cancel
+                    .take()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                if !cancelled && !result.cancelled && this.page == Page::Tools {
+                    this.tools = Some(result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn leave_optional_tools(&mut self) {
+        if let Some(cancel) = &self.tools_cancel {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.tools = None;
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {

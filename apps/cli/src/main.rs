@@ -429,7 +429,11 @@ enum Command {
     /// List Linux SATA/NVMe SMART candidates without opening or waking devices.
     SmartDevices,
     /// Detect available optional tools without executing them.
-    Doctor,
+    Doctor {
+        /// Include the absolute PATH scope, limit and cancellation state.
+        #[arg(long)]
+        details: bool,
+    },
 }
 #[derive(Clone, Copy, ValueEnum)]
 enum OrganizeOrder {
@@ -1242,7 +1246,20 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             });
             serde_json::to_value(packages::inventory(selected, orphans)?)?
         }
-        Command::Doctor => serde_json::to_value(providers::discover())?,
+        Command::Doctor { details } => {
+            let report = providers::review(&cancel);
+            if report.limited {
+                eprintln!(
+                    "PATH review was limited to {} distinct absolute folders.",
+                    report.directories
+                );
+            }
+            if details {
+                serde_json::to_value(report)?
+            } else {
+                serde_json::to_value(report.candidates)?
+            }
+        }
     };
     finish_report(value, complete)
 }
