@@ -480,7 +480,7 @@ mod tests {
         let mut paths: Vec<_> = plan
             .candidates
             .iter()
-            .map(|candidate| candidate.path.strip_prefix(root.path()).unwrap())
+            .map(|candidate| candidate.path.strip_prefix(&snapshot.root).unwrap())
             .collect();
         paths.sort_unstable();
         assert_eq!(
