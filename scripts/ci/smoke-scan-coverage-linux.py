@@ -11,6 +11,8 @@ import time
 
 ROOT_ENV = "PIRA_TEST_SCAN_COVERAGE_ROOT"
 BIDI = {0x2066: None, 0x2069: None}
+BLOCKED_NAMES = ("protected-گزارش", "protected-cache", "protected-documents",
+                 "protected-long-mixed-مسیر-with-spaces", "protected-reports")
 
 
 def drive(binary, stage):
@@ -25,8 +27,11 @@ def drive(binary, stage):
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
     root = stage / "files"
-    blocked = root / "protected-گزارش"
-    assert not os.access(blocked, os.R_OK)
+    blocked_paths = [root / name for name in BLOCKED_NAMES]
+    blocked = blocked_paths[0]
+    assert all(not os.access(path, os.R_OK) for path in blocked_paths)
+    width, height = (880, 550) if os.environ.get("PIRA_COVERAGE_COMPACT") == "1" else (1160, 850)
+    screenshots = os.environ.get("PIRA_COVERAGE_SCREENSHOTS")
     def run(*args, **kwargs):
         return subprocess.run(args, check=True, timeout=8, **kwargs)
     run("gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
@@ -73,21 +78,28 @@ def drive(binary, stage):
                 return result.stdout.strip() if len(result.stdout.splitlines()) == 1 else None
             win = wait(window, "mapped window")
             run("xdotool", "windowfocus", "--sync", win)
-            run("xdotool", "windowsize", "--sync", win, "1160", "850")
+            run("xdotool", "windowsize", "--sync", win, str(width), str(height))
+            def capture(name):
+                if screenshots:
+                    output = Path(screenshots).resolve(strict=True) / name
+                    assert not output.exists()
+                    run("import", "-window", win, str(output))
             def click(prefix):
                 for _ in range(35):
                     node = wait(lambda: button(prefix), prefix)
                     rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-                    if rect.width > 0 and rect.height > 0 and 0 <= rect.y and rect.y + rect.height <= 850:
+                    if rect.width > 0 and rect.height > 0 and 0 <= rect.y and rect.y + rect.height <= height:
                         run("xdotool", "mousemove", "--window", win,
                             str(rect.x + rect.width//2), str(rect.y + rect.height//2), "click", "1")
                         time.sleep(.25)
                         return
-                    run("xdotool", "mousemove", "--window", win, "1050", "430",
-                        "click", "5" if rect.y >= 850 else "4")
+                    run("xdotool", "mousemove", "--window", win, str(width // 2), str(height // 2),
+                        "click", "5" if rect.y >= height else "4")
                     time.sleep(.15)
                 raise AssertionError("Cannot expose " + prefix)
-            wait(lambda: button("Folder scan details: Partial scan · 1 read issue"), "one permission issue")
+            status = wait(lambda: button("Folder scan details: Partial scan · 5 read issues"), "five permission issues")
+            assert status.get_name().translate(BIDI) == "Folder scan details: Partial scan · 5 read issues"
+            capture("footer.png")
             wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "24.8% folder share")
             wait(lambda: button("View files in large; 752 B indexed; 75.2% of indexed scan"), "75.2% folder share")
             def dialog():
@@ -96,7 +108,9 @@ def drive(binary, stage):
             def focused(prefix):
                 return any(n.get_state_set().contains(Atspi.StateType.FOCUSED)
                            for n in find(prefix))
-            assert not button("Copy path: protected-") and not dialog()
+            def visible_path_controls():
+                return [n for n in find("Copy path: protected-") if n.get_role() == Atspi.Role.PUSH_BUTTON]
+            assert not visible_path_controls() and not dialog()
             original = button("View files in small; 248 B indexed; 24.8% of indexed scan")
             original_y = original.get_component_iface().get_extents(Atspi.CoordType.SCREEN).y
             click("Folder scan details: Partial scan")
@@ -104,8 +118,10 @@ def drive(binary, stage):
             wait(lambda: focused("Close scan details"), "initial modal focus")
             run("xdotool", "key", "Tab")
             wait(lambda: focused("No read permission:"), "modal tab cycle")
-            wait(lambda: button("No read permission: 1 issue"), "grouped cause")
-            wait(lambda: button("Copy path: protected-گزارش"), "copy path control")
+            wait(lambda: button("No read permission: 5 issues"), "grouped cause")
+            for name in BLOCKED_NAMES:
+                wait(lambda name=name: button("Copy path: " + name), "group member")
+            capture("modal.png")
             click("Copy path: protected-گزارش")
             def clipboard():
                 result = subprocess.run(["xclip", "-selection", "clipboard", "-out"],
@@ -124,20 +140,20 @@ def drive(binary, stage):
                     "Pira scan summary (paths omitted)",
                     "Files indexed: 2",
                     "Logical bytes indexed: 1000",
-                    "Read issues: 1",
-                    "No read permission: 1",
+                    "Read issues: 5",
+                    "No read permission: 5",
                     "Path changed during scan: 0",
                     "Other read errors: 0",
                 )
                 return all(line in text for line in expected) and not any(
-                    name in text for name in (str(stage), blocked.name, "small/file", "large/file")
+                    name in text for name in (str(stage), *BLOCKED_NAMES, "small/file", "large/file")
                 )
             wait(summary_clipboard, "aggregate clipboard without source paths")
             wait(lambda: find("Summary copied without paths."), "summary clipboard feedback")
             click("No read permission:")
-            wait(lambda: not button("Copy path: protected-"), "collapsed group")
+            wait(lambda: not visible_path_controls(), "collapsed group")
             click("No read permission:")
-            wait(lambda: button("Copy path: protected-"), "expanded group")
+            wait(lambda: len(visible_path_controls()) == len(BLOCKED_NAMES), "expanded group")
             run("xdotool", "key", "Escape")
             wait(lambda: not dialog(), "Escape closes modal")
             wait(lambda: focused("Folder scan details: Partial scan"), "focus restored to status")
@@ -148,16 +164,17 @@ def drive(binary, stage):
             run("xdotool", "key", "shift+Tab")
             wait(lambda: focused("Copy scan summary without paths"), "reverse Tab reaches summary")
             click("Close scan details")
-            wait(lambda: not dialog() and not button("Copy path: protected-"), "closed dialog")
-            assert not os.access(blocked, os.R_OK), "App changed fixture permissions"
-            blocked.chmod(0o700)  # fixture-only, to prove stale scan issues clear
+            wait(lambda: not dialog() and not visible_path_controls(), "closed dialog")
+            assert all(not os.access(path, os.R_OK) for path in blocked_paths), "App changed fixture permissions"
+            for path in blocked_paths:
+                path.chmod(0o700)  # fixture-only, to prove stale scan issues clear
             click("Rescan")
             wait(lambda: find("Scan complete"), "complete rescan")
             wait(lambda: not button("Folder scan details: Partial scan"), "clear stale partial status")
             wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "rescan share")
             assert (root/"small/file").read_bytes() == b"a"*248
             assert (root/"large/file").read_bytes() == b"b"*752
-            print("Native scan coverage: one permission issue, 24.8/75.2% indexed shares, exact full path and path-free aggregate clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
+            print("Native scan coverage: five grouped permission issues, 24.8/75.2% indexed shares, exact full path and path-free aggregate clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
         except BaseException:
             log.seek(0)
             print(log.read()[-3000:], file=sys.stderr)
@@ -188,16 +205,21 @@ def main():
             env[key] = str(stage/folder)
         config = stage/"config/pira"
         config.mkdir(mode=0o700)
-        (config/"appearance.json").write_text('{"theme_mode":"light","motion":false}')
+        theme = "dark" if os.environ.get("PIRA_COVERAGE_DARK") == "1" else "light"
+        (config/"appearance.json").write_text('{"theme_mode":"' + theme + '","motion":false}')
+        if path := os.environ.get("PIRA_COVERAGE_SCREENSHOTS"):
+            assert Path(path).is_absolute()
+            Path(path).mkdir(mode=0o700)
         (config/"skip-intro").touch()
         root = stage/"files"
         root.mkdir(mode=0o700)
         for folder, payload in (("small", b"a"*248), ("large", b"b"*752)):
             (root/folder).mkdir()
             (root/folder/"file").write_bytes(payload)
-        blocked = root/"protected-گزارش"
-        blocked.mkdir(mode=0o700)
-        blocked.chmod(0)
+        blocked_paths = [root / name for name in BLOCKED_NAMES]
+        for blocked in blocked_paths:
+            blocked.mkdir(mode=0o700)
+            blocked.chmod(0)
         env.update(GSETTINGS_BACKEND="memory", LIBGL_ALWAYS_SOFTWARE="1", **{ROOT_ENV: str(stage)})
         command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
                    "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
@@ -213,7 +235,8 @@ def main():
                 if code:
                     raise subprocess.CalledProcessError(code, command)
         finally:
-            blocked.chmod(0o700)
+            for blocked in blocked_paths:
+                blocked.chmod(0o700)
 
 
 if __name__ == "__main__":
