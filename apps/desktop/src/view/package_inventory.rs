@@ -135,7 +135,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                 ))
                 });
             if result.packages.is_empty() {
-                return card.child(label(empty_result(result.orphan_candidates), p.text));
+                let message = empty_result(result.orphan_candidates);
+                return card.child(
+                    label(message, p.text)
+                        .id("packages-empty-status")
+                        .role(Role::Status)
+                        .aria_label(message),
+                );
             }
             let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
                 let State::Ready(result) = &this.package_inventory else {
