@@ -30,18 +30,39 @@ pub struct RetentionPreview {
     groups: Vec<RetentionGroup>,
     group_page: usize,
     details: Option<(usize, usize)>,
+    source_page: usize,
 }
 
 #[derive(Debug)]
 pub struct RetentionGroup {
     pub host: String,
-    pub first_path: String,
-    pub path_count: usize,
+    paths: Vec<String>,
     kept: Vec<String>,
     candidates: Vec<String>,
 }
 
 impl RetentionGroup {
+    pub fn path_count(&self) -> usize {
+        self.paths.len()
+    }
+
+    pub fn first_path(&self) -> &str {
+        self.paths.first().map_or("", String::as_str)
+    }
+
+    pub fn source_pages(&self) -> usize {
+        self.paths.len().div_ceil(PAGE_SIZE)
+    }
+
+    pub fn sources(&self, page: usize) -> impl Iterator<Item = (usize, &str)> {
+        self.paths
+            .iter()
+            .enumerate()
+            .skip(page.saturating_mul(PAGE_SIZE))
+            .take(PAGE_SIZE)
+            .map(|(index, path)| (index, path.as_str()))
+    }
+
     pub fn counts(&self) -> (usize, usize) {
         (self.kept.len(), self.candidates.len())
     }
@@ -93,6 +114,7 @@ impl RetentionPreview {
     pub fn open_group(&mut self, group: usize) {
         if self.visible_groups().any(|(index, _)| index == group) {
             self.details = Some((group, 0));
+            self.source_page = 0;
         }
     }
 
@@ -103,6 +125,19 @@ impl RetentionPreview {
     pub fn details(&self) -> Option<(usize, &RetentionGroup, usize)> {
         self.details
             .and_then(|(index, page)| self.groups.get(index).map(|group| (index, group, page)))
+    }
+
+    pub fn source_page(&self) -> usize {
+        self.source_page
+    }
+
+    pub fn move_source_page(&mut self, step: isize) {
+        if let Some((_, group, _)) = self.details() {
+            self.source_page = self
+                .source_page
+                .saturating_add_signed(step)
+                .min(group.source_pages().saturating_sub(1));
+        }
     }
 
     pub fn move_id_page(&mut self, step: isize) {
@@ -154,11 +189,22 @@ fn retention_preview(value: &Value, keep_last: u16) -> io::Result<RetentionPrevi
         groups: Vec::with_capacity(groups.len()),
         group_page: 0,
         details: None,
+        source_page: 0,
     };
     for group in groups {
         let host = group["host"].as_str().ok_or_else(invalid)?;
-        let paths = group["paths"].as_array().ok_or_else(invalid)?;
-        let first_path = paths.first().and_then(Value::as_str).ok_or_else(invalid)?;
+        let paths = group["paths"]
+            .as_array()
+            .filter(|paths| !paths.is_empty())
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|path| {
+                path.as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            })
+            .collect::<io::Result<Vec<_>>>()?;
         let kept = ids(&group["keep"])?;
         let candidates = ids(&group["candidates"])?;
         if kept.is_empty()
@@ -170,9 +216,8 @@ fn retention_preview(value: &Value, keep_last: u16) -> io::Result<RetentionPrevi
         preview.kept += kept.len();
         preview.candidates += candidates.len();
         preview.groups.push(RetentionGroup {
-            host: host.chars().take(256).collect(),
-            first_path: first_path.chars().take(1024).collect(),
-            path_count: paths.len(),
+            host: host.to_owned(),
+            paths,
             kept,
             candidates,
         });
@@ -932,7 +977,7 @@ mod tests {
         shown.open_group(9);
         let (index, group, page) = shown.details().unwrap();
         assert_eq!(
-            (index, group.host.as_str(), group.path_count, page),
+            (index, group.host.as_str(), group.path_count(), page),
             (9, "host-9", 2, 0)
         );
         assert_eq!(
@@ -951,6 +996,41 @@ mod tests {
         shown.close_group();
         assert!(shown.details().is_none());
         assert_eq!(shown.group_page(), 1);
+    }
+
+    #[test]
+    fn retention_group_details_keep_exact_distinct_sources_and_reset_paging() {
+        let second = "/fixture/یادداشت‌ها";
+        let paths = std::iter::once("/fixture/Projects".to_owned())
+            .chain((1..8).map(|i| format!("/fixture/Photos-{i}")))
+            .chain(std::iter::once(second.to_owned()))
+            .collect::<Vec<_>>();
+        let mut other = paths.clone();
+        let long = format!("/fixture/Photos 2026/{}", "x".repeat(1050));
+        other[8] = long.clone();
+        let report = json!({
+            "mode": "retention-preview", "keep_last": 1, "group_by": ["host", "paths"],
+            "recoverability_verification": "not_performed",
+            "groups": [
+                {"host":"same", "paths":paths, "keep":["a".repeat(64)], "candidates":[]},
+                {"host":"same", "paths":other, "keep":["b".repeat(64)], "candidates":[]}
+            ]
+        });
+        let mut preview = retention_preview(&report, 1).unwrap();
+        for (index, last) in [second, long.as_str()].into_iter().enumerate() {
+            preview.open_group(index);
+            assert_eq!(preview.source_page(), 0);
+            preview.move_source_page(1);
+            assert_eq!(preview.source_page(), 1);
+            let (_, group, id_page) = preview.details().unwrap();
+            assert_eq!(id_page, 0);
+            assert_eq!(group.first_path(), "/fixture/Projects");
+            assert_eq!(group.sources(1).collect::<Vec<_>>(), [(8, last)]);
+            preview.close_group();
+        }
+        let mut malformed = report;
+        malformed["groups"][0]["paths"][8] = json!(null);
+        assert!(retention_preview(&malformed, 1).is_err());
     }
 
     #[test]

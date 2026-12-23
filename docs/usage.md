@@ -214,9 +214,10 @@ may create a temporary lock. Larger checks may hit the two-minute desktop
 limit; use the CLI for longer checks.
 
 In **Backups**, choose **Retention preview** and compare keeping the latest 1, 3,
-or 7 snapshots per host and source-path group. Select **View snapshot IDs**
-to inspect which snapshots would be kept and which are older candidates,
-and **Copy snapshot ID** for the full ID. The same preview is available with
+or 7 snapshots per host and source-path group. Open **View group details** to
+inspect the full source set and see which snapshots would be kept or are older
+candidates. Use **Copy source path** or **Copy snapshot ID** for the exact value.
+The same preview is available with
 `pira backup --repository REPO --password-file FILE retention-preview --keep-last 3`.
 It is a read-only preview: Pira does not schedule, forget,
 or prune snapshots. The keep list is based on snapshot order, not recoverability:
