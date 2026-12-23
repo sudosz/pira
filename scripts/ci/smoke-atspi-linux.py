@@ -835,6 +835,18 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: not find("Sort by MODIFIED: not sorted"), "inactive modified column hidden at compact width")
     subprocess.run(["xdotool", "windowsize", "--sync", xid[0], "1160", "800"], check=True, timeout=5)
     wait(lambda: find("Sort by MODIFIED: not sorted"), "modified column returns at wide width")
+    send_key("ctrl+f")
+    wait(lambda: (field if (field := find("Search indexed files")) and
+                  field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+         "named indexed search receives Ctrl+F")
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "read-only"],
+                   check=True, timeout=5)
+    send_key("ctrl+a")
+    subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "small-sort"],
+                   check=True, timeout=5)
+    wait(lambda: file_order() == ["small-sort.txt"], "only newest search result is visible")
+    click(wait(lambda: find("Clear"), "clear indexed search"))
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "clear restores sorted inventory")
     assert (stage / "fixture" / "read-only.txt").stat().st_mtime_ns == 1000000000 * 10**9
     assert (stage / "fixture" / "small-sort.txt").stat().st_mtime_ns == 1700000000 * 10**9
     click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
