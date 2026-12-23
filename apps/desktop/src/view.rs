@@ -113,7 +113,12 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("down", NextNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("enter", OpenNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("escape", CloseNavigationPalette, Some("NavigationPalette")),
-        KeyBinding::new(find, FocusFileSearch, browsing),
+        KeyBinding::new(
+            find,
+            FocusFileSearch,
+            Some("PiraFiles && !CategoryChooser && !FileDetails"),
+        ),
+        KeyBinding::new(find, FocusFileSearch, Some("PiraLiveFiles && !FileDetails")),
         KeyBinding::new(back, GoBackInFiles, browsing),
         KeyBinding::new(forward, GoForwardInFiles, browsing),
         KeyBinding::new(parent, GoToParentFolder, browsing),

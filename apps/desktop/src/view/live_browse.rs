@@ -63,12 +63,15 @@ impl Browse {
     }
 }
 
-pub(super) fn choose(this: &mut Workspace, cx: &mut Context<Workspace>) {
+pub(super) fn choose(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if this.picker_open || this.live_browse.pending {
         return;
     }
     let epoch = this.live_browse.epoch;
     this.picker_open = true;
+    // The chooser temporarily owns OS focus. Keep the workspace as the
+    // keyboard target before opening it and explicitly restore after return.
+    window.focus(&this.focus, cx);
     cx.notify();
     let picker = cx.prompt_for_paths(PathPromptOptions {
         files: false,
@@ -76,16 +79,17 @@ pub(super) fn choose(this: &mut Workspace, cx: &mut Context<Workspace>) {
         multiple: false,
         prompt: Some("Choose a folder to browse without scanning".into()),
     });
-    cx.spawn(async move |weak, cx| {
+    cx.spawn_in(window, async move |weak, cx| {
         let choice = picker.await;
-        let _ = weak.update(cx, |this, cx| {
+        let _ = weak.update_in(cx, |this, window, cx| {
             this.picker_open = false;
-            if this.page == Page::Files
-                && this.live_browse.epoch == epoch
-                && let Ok(Ok(Some(paths))) = choice
-                && let Some(path) = paths.into_iter().next()
-            {
-                open(this, path, cx);
+            if this.page == Page::Files && this.live_browse.epoch == epoch {
+                window.focus(&this.focus, cx);
+                if let Ok(Ok(Some(paths))) = choice
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    open(this, path, cx);
+                }
             }
             cx.notify();
         });
@@ -311,7 +315,7 @@ pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Di
                 },
                 p,
                 false,
-                |this, _, _, cx| choose(this, cx),
+                |this, _, window, cx| choose(this, window, cx),
                 cx,
             ))
         })

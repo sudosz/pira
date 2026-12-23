@@ -60,7 +60,7 @@ impl SearchInput {
             dark,
             exact_path: false,
             scroll_x: px(0.),
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             content: "".into(),
             placeholder: placeholder.into(),
             accessible_name: None,
