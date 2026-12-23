@@ -151,6 +151,10 @@ jobs:
               echo 'Explicit ZIP Properties metadata, paging or stale reset did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-zip-member-linux.py target/debug/pira-desktop; then
+              echo 'ZIP member review, CRC verification, cancellation or stale guard did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-checksum-properties-linux.py target/debug/pira-desktop; then
               echo 'Explicit indexed checksums, clipboard or stale-file guard did not pass.'
               outcome=1
