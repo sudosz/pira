@@ -306,18 +306,33 @@ pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Di
         .items_center()
         .gap_3()
         .when(!this.picker_open && !this.live_browse.pending, |bar| {
-            bar.child(action(
-                "files-live-choose",
-                if this.scan.is_some() {
-                    "Browse live"
-                } else {
-                    "Browse without scanning"
-                },
-                p,
-                false,
-                |this, _, window, cx| choose(this, window, cx),
-                cx,
-            ))
+            if this.scan.is_some() {
+                // Indexed folder navigation, address and Properties all use
+                // a 34px control grid. Keep the mode switch on that grid.
+                bar.child(
+                    chart_button(
+                        "files-live-choose",
+                        p,
+                        |this, _, window, cx| choose(this, window, cx),
+                        cx,
+                    )
+                    .aria_label("Browse live")
+                    .h(px(34.))
+                    .bg(rgb(p.active))
+                    .border_color(rgb(p.border))
+                    .hover(move |style| style.bg(rgb(p.button)).text_color(rgb(p.button_text)))
+                    .child("Browse live"),
+                )
+            } else {
+                bar.child(action(
+                    "files-live-choose",
+                    "Browse without scanning",
+                    p,
+                    false,
+                    |this, _, window, cx| choose(this, window, cx),
+                    cx,
+                ))
+            }
         })
         .when(this.live_browse.pending, |bar| {
             bar.child(status("files-live-open-status", "Opening folder…", p))

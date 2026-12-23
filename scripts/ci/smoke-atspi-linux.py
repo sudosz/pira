@@ -426,7 +426,17 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         if live_browse_indexed:
             wait(lambda: find("Rescan"), "completed scan of the distinct indexed root")
         browse_label = "Browse live" if live_browse_indexed else "Browse without scanning"
-        click(wait(lambda: find(browse_label), "scan-free Browse action"))
+        browse_action = wait(lambda: find(browse_label), "scan-free Browse action")
+        if live_browse_indexed:
+            properties = wait(lambda: find("Folder properties") or find("Root properties"),
+                              "indexed folder Properties action")
+            a = browse_action.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            b = properties.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            assert a.height > 0 and abs(a.height - b.height) <= 1, "indexed toolbar controls have different heights"
+            if a.x >= b.x + b.width:
+                assert abs(a.y - b.y) <= 1, "adjacent indexed toolbar controls are vertically misaligned"
+            print("Indexed toolbar: Browse live and Properties share the same compact control grid.")
+        click(browse_action)
         wait(lambda: find("Live folder"), "explicit live folder")
 
         def assert_live_controls():
