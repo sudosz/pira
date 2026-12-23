@@ -73,11 +73,50 @@ def sample(pid):
         "read_bytes": io["read_bytes"], "write_bytes": io["write_bytes"],
     }
 
+def mapping_class(path, binary):
+    # Paths are never returned. Classes describe file mappings, not ownership
+    # of allocator or renderer objects that may live in anonymous memory.
+    if not path or path.startswith(("[heap]", "[stack", "[anon")):
+        return "anonymous_heap_stack"
+    if path == str(binary):
+        return "main_executable"
+    if path.startswith(("/dev/shm/", "/dev/dri/", "/memfd:", "memfd:")):
+        return "shmem_device"
+    name = Path(path).name
+    if name.endswith((".ttf", ".otf", ".ttc")):
+        return "font_files"
+    if (name.startswith(("libLLVM", "libvulkan", "libGL", "libEGL", "libdrm", "libgbm",
+                         "libglapi", "libX11", "libwayland")) or "_dri.so" in name):
+        return "graphics_libraries"
+    if ".so" in name:
+        return "other_shared_libraries"
+    if path.startswith("["):
+        return "kernel_virtual"
+    return "other_file"
+
+def mapping_breakdown(pid, binary):
+    root = Path("/proc") / str(pid)
+    totals = {}
+    keys = ("Rss", "Pss", "Private_Clean", "Private_Dirty")
+    group = None
+    for line in (root / "smaps").read_text().splitlines():
+        if re.match(r"^[0-9a-f]+-[0-9a-f]+ ", line):
+            fields = line.split(None, 5)
+            group = mapping_class(fields[5] if len(fields) == 6 else "", binary)
+            totals.setdefault(group, dict.fromkeys(keys, 0))
+            continue
+        key, sep, value = line.partition(":")
+        if group and sep and key in keys:
+            totals[group][key] += int(value.split()[0])
+    rollup = read_kib(root / "smaps_rollup", {"Pss_Anon", "Pss_File", "Pss_Shmem"})
+    return {"units": "KiB", "mapping_classes": totals, "rollup": rollup}
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=lambda p: Path(p).resolve(strict=True))
     parser.add_argument("--idle-seconds", type=int, default=600)
     parser.add_argument("--launches", type=int, default=5)
+    parser.add_argument("--mapping-breakdown", action="store_true", help="separate untimed path-redacted mapping attribution")
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not 5 <= args.idle_seconds <= 600 or not 1 <= args.launches <= 10:
@@ -94,7 +133,8 @@ def main():
             subprocess.run(["dbus-run-session", "--", "xvfb-run", "-a", "-s",
                             "-screen 0 1280x960x24 -nolisten tcp", sys.executable, __file__,
                             str(args.binary), "--inside", "--idle-seconds", str(args.idle_seconds),
-                            "--launches", str(args.launches)], env=env, check=True,
+                            "--launches", str(args.launches),
+                            *(["--mapping-breakdown"] if args.mapping_breakdown else [])], env=env, check=True,
                            timeout=args.idle_seconds + 30 * args.launches, stdout=sys.stderr)
             print((Path(root) / "result.json").read_text(), end="")
         return
@@ -119,6 +159,7 @@ def main():
                     "org.a11y.Status", "IsEnabled", "<true>"], check=True, timeout=10,
                    stdout=subprocess.DEVNULL)
     launches, samples = [], []
+    attribution = None
     for index in range(args.launches):
         with (stage / "app.log").open("w") as log:
             start = time.monotonic()
@@ -128,6 +169,8 @@ def main():
                 launches.append(round((time.monotonic() - start) * 1000, 1))
                 if index + 1 == args.launches:
                     time.sleep(3)
+                    if args.mapping_breakdown:
+                        attribution = mapping_breakdown(proc.pid, args.binary)
                     start_idle = time.monotonic()
                     while True:
                         if proc.poll() is not None:
@@ -163,6 +206,8 @@ def main():
         "idle_median_private_kib": statistics.median(x["private_kib"] for x in samples),
         "limitations": "Not a cold disk launch, actual GPU, network trace, or other-device measurement. CPU excludes other processes."
     }
+    if attribution is not None:
+        result["untimed_mapping_attribution"] = attribution
     (stage / "result.json").write_text(json.dumps(result, indent=2) + "\n")
 
 if __name__ == "__main__":
