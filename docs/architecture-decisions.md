@@ -57,12 +57,14 @@ Evidence: [rename implementation](../crates/core/src/organize/rename_linux.rs),
 ## 0005 — Scan, accounting and index · Proposed evolution
 
 The alpha uses a shared scanner and an opt-in embedded SQLite catalog/history
-rather than a persistent database service. Catalog refresh currently collects
-the scan in memory before transactional insertion; cancellation retains the
-previous index, and incomplete data requires explicit opt-in. Keep logical
-totals separate from measured allocated and actually reclaimed bytes. Extend
-the existing index towards bounded streaming ingestion without unbounded GUI
-objects, and verify migration/crash recovery and accounting on large fixtures.
+rather than a persistent database service. Catalog refresh streams
+metadata into a SQLite transaction instead of collecting and sorting all file
+entries; cancellation retains the previous index, and incomplete data requires
+explicit opt-in. Keep logical
+totals separate from measured allocated and actually reclaimed bytes. The desktop's
+full scan still retains file entries; verify migration/crash recovery,
+SQLite disk usage and accounting on large fixtures before claiming broad
+resource-budget compliance.
 Evidence: [scanner](../crates/core/src/scan.rs), [catalog](../crates/core/src/catalog.rs),
 [performance methodology](performance.md).
 

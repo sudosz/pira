@@ -178,30 +178,62 @@ pub fn refresh(
     if let Ok(nested) = store.strip_prefix(&root) {
         exclusions.push(nested.to_owned());
     }
-    let scan = scan::scan(
-        &root,
-        &ScanOptions {
-            exclude_directories: exclusions,
-            ..*options
-        },
-        cancel,
-    )?;
+    // Stage only metadata rows inside the transaction as they are discovered.
+    // Any cancellation, malformed path, sink error or incomplete scan refusal
+    // rolls the transaction back, including the deletion of the previous rows.
+    let mut db = open(&path, true)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(database_error)?;
+    has_schema(&tx, true)?;
+    tx.execute("DELETE FROM files", [])
+        .map_err(database_error)?;
+    let walk = {
+        let mut insert = tx
+            .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
+            .map_err(database_error)?;
+        scan::stream_catalog(
+            &root,
+            &ScanOptions {
+                exclude_directories: exclusions,
+                ..*options
+            },
+            cancel,
+            |relative, bytes, category| {
+                not_cancelled(cancel)?;
+                let path = relative.to_str().ok_or_else(|| {
+                    invalid(
+                        "a file path is outside the root or is not UTF-8; previous index retained",
+                    )
+                })?;
+                insert
+                    .execute(params![
+                        path,
+                        path.to_lowercase(),
+                        category_text(category),
+                        bytes.to_be_bytes().as_slice()
+                    ])
+                    .map_err(database_error)?;
+                Ok(())
+            },
+        )?
+    };
     not_cancelled(cancel)?;
-    if scan.cancelled {
+    if walk.cancelled {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
-            "catalog refresh cancelled",
+            "catalog refresh cancelled; previous index retained",
         ));
     }
-    if !accept_partial && (scan.truncated || scan.error_count != 0) {
+    if !accept_partial && (walk.truncated || walk.error_count != 0) {
         return Err(invalid(
             "scan was incomplete; previous index retained (use --allow-partial to opt in)",
         ));
     }
     let summary = Summary {
-        entries: i64::try_from(scan.files.len()).map_err(io::Error::other)?,
-        error_count: i64::try_from(scan.error_count).map_err(io::Error::other)?,
-        truncated: scan.truncated,
+        entries: i64::try_from(walk.files).map_err(io::Error::other)?,
+        error_count: i64::try_from(walk.error_count).map_err(io::Error::other)?,
+        truncated: walk.truncated,
         indexed_unix_secs: i64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -210,40 +242,6 @@ pub fn refresh(
         )
         .map_err(io::Error::other)?,
     };
-    let mut db = open(&path, true)?;
-    let tx = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(database_error)?;
-    has_schema(&tx, true)?;
-    tx.execute("DELETE FROM files", [])
-        .map_err(database_error)?;
-    {
-        let mut insert = tx
-            .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
-            .map_err(database_error)?;
-        for entry in &scan.files {
-            not_cancelled(cancel)?;
-            let path = entry
-                .path
-                .strip_prefix(&scan.root)
-                .ok()
-                .and_then(Path::to_str)
-                .ok_or_else(|| {
-                    invalid(
-                        "a file path is outside the root or is not UTF-8; previous index retained",
-                    )
-                })?;
-            let category = category_text(entry.category);
-            insert
-                .execute(params![
-                    path,
-                    path.to_lowercase(),
-                    category,
-                    entry.bytes.to_be_bytes().as_slice()
-                ])
-                .map_err(database_error)?;
-        }
-    }
     tx.execute(
         "INSERT OR REPLACE INTO state VALUES (1, ?1, ?2, ?3, ?4)",
         params![

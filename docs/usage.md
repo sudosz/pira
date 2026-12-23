@@ -724,9 +724,12 @@ pira catalog --store ./pira-index search /path/to/folder report --category docum
 Search is a case-insensitive literal substring match over the last snapshot, ordered by size.
 Add `--persian` to match Persian and Arabic variants of ی and ک. The original paths and
 half-spaces are preserved, and existing catalogs do not need to be rebuilt.
-Run `refresh` to see filesystem changes. By default, incomplete scans leave the previous
-snapshot intact; `--allow-partial` opts in and search reports the incomplete status.
-Only UTF-8 file paths are supported in this preview.
+Run `refresh` to see filesystem changes. The refresh streams file metadata into
+a local SQLite transaction without retaining and sorting the entire file list in
+memory. Cancellation and refused incomplete results roll back the transaction;
+`--allow-partial` opts in and search reports the incomplete status. A refresh
+can temporarily require database journal space and other catalog operations
+may wait for its transaction. Only UTF-8 file paths are supported in this preview.
 
 In the desktop **Catalog** view, choose the folder to index. Select an existing
 private store or choose **New private store** and review the full path to an empty

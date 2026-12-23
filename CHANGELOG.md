@@ -9,7 +9,7 @@
 - In Linux Live Files, open a nested folder, copy its exact path, use Back and Forward, or refresh only the current folder. The location and empty or unreadable folder messages are available to assistive technology. Return to indexed Files before rescanning.
 - Explore indexed folders with two interactive size rings, a keyboard-accessible ranking, and direct links to Files. Search, filter by category, sort, or open read-only details without walking the disk again. Use Alt+Up (Command+Up on macOS) to go up one indexed folder.
 - Compare folders without modifying them. Refresh keeps both locations selected, and file tables reveal shortened paths.
-- In the CLI, exclude relative directories, optionally cross filesystem boundaries, refresh a SQLite catalog atomically, and search it literally. Opt-in space history stores no per-file data and does not calculate growth across incomplete scans.
+- In the CLI, exclude relative directories, optionally cross filesystem boundaries, refresh a SQLite catalog atomically, and search it literally. Opt-in space history stores no per-file data and does not calculate growth across incomplete scans. Catalog refresh now streams metadata into SQLite without keeping or sorting the full entry list; refused incomplete refreshes preserve the previous snapshot.
 
 ### Review and move files
 

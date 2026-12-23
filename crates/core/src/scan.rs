@@ -103,9 +103,9 @@ pub struct ScanProgress {
 }
 
 impl ScanProgress {
-    fn observed(scan: &Scan, walk_finished: bool) -> Self {
+    fn observed(scan: &Scan, files: usize, walk_finished: bool) -> Self {
         Self {
-            files: scan.files.len(),
+            files,
             directories: scan.directories,
             logical_bytes: scan.logical_bytes,
             errors: scan.error_count,
@@ -134,8 +134,53 @@ fn scan_bounded(
     options: &ScanOptions,
     cancel: &AtomicBool,
     walk_budget: usize,
-    mut observe: impl FnMut(ScanProgress),
+    observe: impl FnMut(ScanProgress),
 ) -> io::Result<Scan> {
+    walk_bounded(root, options, cancel, walk_budget, observe, None).map(|(scan, _)| scan)
+}
+
+/// The catalog needs relative paths, logical sizes and categories only. Stream
+/// those metadata records through the same bounded, non-following walk, without
+/// retaining entries, allocation identities or sorting the result in memory.
+pub(crate) struct CatalogWalk {
+    pub files: usize,
+    pub error_count: u64,
+    pub cancelled: bool,
+    pub truncated: bool,
+}
+
+type CatalogSink<'a> = dyn FnMut(&Path, u64, Category) -> io::Result<()> + 'a;
+
+pub(crate) fn stream_catalog(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(&Path, u64, Category) -> io::Result<()>,
+) -> io::Result<CatalogWalk> {
+    let (result, files) = walk_bounded(
+        root,
+        options,
+        cancel,
+        MAX_WALK_ITEMS,
+        |_| {},
+        Some(&mut sink),
+    )?;
+    Ok(CatalogWalk {
+        files,
+        error_count: result.error_count,
+        cancelled: result.cancelled,
+        truncated: result.truncated,
+    })
+}
+
+fn walk_bounded(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+    walk_budget: usize,
+    mut observe: impl FnMut(ScanProgress),
+    mut catalog_sink: Option<&mut CatalogSink<'_>>,
+) -> io::Result<(Scan, usize)> {
     let excludes: HashSet<PathBuf> = options
         .exclude_directories
         .iter()
@@ -193,6 +238,7 @@ fn scan_bounded(
         .same_file_system(!options.cross_filesystems)
         .into_iter();
     let mut remaining = walk_budget;
+    let mut files = 0;
     observe(ScanProgress::default());
     loop {
         // Check cancellation before asking the walker for more filesystem I/O.
@@ -206,7 +252,7 @@ fn scan_bounded(
         }
         let visited = walk_budget - remaining;
         if visited == 1 || (visited != 0 && visited.is_multiple_of(64)) {
-            observe(ScanProgress::observed(&result, false));
+            observe(ScanProgress::observed(&result, files, false));
             // The observer may request cancellation; do not start another read.
             if cancel.load(Ordering::Relaxed) {
                 result.cancelled = true;
@@ -251,7 +297,7 @@ fn scan_bounded(
         if !entry.file_type().is_file() {
             continue;
         }
-        if result.files.len() >= options.max_entries {
+        if files >= options.max_entries {
             result.truncated = true;
             break;
         }
@@ -277,6 +323,14 @@ fn scan_bounded(
             }
         };
         let bytes = meta.len();
+        let category = classify(entry.path());
+        if let Some(sink) = catalog_sink.as_deref_mut() {
+            // A sink error ends the walk immediately; its caller owns rollback.
+            let relative = entry.path().strip_prefix(&root).map_err(io::Error::other)?;
+            sink(relative, bytes, category)?;
+            files += 1;
+            continue;
+        }
         #[cfg(unix)]
         let allocated = {
             use std::os::unix::fs::MetadataExt;
@@ -289,7 +343,6 @@ fn scan_bounded(
         };
         #[cfg(not(unix))]
         let allocated = None;
-        let category = classify(entry.path());
         let modified_secs = meta
             .modified()
             .ok()
@@ -307,12 +360,13 @@ fn scan_bounded(
             modified_secs,
             category,
         });
+        files += 1;
     }
-    observe(ScanProgress::observed(&result, true));
+    observe(ScanProgress::observed(&result, files, true));
     result
         .files
         .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
-    Ok(result)
+    Ok((result, files))
 }
 fn record_error(
     result: &mut Scan,
@@ -341,6 +395,79 @@ fn record_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_stream_matches_scan_metadata_and_stops_on_cancel_or_sink_failure() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("nested")).unwrap();
+        fs::create_dir(root.path().join("excluded")).unwrap();
+        fs::write(root.path().join("nested/گزارش.txt"), b"abc").unwrap();
+        fs::write(root.path().join("photo.png"), b"image").unwrap();
+        fs::write(root.path().join("excluded/ignore.txt"), b"secret").unwrap();
+        fs::hard_link(root.path().join("photo.png"), root.path().join("alias.png")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.path().join("excluded"), root.path().join("link")).unwrap();
+        let options = ScanOptions {
+            exclude_directories: vec![PathBuf::from("excluded")],
+            ..ScanOptions::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let full = scan(root.path(), &options, &cancel).unwrap();
+        let expected: BTreeMap<_, _> = full
+            .files
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.strip_prefix(&full.root).unwrap().to_owned(),
+                    (entry.bytes, entry.category),
+                )
+            })
+            .collect();
+        let mut actual = BTreeMap::new();
+        let walk = stream_catalog(root.path(), &options, &cancel, |path, size, category| {
+            assert!(actual.insert(path.to_owned(), (size, category)).is_none());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(expected, actual);
+        assert_eq!(walk.files, 3);
+        assert_eq!(walk.error_count, full.error_count);
+        assert!(!walk.cancelled && !walk.truncated);
+
+        let mut count = 0;
+        let walk = stream_catalog(root.path(), &options, &cancel, |_, _, _| {
+            count += 1;
+            cancel.store(true, Ordering::Relaxed);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(walk.files, 1);
+        assert!(walk.cancelled);
+        cancel.store(false, Ordering::Relaxed);
+        let mut count = 0;
+        let error = stream_catalog(root.path(), &options, &cancel, |_, _, _| {
+            count += 1;
+            Err(io::Error::other("sink failed"))
+        })
+        .err()
+        .unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(error.to_string(), "sink failed");
+
+        let limited = ScanOptions {
+            max_entries: 1,
+            ..options
+        };
+        let mut count = 0;
+        let walk = stream_catalog(root.path(), &limited, &cancel, |_, _, _| {
+            count += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!((count, walk.files), (1, 1));
+        assert!(walk.truncated);
+    }
 
     #[test]
     fn details_are_bounded_relative_and_never_added_to_scan_json() {
@@ -449,7 +576,7 @@ mod tests {
         assert_eq!(observed.first(), Some(&ScanProgress::default()));
         assert_eq!(
             observed.last(),
-            Some(&ScanProgress::observed(&result, true))
+            Some(&ScanProgress::observed(&result, result.files.len(), true))
         );
         assert_eq!(observed.len(), 5); // initial, first entry, 64, 128 and final
         assert!(observed[..4].iter().all(|event| !event.walk_finished));
