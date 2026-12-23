@@ -482,6 +482,78 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
             }, cx))))
 }
 
+fn known_bytes(value: Option<u64>, files: usize, unknown: usize) -> String {
+    if files == 0 {
+        return "0 B".into();
+    }
+    if unknown == files {
+        return "Unknown".into();
+    }
+    value
+        .map(human_bytes)
+        .unwrap_or_else(|| "Exceeds supported range".into())
+}
+
+fn folder_summary(items: &[crate::remote_browser::Item], p: Palette) -> Div {
+    let summary = crate::remote_browser::loaded_summary(items);
+    let totals = &summary.totals;
+    let description = format!(
+        "{} folders · {} files · {} file sizes unknown",
+        summary.folders, totals.files, totals.unknown
+    );
+    let mut card = div().flex().flex_col().gap_2().px_3().py_2()
+        .border_1().border_color(rgb(p.border)).rounded(px(8.))
+        .child(heading("Loaded folder summary", p))
+        .child(label(description.clone(), p.text).id("remote-summary-count")
+            .role(Role::Status).aria_label(description))
+        .child(label(format!("Known logical size: {}", known_bytes(totals.known_bytes, totals.files, totals.unknown)), p.text))
+        .child(label("Immediate entries from the last listing, including all loaded pages; no folder contents, allocated capacity, or cleanup estimates.", p.muted));
+    if summary.excluded > 0 {
+        card = card.child(label(
+            format!(
+                "{} invalid or ambiguous names excluded from these totals.",
+                summary.excluded
+            ),
+            p.muted,
+        ));
+    }
+    if !summary.categories.is_empty() {
+        card = card.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(label("Type (filename hint)", p.dim).flex_1())
+                .child(label("Files", p.dim).w(px(66.)))
+                .child(label("Known size", p.dim).w(px(135.))),
+        );
+        for (category, row) in summary.categories {
+            let type_name = crate::table_order::category_label(category);
+            let bytes = known_bytes(row.known_bytes, row.files, row.unknown);
+            let count = format!("{}", row.files);
+            card = card.child(
+                div()
+                    .id(("remote-summary-category", category as usize))
+                    .role(Role::Group)
+                    .aria_label(format!(
+                        "{type_name}: {count} files, {bytes} known size, {} sizes unknown",
+                        row.unknown
+                    ))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_1()
+                    .child(label(type_name, p.text).flex_1())
+                    .child(label(count, p.text).w(px(66.)))
+                    .child(label(bytes, p.text).w(px(135.))),
+            );
+        }
+    }
+    card
+}
+
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let state = &this.remote;
     let modal = this.add_server_open();
@@ -571,11 +643,37 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         format!("Entries ({})", items.len())
     };
     let mut listing = panel(p).child(
-        heading(count_text.clone(), p)
-            .id("remote-result-count")
-            .role(Role::Status)
-            .aria_label(count_text),
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .child(
+                heading(count_text.clone(), p)
+                    .id("remote-result-count")
+                    .role(Role::Status)
+                    .aria_label(count_text)
+                    .flex_1(),
+            )
+            .child(action(
+                "remote-folder-summary",
+                if state.summary_open {
+                    "Hide folder summary"
+                } else {
+                    "Folder summary"
+                },
+                p,
+                false,
+                |this, _, _, cx| {
+                    this.remote.summary_open = !this.remote.summary_open;
+                    cx.notify();
+                },
+                cx,
+            )),
     );
+    if state.summary_open {
+        listing = listing.child(folder_summary(items, p));
+    }
     if !items.is_empty() || filtered {
         listing = listing.child(
             div()

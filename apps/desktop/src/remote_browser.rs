@@ -9,7 +9,7 @@ use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOption
 use pira_core::remote::{self, DirectEndpointField, PreparedSftp};
 use serde_json::Value;
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -84,6 +84,63 @@ impl Item {
         let path = format!("{}/{}", base.trim_end_matches('/'), self.name);
         folder_allowed(&path).then_some(path)
     }
+}
+
+/// A read-only aggregate of the already loaded listing. Names are lexical
+/// category hints, not content or evidence that a remote file is safe to remove.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoadedTotals {
+    pub files: usize,
+    pub unknown: usize,
+    pub known_bytes: Option<u64>,
+}
+
+impl LoadedTotals {
+    fn add(&mut self, size: Option<u64>) {
+        if self.files == 0 {
+            self.known_bytes = Some(0);
+        }
+        self.files += 1;
+        match size {
+            Some(bytes) => {
+                self.known_bytes = self.known_bytes.and_then(|sum| sum.checked_add(bytes))
+            }
+            None => self.unknown += 1,
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct LoadedSummary {
+    pub folders: usize,
+    pub excluded: usize,
+    pub totals: LoadedTotals,
+    pub categories: BTreeMap<pira_core::classify::Category, LoadedTotals>,
+}
+
+pub(crate) fn loaded_summary(items: &[Item]) -> LoadedSummary {
+    let mut names = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for item in items {
+        if !names.insert(&item.name) {
+            duplicates.insert(&item.name);
+        }
+    }
+    let mut out = LoadedSummary::default();
+    for item in items {
+        if !valid_name(&item.name) || duplicates.contains(&item.name) {
+            out.excluded += 1;
+        } else if item.directory {
+            out.folders += 1;
+        } else {
+            out.totals.add(item.bytes);
+            out.categories
+                .entry(pira_core::classify::classify(Path::new(&item.name)))
+                .or_default()
+                .add(item.bytes);
+        }
+    }
+    out
 }
 
 fn listing(value: Value) -> Outcome<Vec<Item>> {
@@ -381,6 +438,7 @@ pub struct RemoteBrowser {
     pub remove_bookmark: Option<usize>,
     pub profiles: Vec<String>,
     pub page: usize,
+    pub summary_open: bool,
     pub selection: Option<Selection>,
     pub busy: Option<&'static str>,
     pub notice: Option<&'static str>,
@@ -450,6 +508,7 @@ impl RemoteBrowser {
             remove_bookmark: None,
             profiles: Vec::new(),
             page: 0,
+            summary_open: false,
             selection: None,
             busy: None,
             notice: None,
@@ -490,6 +549,7 @@ impl RemoteBrowser {
     pub fn change_profile(&mut self, cx: &mut Context<Workspace>) {
         self.clear_listing_filter(cx);
         self.selection = None;
+        self.summary_open = false;
         self.notice = None;
     }
 
@@ -947,6 +1007,7 @@ impl Workspace {
                 }
                 review.items = Some(items);
                 if changed_folder {
+                    state.summary_open = false;
                     state.clear_listing_filter(cx);
                 } else {
                     let items = review.items.as_deref().unwrap_or_default();
@@ -972,6 +1033,48 @@ pub enum Browse {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn loaded_remote_summary_counts_only_unambiguous_immediate_reported_files() {
+        use pira_core::classify::Category;
+        let items = listing(json!([
+            {"Name":"folder", "Path":"folder", "IsDir":true, "Size":999},
+            {"Name":"گزارش.txt", "Path":"گزارش.txt", "IsDir":false, "Size":12},
+            {"Name":"photo.png", "Path":"photo.png", "IsDir":false, "Size":-1},
+            {"Name":"empty.zip", "Path":"empty.zip", "IsDir":false, "Size":0},
+            {"Name":"bad/name", "Path":"bad/name", "IsDir":false, "Size":9999},
+            {"Name":"duplicate.txt", "Path":"duplicate.txt", "IsDir":false, "Size":777},
+            {"Name":"duplicate.txt", "Path":"duplicate.txt", "IsDir":true, "Size":0}
+        ]))
+        .unwrap();
+        let out = loaded_summary(&items);
+        assert_eq!(out.folders, 1);
+        assert_eq!(out.excluded, 3);
+        assert_eq!(
+            out.totals,
+            LoadedTotals {
+                files: 3,
+                unknown: 1,
+                known_bytes: Some(12)
+            }
+        );
+        assert_eq!(
+            out.categories[&Category::Image],
+            LoadedTotals {
+                files: 1,
+                unknown: 1,
+                known_bytes: Some(0)
+            }
+        );
+        assert_eq!(out.categories[&Category::Document].known_bytes, Some(12));
+        let huge = listing(json!([
+            {"Name":"a.txt", "Path":"a.txt", "IsDir":false, "Size":u64::MAX},
+            {"Name":"b.txt", "Path":"b.txt", "IsDir":false, "Size":1}
+        ]))
+        .unwrap();
+        assert_eq!(loaded_summary(&huge).totals.known_bytes, None);
+        assert_eq!(loaded_summary(&[]), LoadedSummary::default());
+    }
 
     #[test]
     fn direct_field_feedback_is_specific_and_does_not_echo_private_input() {
