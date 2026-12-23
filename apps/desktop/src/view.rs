@@ -4614,6 +4614,7 @@ impl Render for Workspace {
                         .as_ref()
                         .map(|c| c.plan.candidate_logical_bytes)
                         .unwrap_or(0);
+                    body = body.children(overview_files::coverage_details(self, s, p, cx));
                     body = body.child(
                         div()
                             .flex()
@@ -4689,7 +4690,6 @@ impl Render for Workspace {
                             .child(legend),
                     );
                     body = body.child(overview_files::largest(self, s, p, cx));
-                    body = body.children(overview_files::coverage_footer(self, s, p, cx));
                 } else if scan_idle {
                     body = if self.intro_skipped {
                         body.child(start_routes::scan_card(self.page, true, p, cx))
@@ -5376,12 +5376,64 @@ impl Render for Workspace {
                                 } else {
                                     self.message.clone()
                                 };
-                                div().flex_1().min_w_0().truncate().child(
-                                    label(status.clone(), p.muted)
-                                        .id("workspace-footer-status")
-                                        .role(gpui::Role::Status)
-                                        .aria_label(status),
-                                )
+                                let coverage = (self.page == Page::Overview
+                                    && self.cancel.is_none())
+                                .then(|| {
+                                    self.scan
+                                        .as_deref()
+                                        .and_then(overview_files::coverage_summary)
+                                })
+                                .flatten();
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when_some(coverage.clone(), |row, summary| {
+                                        row.child(
+                                            chart_button(
+                                                "workspace-scan-coverage",
+                                                p,
+                                                |this, _, window, cx| {
+                                                    if this.page == Page::Overview
+                                                        && this.cancel.is_none()
+                                                    {
+                                                        this.overview_scan_details =
+                                                            !this.overview_scan_details;
+                                                        if this.overview_scan_details {
+                                                            this.overview_scroll.set_offset(
+                                                                gpui::point(px(0.), px(0.)),
+                                                            );
+                                                            window.focus(&this.focus, cx);
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                },
+                                                cx,
+                                            )
+                                            .h(px(29.))
+                                            .min_w_0()
+                                            .px_2()
+                                            .aria_expanded(self.overview_scan_details)
+                                            .aria_label(format!("Folder scan details: {summary}"))
+                                            .hover(move |style| style.bg(rgb(p.active)))
+                                            .child(label(summary, p.text).truncate()),
+                                        )
+                                    })
+                                    .when(
+                                        coverage.is_none() || status == "Scan issue path copied.",
+                                        |row| {
+                                            row.child(
+                                                div().flex_1().min_w_0().truncate().child(
+                                                    label(status.clone(), p.muted)
+                                                        .id("workspace-footer-status")
+                                                        .role(gpui::Role::Status)
+                                                        .aria_label(status),
+                                                ),
+                                            )
+                                        },
+                                    )
                             }),
                     ),
             )

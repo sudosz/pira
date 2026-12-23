@@ -260,6 +260,7 @@ pub struct Workspace {
     pub file_inspection: Option<FileInspection>,
     pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
     pub overview_scan_details: bool,
+    pub overview_scan_issue_groups: [Option<bool>; 3],
     #[cfg(target_os = "linux")]
     pub overview_trash: crate::view::overview_trash::OverviewTrash,
     #[cfg(target_os = "linux")]
@@ -452,6 +453,7 @@ impl Workspace {
             file_inspection: None,
             largest_file_menu: None,
             overview_scan_details: false,
+            overview_scan_issue_groups: [None; 3],
             #[cfg(target_os = "linux")]
             overview_trash: Default::default(),
             #[cfg(target_os = "linux")]
@@ -1067,6 +1069,7 @@ impl Workspace {
         self.largest_file_menu = None;
         self.file_selection = Default::default();
         self.overview_scan_details = false;
+        self.overview_scan_issue_groups = [None; 3];
         #[cfg(target_os = "linux")]
         {
             self.overview_trash.reset_for_scan();

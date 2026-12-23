@@ -59,6 +59,7 @@ pub struct ScanIssue {
 #[derive(Debug, Clone, Default)]
 pub struct ScanCoverage {
     pub permission_denied: u64,
+    pub changed_during_scan: u64,
     pub samples: Vec<ScanIssue>,
 }
 
@@ -433,10 +434,22 @@ fn record_error(
     message: impl FnOnce() -> String,
 ) {
     result.error_count += 1;
-    if kind == IssueKind::PermissionDenied {
-        result.coverage.permission_denied += 1;
-    }
-    if result.coverage.samples.len() < 5 {
+    let group_count = match kind {
+        IssueKind::PermissionDenied => {
+            result.coverage.permission_denied += 1;
+            result.coverage.permission_denied
+        }
+        IssueKind::ChangedDuringScan => {
+            result.coverage.changed_during_scan += 1;
+            result.coverage.changed_during_scan
+        }
+        IssueKind::Other => result
+            .error_count
+            .saturating_sub(result.coverage.permission_denied)
+            .saturating_sub(result.coverage.changed_during_scan),
+    };
+    // Bound samples per cause without a per-error search. Legacy JSON is unchanged.
+    if group_count <= 32 {
         let relative_path = path
             .and_then(|path| path.strip_prefix(&result.root).ok())
             .map(Path::to_path_buf);
@@ -602,7 +615,8 @@ mod tests {
         }
         assert_eq!(result.error_count, 106);
         assert_eq!(result.coverage.permission_denied, 105);
-        assert_eq!(result.coverage.samples.len(), 5);
+        assert_eq!(result.coverage.changed_during_scan, 1);
+        assert_eq!(result.coverage.samples.len(), 33);
         assert_eq!(
             result.coverage.samples[0].kind,
             IssueKind::ChangedDuringScan

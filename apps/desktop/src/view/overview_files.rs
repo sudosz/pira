@@ -308,7 +308,14 @@ fn scan_reasons(scan: &Scan) -> Vec<String> {
         reasons.push(format!("{denied} folder-scan permission {issue}"));
     }
     // Older scan JSON may lack typed details for its read errors.
-    let other = scan.error_count.saturating_sub(denied);
+    let changed = scan.coverage.changed_during_scan;
+    if changed > 0 {
+        reasons.push(format!("{changed} changed during scan"));
+    }
+    let other = scan
+        .error_count
+        .saturating_sub(denied)
+        .saturating_sub(changed);
     if other > 0 {
         let error = if other == 1 { "error" } else { "errors" };
         reasons.push(format!("{other} other read {error}"));
@@ -330,93 +337,188 @@ fn issue_path_label(relative_path: Option<&Path>) -> String {
     }
 }
 
-fn coverage_details(scan: &Scan, p: Palette) -> Div {
+/// Only paths attributed to the selected root can be copied. No lookup or
+/// canonicalization: clipboard contents describe the historical scan.
+fn issue_full_path(root: &Path, relative: Option<&Path>) -> Option<std::path::PathBuf> {
+    let relative = relative?;
+    if !root.is_absolute()
+        || !relative
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return None;
+    }
+    let full = root.join(relative);
+    full.to_str()?;
+    Some(full)
+}
+
+fn issue_groups(scan: &Scan) -> [(IssueKind, &'static str, u64); 3] {
+    let denied = scan.coverage.permission_denied;
+    let changed = scan.coverage.changed_during_scan;
+    [
+        (IssueKind::PermissionDenied, "No read permission", denied),
+        (
+            IssueKind::ChangedDuringScan,
+            "Path changed during scan",
+            changed,
+        ),
+        (
+            IssueKind::Other,
+            "Other read errors",
+            scan.error_count
+                .saturating_sub(denied)
+                .saturating_sub(changed),
+        ),
+    ]
+}
+
+pub(super) fn coverage_details(
+    this: &Workspace,
+    scan: &std::sync::Arc<Scan>,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Option<Div> {
+    if !this.overview_scan_details || scan_reasons(scan).is_empty() {
+        return None;
+    }
     let mut card = panel(p)
-        .child(heading("Folder scan coverage", p))
-        .child(label(
-            "Files and totals include only what Pira could read. This is separate from drive health.",
-            p.muted,
-        ));
-    if scan.coverage.permission_denied > 0 {
+        .child(div().flex().items_center().justify_between().gap_2()
+            .child(heading("Folder scan coverage", p))
+            .child(chart_button("overview-scan-details", p, |this, _, window, cx| {
+                this.overview_scan_details = false;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }, cx).aria_label("Hide scan details").hover(move |style| style.bg(rgb(p.active)))
+            .child(label("Close", p.muted))))
+        .child(label("Totals include only indexed files. Unreadable paths and their contents are not counted.", p.muted));
+    if scan.cancelled || scan.truncated {
         card = card.child(label(
-            "Protected app and system folders can be unreadable. To scan a specific folder, choose one your account can read and try again. Pira does not change folder permissions.",
+            "The scan stopped before visiting every path. Unvisited paths are not known.",
             p.muted,
         ));
     }
-    if !scan.coverage.samples.is_empty() {
+    if scan.coverage.permission_denied > 0 {
+        card = card.child(label("Protected folders can be unreadable. Choose a location your account can read and try again. Pira does not change permissions.", p.muted));
+    }
+    if scan.error_count > 0 {
         card = card.child(label(
             format!(
-                "Showing {} of {} read issues · Paths relative to the scanned folder",
-                scan.coverage.samples.len(),
-                scan.error_count
+                "{} read issues · {} path samples retained (up to 32 per cause)",
+                scan.error_count,
+                scan.coverage.samples.len()
             ),
             p.dim,
         ));
     }
-    card.children(scan.coverage.samples.iter().map(|issue| {
-        let reason = match issue.kind {
-            IssueKind::PermissionDenied => "No read permission",
-            IssueKind::ChangedDuringScan => "Path changed during scan",
-            IssueKind::Other => "Could not read path",
-        };
-        let path = issue_path_label(issue.relative_path.as_deref());
-        label(format!("{reason} · {path}"), p.muted)
-            .min_w_0()
-            .truncate()
-    }))
-}
-
-pub(super) fn coverage_footer(
-    this: &Workspace,
-    scan: &Scan,
-    p: Palette,
-    cx: &Context<Workspace>,
-) -> Option<Div> {
-    let reasons = scan_reasons(scan);
-    if reasons.is_empty() {
-        return None;
-    }
-    let open = this.overview_scan_details;
-    let toggle = chart_button(
-        "overview-scan-details",
-        p,
-        |this, _, _, cx| {
-            this.overview_scan_details = !this.overview_scan_details;
-            cx.notify();
-        },
-        cx,
-    )
-    .aria_label("Folder scan details")
-    .aria_expanded(open)
-    .hover(move |style| style.bg(rgb(p.active)))
-    .child(label(
-        if open {
-            "Hide scan details"
-        } else {
-            "Show scan details"
-        },
-        p.text,
-    ));
-    Some(
-        div()
+    for (group_index, (kind, title, total)) in issue_groups(scan).into_iter().enumerate() {
+        if total == 0 {
+            continue;
+        }
+        let expanded = this.overview_scan_issue_groups[group_index].unwrap_or(total <= 8);
+        let mut group = div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .pt_2()
             .child(
+                chart_button(
+                    ("scan-issue-group", group_index),
+                    p,
+                    move |this, _, _, cx| {
+                        this.overview_scan_issue_groups[group_index] = Some(!expanded);
+                        cx.notify();
+                    },
+                    cx,
+                )
+                .aria_expanded(expanded)
+                .aria_label(format!("{title}: {total} issues"))
+                .hover(move |style| style.bg(rgb(p.active)))
+                .child(label(
+                    format!("{}  {title} · {total}", if expanded { "▾" } else { "▸" }),
+                    p.text,
+                )),
+            );
+        if !expanded {
+            card = card.child(group);
+            continue;
+        }
+        let mut shown = 0_u64;
+        for (index, issue) in scan
+            .coverage
+            .samples
+            .iter()
+            .enumerate()
+            .filter(|(_, issue)| issue.kind == kind)
+        {
+            shown += 1;
+            let caption = issue_path_label(issue.relative_path.as_deref());
+            let full = issue_full_path(&scan.root, issue.relative_path.as_deref());
+            let tip = full
+                .as_deref()
+                .map(typography::path_label)
+                .unwrap_or_else(|| caption.clone());
+            let mut row = div().flex().items_center().gap_2().min_w_0().child(
                 div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(label(
-                        format!("Partial scan · {}", reasons.join(" · ")),
-                        p.muted,
-                    ))
-                    .child(toggle),
-            )
-            .when(open, |footer| footer.child(coverage_details(scan, p))),
-    )
+                    .id(("scan-issue-path", index))
+                    .role(Role::Group)
+                    .aria_label(format!("{title}: {caption}"))
+                    .flex_1()
+                    .min_w_0()
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| FullPathTip {
+                            value: tip.clone(),
+                            palette: p,
+                        })
+                        .into()
+                    })
+                    .child(label(caption.clone(), p.muted).truncate()),
+            );
+            if let Some(path) = full {
+                let snapshot = std::sync::Arc::downgrade(scan);
+                row = row.child(
+                    chart_button(
+                        ("scan-issue-copy", index),
+                        p,
+                        move |this, _, _, cx| {
+                            if let (Some(old), Some(current)) =
+                                (snapshot.upgrade(), this.scan.as_ref())
+                                && std::sync::Arc::ptr_eq(&old, current)
+                                && this.cancel.is_none()
+                                && file_properties::copy_path(&path, cx)
+                            {
+                                this.message = "Scan issue path copied.".into();
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )
+                    .aria_label(format!("Copy path: {caption}"))
+                    .hover(move |style| style.bg(rgb(p.active)))
+                    .child(label("Copy path", p.text)),
+                );
+            }
+            group = group.child(row);
+        }
+        if total > shown {
+            group = group.child(label(
+                format!(
+                    "{} additional issues without retained path details",
+                    total - shown
+                ),
+                p.dim,
+            ));
+        }
+        card = card.child(group);
+    }
+    Some(card)
+}
+
+pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {
+    let reasons = scan_reasons(scan);
+    (!reasons.is_empty()).then(|| format!("Partial scan · {}  ›", reasons.join(" · ")))
 }
 
 #[cfg(test)]
@@ -460,6 +562,28 @@ mod coverage_tests {
             ["2 other read errors"]
         );
         assert!(scan_reasons(&scan_with_errors(0, 0)).is_empty());
+    }
+
+    #[test]
+    fn groups_have_exact_counts_and_only_safe_paths_are_copyable() {
+        let mut scan = scan_with_errors(10, 6);
+        scan.coverage.changed_during_scan = 2;
+        assert_eq!(issue_groups(&scan).map(|(_, _, count)| count), [6, 2, 2]);
+        let root = std::env::temp_dir();
+        assert_eq!(
+            issue_full_path(&root, Some(Path::new("sample/file"))),
+            Some(root.join("sample/file"))
+        );
+        assert_eq!(
+            issue_full_path(&root, Some(Path::new(""))),
+            Some(root.clone())
+        );
+        assert_eq!(issue_full_path(&root, Some(Path::new("../outside"))), None);
+        assert_eq!(issue_full_path(&root, None), None);
+        assert_eq!(
+            issue_full_path(Path::new("relative"), Some(Path::new("file"))),
+            None
+        );
     }
 
     #[test]
