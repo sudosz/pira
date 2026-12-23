@@ -458,6 +458,24 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         click_visible("Search catalog")
         wait(lambda: find("2 shown · 2 indexed"), "accessible saved result summary")
         assert not find("Scan activity"), "Catalog search started an ordinary scan"
+        def saved_paths():
+            prefix = "Saved file: "
+            return [(n.get_name() or "").translate({0x2066: None, 0x2069: None})[len(prefix):]
+                    for n in tree(app()) if (n.get_name() or "").startswith(prefix)]
+        wait(lambda: saved_paths() == ["photo.png", "گزارش.txt"], "default largest first")
+        snapshot = hashlib.sha256(dbs[0].read_bytes()).hexdigest()
+        click_visible("Smallest first")
+        click_visible("Search catalog")
+        wait(lambda: saved_paths() == ["گزارش.txt", "photo.png"], "database smallest first")
+        click_visible("100 MiB+")
+        click_visible("Search catalog")
+        wait(lambda: find("0 shown · 2 indexed"), "inclusive size floor excludes tiny files")
+        click_visible("Under 1 MiB")
+        click_visible("Search catalog")
+        wait(lambda: find("2 shown · 2 indexed"), "small file range")
+        click_visible("Any size")
+        click_visible("Largest first")
+        assert hashlib.sha256(dbs[0].read_bytes()).hexdigest() == snapshot, "Size/order searches changed the saved index"
         assert [json.loads(row) for row in (stage / "picks.jsonl").read_text().splitlines()] == [
             ["Select the indexed folder", "catalog"],
             ["Select the private catalog store", "catalog-store"],

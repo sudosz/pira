@@ -826,7 +826,7 @@ pira catalog --store ./pira-index refresh /path/to/folder
 pira catalog --store ./pira-index search /path/to/folder report --category document --limit 50
 ```
 
-Search is a case-insensitive literal substring match over the last snapshot, ordered by size.
+Search is a case-insensitive literal substring match over the last snapshot, largest first by default. Use `--min-bytes` and `--max-bytes` for inclusive indexed logical-size bounds, and `--sort smallest` or `--sort path` for alternate orders. Filters and sort apply before the result limit without changing or rescanning the saved catalog.
 Add `--persian` to match Persian and Arabic variants of ی and ک. The original paths and
 half-spaces are preserved, and existing catalogs do not need to be rebuilt.
 Run `refresh` to see filesystem changes. The refresh streams file metadata into
@@ -847,7 +847,7 @@ changing an existing item or starting a scan. On Unix the new folder is created
 without group or other access. On Windows choose a parent only your account can
 access: the folder inherits its permissions, and Pira does not verify the ACL.
 
-Search, filter and copy original paths from a saved snapshot without rescanning.
+Search, filter by category or size, choose largest/smallest/path order and copy exact original paths from a saved snapshot without rescanning. These are indexed logical sizes, not current filesystem allocation.
 To build or rebuild the index, separately choose **Review refresh**, then **Scan
 and save index**. While it runs, the progress display shows actual files and
 logical bytes found, not an estimated percentage. Cancel stops the refresh when
