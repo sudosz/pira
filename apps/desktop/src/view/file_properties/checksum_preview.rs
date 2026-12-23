@@ -31,6 +31,11 @@ impl State {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn is_pending(&self) -> bool {
+        self.pending.is_some()
+    }
+
     pub(super) fn controls(&self, entry: &Entry) -> [Option<&FocusHandle>; 3] {
         if self.pending.is_some() {
             [None, None, Some(&self.action_focus)]
@@ -94,6 +99,10 @@ fn calculate(
     let Item::File(entry) = &details.item else {
         return;
     };
+    #[cfg(target_os = "linux")]
+    if details.archive_verify.active() {
+        return;
+    }
     if details.checksum.pending.is_some() || !integrity_manifest::indexed_checksum_available(entry)
     {
         return;

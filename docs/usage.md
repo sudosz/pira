@@ -149,7 +149,15 @@ source of a digest.
 
 ### Verify one ZIP member without extraction (Linux)
 
-First inspect the ZIP metadata to identify a zero-based member index. Review
+In the Linux desktop, scan the folder, open a ZIP file's **Properties** and
+select **Inspect ZIP metadata**. Eligible rows in a clean archive offer
+**Review member CRC32**. Review the exact member and expected CRC32 and
+length before choosing **Verify selected member**. Cancel the review or stop
+an active check without retaining its result. Switching members, pages,
+Properties tabs or closing the inspector discards pending results. The
+archive must still match the fresh scan metadata on both steps.
+
+For the CLI, first inspect the ZIP metadata to identify a zero-based member index. Review
 the selected member and its exact local header and range before reading its
 payload:
 

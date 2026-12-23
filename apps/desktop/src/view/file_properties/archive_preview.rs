@@ -27,11 +27,19 @@ impl State {
         matches!(self.status, Status::Idle) && zip_inventory::indexed_preview_available(entry)
     }
 
-    fn report(&self) -> Option<&Report> {
+    pub(super) fn report(&self) -> Option<&Report> {
         match &self.status {
             Status::Finished(Ok(report)) => Some(report),
             _ => None,
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn visible_members(&self) -> &[Member] {
+        self.report().map_or(&[], |report| {
+            let start = self.page * PAGE_SIZE;
+            &report.members[start..(start + PAGE_SIZE).min(report.members.len())]
+        })
     }
 
     pub(super) fn controls(&self) -> (bool, bool) {
@@ -107,6 +115,8 @@ fn turn_page(this: &mut Workspace, next: bool, window: &mut Window, cx: &mut Con
     } else {
         return;
     }
+    #[cfg(target_os = "linux")]
+    details.archive_verify.cancel();
     let (previous, following) = details.archive.controls();
     // Keep focus on the invoked direction unless that button vanished.
     window.focus(
@@ -164,7 +174,7 @@ fn member_name(row: &Member) -> String {
 
 // Deliberately break long archive-controlled unspaced strings for display.
 // The accessible row retains the exact original text without inserted breaks.
-fn wrapped_name(name: &str) -> String {
+pub(super) fn wrapped_name(name: &str) -> String {
     let mut result = String::new();
     for (index, ch) in name.chars().enumerate() {
         if index > 0 && index.is_multiple_of(28) {
@@ -231,7 +241,7 @@ pub(super) fn render(
     let section=section(p)
         .child(label("ZIP metadata",p.text))
         .child(label("Reads declared metadata from the current file at this path only if its live scan metadata still matches. This is not proof of file identity, contents or integrity.",p.muted))
-        .child(label("ZIP32 only: 4 MiB central directory, 4,096 members. No extraction, passwords, local header validation or member data reads.",p.muted));
+        .child(label("Metadata view: ZIP32 only, up to 4 MiB central directory and 4,096 members. No local headers, member data, extraction or passwords are read by this inspection.",p.muted));
     match &details.archive.status {
         Status::Idle if details.archive.can_inspect(entry) => {
             section.child(div().flex().child(control(
@@ -266,6 +276,7 @@ pub(super) fn render(
             let (previous, next) = details.archive.controls();
             section.child(status_label(summary,p))
                 .child(label("Declared sizes and flags are unverified, including rows without flags. Extraction is not available.",p.muted))
+                .when(cfg!(target_os = "linux") && report.members_with_concerns>0, |section| section.child(label("Member CRC32 checks require an archive with no flagged metadata.",p.muted)))
                 .when(total==0,|section|section.child(label("The central directory declares no members.",p.text)))
                 .when(total>0,|section|section.child(
                     div().flex().flex_wrap().items_center().gap_2()
@@ -275,12 +286,17 @@ pub(super) fn render(
                             |this,_,window,cx|turn_page(this,false,window,cx))))
                         .when(next,|row|row.child(control("archive-next-page","Next members",&this.inspector_archive_page_focus[1],p,cx,
                             |this,_,window,cx|turn_page(this,true,window,cx))))
-                ).children(report.members[first..end].iter().map(|row|{
-                    div().id(("archive-member",row.index)).role(Role::Group).aria_label(row_label(row))
+                ).children(report.members[first..end].iter().enumerate().map(|(slot,row)|{
+                    #[cfg(not(target_os = "linux"))]
+                    let _=slot;
+                    let card=div().id(("archive-member",row.index)).role(Role::Group).aria_label(row_label(row))
                         .min_w_0().flex().flex_col().gap_1().border_t_1().border_color(rgb(p.border)).pt_2()
                         .child(label(format!("{} · {}",row.index+1,wrapped_name(&member_name(row))),p.text).whitespace_normal())
                         .child(label(row_details(row),p.muted).whitespace_normal())
-                        .child(label(row_concerns(row),if row.concerns.is_empty(){p.muted}else{p.text}).whitespace_normal())
+                        .child(label(row_concerns(row),if row.concerns.is_empty(){p.muted}else{p.text}).whitespace_normal());
+                    #[cfg(target_os = "linux")]
+                    let card=card.when_some(super::archive_verification::member_section(details,report,row,slot,p,cx),|card,check|card.child(check));
+                    card
                 })))
         }
     }

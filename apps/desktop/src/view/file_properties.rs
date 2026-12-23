@@ -1,5 +1,7 @@
 //! Shared Properties for indexed folders and files.
 mod archive_preview;
+#[cfg(target_os = "linux")]
+mod archive_verification;
 mod checksum_preview;
 mod facts;
 use super::{FullPathTip, Palette, heading, health_capacity, indexed_modified, label, panel};
@@ -20,6 +22,8 @@ pub(crate) struct FileInspection {
     copied: bool,
     preview: FilePreview,
     archive: archive_preview::State,
+    #[cfg(target_os = "linux")]
+    archive_verify: archive_verification::State,
     checksum: checksum_preview::State,
     tab: Tab,
     metadata: Option<Option<facts::Facts>>,
@@ -168,6 +172,8 @@ fn open_item(
         copied: false,
         preview: FilePreview::Idle,
         archive: Default::default(),
+        #[cfg(target_os = "linux")]
+        archive_verify: archive_verification::State::new(cx),
         checksum: checksum_preview::State::new(cx),
         tab: Tab::General,
         metadata: None,
@@ -280,10 +286,20 @@ pub(super) fn cycle_focus(
             controls.push(&this.inspector_archive_page_focus[1]);
         }
     }
+    #[cfg(target_os = "linux")]
+    if details.tab == Tab::General {
+        controls.extend(details.archive_verify.controls(details));
+    }
     if details.tab == Tab::General
         && let Item::File(entry) = &details.item
     {
-        controls.extend(details.checksum.controls(entry).into_iter().flatten());
+        #[cfg(target_os = "linux")]
+        let checksum_visible = !details.archive_verify.active();
+        #[cfg(not(target_os = "linux"))]
+        let checksum_visible = true;
+        if checksum_visible {
+            controls.extend(details.checksum.controls(entry).into_iter().flatten());
+        }
     }
     let next = match controls.iter().position(|handle| handle.is_focused(window)) {
         Some(index) if previous => (index + controls.len() - 1) % controls.len(),
@@ -295,13 +311,13 @@ pub(super) fn cycle_focus(
 }
 
 fn control(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     text: &'static str,
     focus: &FocusHandle,
     p: Palette,
     cx: &Context<Workspace>,
     handler: impl Fn(&mut Workspace, &gpui::ClickEvent, &mut Window, &mut Context<Workspace>) + 'static,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
@@ -438,6 +454,10 @@ fn tabs(
 
 fn select_tab(this: &mut Workspace, tab: Tab, window: &mut Window, cx: &mut Context<Workspace>) {
     if let Some(details) = this.file_inspection.as_mut() {
+        #[cfg(target_os = "linux")]
+        if details.tab != tab {
+            details.archive_verify.cancel();
+        }
         details.tab = tab;
         window.focus(&this.inspector_tab_focus[tab as usize], cx);
         cx.notify();
@@ -730,7 +750,18 @@ fn general(
                 } else {
                     item.child(preview_panel(this, details, entry, p, cx))
                 };
-                item.child(checksum_preview::render(details, entry, p, cx))
+                #[cfg(target_os = "linux")]
+                let item = if details.archive_verify.active() {
+                    item.child(label(
+                        "Dismiss the member check to calculate a separate file checksum.",
+                        p.muted,
+                    ))
+                } else {
+                    item.child(checksum_preview::render(details, entry, p, cx))
+                };
+                #[cfg(not(target_os = "linux"))]
+                let item = item.child(checksum_preview::render(details, entry, p, cx));
+                item
             },
         )
 }

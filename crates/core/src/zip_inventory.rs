@@ -681,7 +681,7 @@ pub fn inspect(_: &Path) -> io::Result<Report> {
 #[cfg(target_os = "linux")]
 mod verification;
 #[cfg(target_os = "linux")]
-pub use verification::{Verification, verify};
+pub use verification::{MAX_COMPRESSED, MAX_UNCOMPRESSED, Verification, verify, verify_indexed};
 
 #[cfg(test)]
 mod tests {
@@ -977,12 +977,30 @@ mod tests {
             inspect_indexed(entry).unwrap().members[0].name.as_deref(),
             Some("original.txt")
         );
+        let cancel = AtomicBool::new(false);
+        let review = verify_indexed(entry, 0, None, &cancel).unwrap();
+        assert!(!review.payload_read && review.member_verified.is_none());
+        assert_eq!(review.name, "original.txt");
+        let verified = verify_indexed(entry, 0, Some(&review.approval), &cancel).unwrap();
+        assert_eq!(verified.member_verified, Some(true));
+        assert_eq!(
+            verify_indexed(entry, 0, Some(&review.approval), &AtomicBool::new(true))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
         // The guard is intentionally transient, not a catalog identity.
         let stored: crate::scan::Entry =
             serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
         assert!(!indexed_preview_available(&stored));
         assert_eq!(
             inspect_indexed(&stored).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            verify_indexed(&stored, 0, None, &cancel)
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::InvalidInput
         );
         // A replacement of the same byte length with a restored modification
@@ -1004,6 +1022,14 @@ mod tests {
             inspect_indexed(entry).unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+        for approval in [None, Some(review.approval.as_str())] {
+            assert_eq!(
+                verify_indexed(entry, 0, approval, &cancel)
+                    .unwrap_err()
+                    .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
         assert_eq!(
             fs::metadata(&archive).unwrap().accessed().unwrap(),
             UNIX_EPOCH

@@ -5,6 +5,7 @@ use serde::Serialize;
 use std::{
     io::{self, Read, Seek, SeekFrom},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 pub const MAX_COMPRESSED: u64 = 64 * 1024 * 1024;
@@ -200,18 +201,64 @@ fn local_ranges(
     selected.ok_or_else(|| invalid("Selected member local range missing"))
 }
 
+fn check_cancel(cancel: &AtomicBool) -> io::Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "ZIP member verification stopped",
+        ));
+    }
+    Ok(())
+}
+
+// read_exact deliberately retries Interrupted; do not return Interrupted
+// here or a cancelled read could spin. The outer request normalizes this
+// to Interrupted after the operation returns.
+struct CancelReader<'a, R> {
+    inner: &'a mut R,
+    cancel: &'a AtomicBool,
+}
+impl<R: Read> Read for CancelReader<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("ZIP member verification stopped"));
+        }
+        self.inner.read(buffer)
+    }
+}
+impl<R: Seek> Seek for CancelReader<'_, R> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::other("ZIP member verification stopped"));
+        }
+        self.inner.seek(position)
+    }
+}
+
+#[cfg(test)]
 fn payload(reader: &mut (impl Read + Seek), reviewed: &mut Reviewed) -> io::Result<()> {
+    payload_cancellable(reader, reviewed, &AtomicBool::new(false))
+}
+
+fn payload_cancellable(
+    reader: &mut (impl Read + Seek),
+    reviewed: &mut Reviewed,
+    cancel: &AtomicBool,
+) -> io::Result<()> {
+    check_cancel(cancel)?;
     let report = &mut reviewed.report;
     reader.seek(SeekFrom::Start(reviewed.data_offset))?;
     let (actual_bytes, crc) = match report.compression_method {
-        0 => stored(reader, report.declared_compressed_bytes)?,
+        0 => stored(reader, report.declared_compressed_bytes, cancel)?,
         8 => deflate(
             reader,
             report.declared_compressed_bytes,
             report.declared_uncompressed_bytes,
+            cancel,
         )?,
         _ => return Err(unsupported("Unsupported compression method")),
     };
+    check_cancel(cancel)?;
     report.mode = "zip32_single_member_crc32";
     report.payload_read = report.declared_compressed_bytes != 0;
     report.actual_uncompressed_bytes = Some(actual_bytes);
@@ -221,11 +268,12 @@ fn payload(reader: &mut (impl Read + Seek), reviewed: &mut Reviewed) -> io::Resu
     Ok(())
 }
 
-fn stored(reader: &mut impl Read, bytes: u64) -> io::Result<(u64, u32)> {
+fn stored(reader: &mut impl Read, bytes: u64, cancel: &AtomicBool) -> io::Result<(u64, u32)> {
     let mut buffer = [0u8; CHUNK];
     let mut crc = crc32fast::Hasher::new();
     let mut remaining = bytes;
     while remaining > 0 {
+        check_cancel(cancel)?;
         let count = remaining.min(CHUNK as u64) as usize;
         reader.read_exact(&mut buffer[..count])?;
         crc.update(&buffer[..count]);
@@ -234,7 +282,12 @@ fn stored(reader: &mut impl Read, bytes: u64) -> io::Result<(u64, u32)> {
     Ok((bytes, crc.finalize()))
 }
 
-fn deflate(reader: &mut impl Read, compressed: u64, declared: u64) -> io::Result<(u64, u32)> {
+fn deflate(
+    reader: &mut impl Read,
+    compressed: u64,
+    declared: u64,
+    cancel: &AtomicBool,
+) -> io::Result<(u64, u32)> {
     use flate2::{Decompress, FlushDecompress, Status};
     let mut decoder = Decompress::new(false); // raw deflate; ZIP supplies CRC
     let mut crc = crc32fast::Hasher::new();
@@ -243,6 +296,7 @@ fn deflate(reader: &mut impl Read, compressed: u64, declared: u64) -> io::Result
     let mut remaining = compressed;
     let (mut at, mut available) = (0, 0);
     loop {
+        check_cancel(cancel)?;
         if at == available && remaining > 0 {
             available = remaining.min(CHUNK as u64) as usize;
             reader.read_exact(&mut input[..available])?;
@@ -283,8 +337,46 @@ pub fn verify(
     member_index: usize,
     approval: Option<&str>,
 ) -> io::Result<Verification> {
-    super::with_pinned_linux(path, None, |file, length, identity, validate| {
-        let mut reviewed = review(file, length, identity, member_index)?;
+    verify_bound(path, None, member_index, approval, &AtomicBool::new(false))
+}
+
+/// Desktop-only scan guard applies before reading any archive bytes, for
+/// BOTH metadata review and approved payload verification.
+pub fn verify_indexed(
+    entry: &crate::scan::Entry,
+    member_index: usize,
+    approval: Option<&str>,
+    cancel: &AtomicBool,
+) -> io::Result<Verification> {
+    if !super::indexed_preview_available(entry) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A fresh eligible ZIP scan is required",
+        ));
+    }
+    verify_bound(&entry.path, Some(entry), member_index, approval, cancel)
+}
+
+fn verify_bound(
+    path: &Path,
+    indexed: Option<&crate::scan::Entry>,
+    member_index: usize,
+    approval: Option<&str>,
+    cancel: &AtomicBool,
+) -> io::Result<Verification> {
+    check_cancel(cancel)?;
+    super::with_pinned_linux(path, indexed, |file, length, identity, validate| {
+        let result = review(
+            &mut CancelReader {
+                inner: file,
+                cancel,
+            },
+            length,
+            identity,
+            member_index,
+        );
+        check_cancel(cancel)?;
+        let mut reviewed = result?;
         if let Some(approval) = approval {
             if approval != reviewed.report.approval {
                 return Err(io::Error::new(
@@ -292,11 +384,20 @@ pub fn verify(
                     "Archive or selected member changed; review again",
                 ));
             }
-            // Recheck the exact open descriptor and named path immediately
-            // before content I/O. The outer helper rechecks after I/O as well.
             validate(file)?;
-            payload(file, &mut reviewed)?;
+            check_cancel(cancel)?;
+            let result = payload_cancellable(
+                &mut CancelReader {
+                    inner: file,
+                    cancel,
+                },
+                &mut reviewed,
+                cancel,
+            );
+            check_cancel(cancel)?;
+            result?;
         }
+        check_cancel(cancel)?;
         Ok(reviewed.report)
     })
 }
