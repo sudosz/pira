@@ -118,6 +118,11 @@ jobs:
               echo 'Linux guarded schedule draft review, exact exports or stale review handling did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-backup-schedule-linux.py target/debug/pira-desktop \
+                --status-only --cli target/debug/pira; then
+              echo 'Explicit Linux timer status, unknown state or scoped fixture guards did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-organizer-group-linux.py target/debug/pira-desktop; then
               echo 'Organizer group rename and receipt-backed undo did not pass.'
               outcome=1

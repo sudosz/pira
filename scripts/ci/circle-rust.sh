@@ -38,6 +38,6 @@ fi
 rustup run "$toolchain" rustc --version --verbose
 case "$mode" in
   native-copy) rustup run "$toolchain" cargo test --locked -p pira-core -p pira-cli -p pira-windows-apps -- --test-threads=1 ;;
-  desktop) rustup run "$toolchain" cargo test --locked -p pira-windows-apps; rustup run "$toolchain" cargo build --locked -p pira-desktop ;;
+  desktop) rustup run "$toolchain" cargo test --locked -p pira-windows-apps; rustup run "$toolchain" cargo build --locked -p pira-desktop -p pira-cli ;;
   package) rustup run "$toolchain" cargo build --release --locked -p pira-cli -p pira-desktop ;;
 esac

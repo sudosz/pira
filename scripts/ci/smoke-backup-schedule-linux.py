@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Probe exact guarded Linux unit drafts in a private desktop; never install or run units."""
 import argparse
+from contextlib import nullcontext
+import importlib.util
 import hashlib
 import json
 import os
@@ -95,7 +97,84 @@ def assert_unchanged(root, fixtures):
         "A unit file was written to the private fixture"
 
 
-def drive(binary, root):
+def status_expected(report):
+    assert report["mode"] == "systemd-user-name-status-only"
+    assert report["configuration_match_verified"] is False
+    assert report["backup_success_verified"] is False
+    assert report["systemd_changed"] is False
+    file_labels = {
+        "not_observed": "Not reported", "unavailable": "Unknown (query unavailable)",
+        "ambiguous": "Ambiguous matching records", "enabled": "Enabled",
+        "enabled_runtime": "Enabled for this session", "disabled": "Disabled",
+        "static": "Static", "masked": "Masked", "masked_runtime": "Masked for this session",
+        "linked": "Linked", "linked_runtime": "Linked for this session", "alias": "Alias",
+        "indirect": "Indirect", "generated": "Generated", "transient": "Transient",
+        "unknown": "Unrecognized state",
+    }
+    load_labels = {"loaded": "Loaded", "not_found": "Not found", "masked": "Masked",
+                   "error": "Load error", "bad_setting": "Bad setting", "stub": "Stub",
+                   "unknown": "Unrecognized load state"}
+    active_labels = {"active": "Active", "inactive": "Inactive", "failed": "Failed",
+                     "activating": "Activating", "deactivating": "Deactivating",
+                     "reloading": "Reloading", "maintenance": "Maintenance",
+                     "refreshing": "Refreshing", "unknown": "Unrecognized active state"}
+    runtime_labels = {"unavailable": "Unknown (query unavailable)",
+                      "not_observed": "Not observed in manager memory",
+                      "ambiguous": "Ambiguous runtime record"}
+    complete = report["file_query"] == report["runtime_query"] == "received"
+    notice = ("Status observed for exact unit names. Not reported does not prove inactive or absent."
+              if complete else
+              "Some or all status queries were unavailable. Unknown is not inactive or disabled.")
+    names = []
+    for key in ("timer", "service"):
+        unit = report[key]
+        name = "pira-local-backup." + key
+        assert unit["name"] == name
+        runtime = unit["runtime"]
+        if runtime["observation"] == "observed":
+            runtime_text = " · ".join((load_labels[runtime["load"]],
+                                        active_labels[runtime["active"]],
+                                        runtime["sub_state"] or "Unrecognized sub-state"))
+        else:
+            runtime_text = runtime_labels[runtime["observation"]]
+        names.append(f"{name} · Installed-file state: {file_labels[unit['installed_file']]} · Runtime: {runtime_text}")
+    return [notice, *names]
+
+
+def expected_status(cli):
+    # This variant is confined to a disposable hosted CircleCI runner.
+    # Do not override the native provider's fixed current-user bus address.
+    bus = Path(f"/run/user/{os.geteuid()}/bus")
+    if not bus.exists():
+        report = {"mode": "systemd-user-name-status-only", "configuration_match_verified": False,
+                  "backup_success_verified": False, "systemd_changed": False,
+                  "file_query": "unavailable", "runtime_query": "unavailable"}
+        for key in ("timer", "service"):
+            report[key] = {"name": "pira-local-backup." + key, "installed_file": "unavailable",
+                           "runtime": {"observation": "unavailable"}}
+    else:
+        # Real read-only CLI query is allowed only on this disposable CI VM.
+        # Nonzero is expected if status is unavailable or partial.
+        assert cli is not None, "CI timer status needs the matching CLI binary"
+        result = subprocess.run([str(cli), "backup-schedule-status"],
+                                capture_output=True, timeout=10)
+        report = json.loads(result.stdout)
+        complete = report["file_query"] == report["runtime_query"] == "received"
+        assert (result.returncode == 0) == complete
+    return status_expected(report)
+
+
+def private_reads(paths):
+    # Reuse exact private fixture inotify watcher; no real runtime paths watched.
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(
+        "private_fixture_watch", Path(__file__).with_name("smoke-app-inventory-linux.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.Reads(paths)
+
+
+def drive(binary, root, status_only=False, cli=None):
     if (os.environ.get("PIRA_TEST_SCHEDULE_ROOT") != str(root)
             or os.environ.get("XDG_RUNTIME_DIR") != str(root / "runtime")
             or os.environ.get("DBUS_SYSTEM_BUS_ADDRESS") != f"unix:path={root / 'runtime/no-system-bus'}"
@@ -107,6 +186,14 @@ def drive(binary, root):
         assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
         assert stat.S_IMODE(info.st_mode) == 0o700
     fixtures = fixture_state(root)
+    if status_only:
+        config, _, selected = fixtures
+        os.utime(config, ns=(978307200000000000, config.stat().st_mtime_ns))
+        config_stamp = file_identity(config, include_atime=True)
+        fixtures = (config, file_identity(config), selected)
+        watched = private_reads([config, *(path for path, _, _ in selected)])
+    else:
+        watched = nullcontext()
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -116,7 +203,7 @@ def drive(binary, root):
     Atspi.set_timeout(2000, 2000)
     Atspi.init()
     desktop = Atspi.get_desktop(0)
-    with (root / "app.log").open("w+") as log:
+    with watched as reads, (root / "app.log").open("w+") as log:
         app = subprocess.Popen([str(binary), "--backup", str(root / "repo"), str(root / "private password")],
                                stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -163,19 +250,19 @@ def drive(binary, root):
             def click(name, role=Atspi.Role.PUSH_BUTTON):
                 def unique():
                     nodes = find(name, role)
-                    return nodes[0] if len(nodes) == 1 else None
-                node = wait(unique, f"control {name!r}")
+                    return (nodes[0].get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                            if len(nodes) == 1 else None)
+                rect = wait(unique, f"control {name!r}")
                 # Scroll and click the measured rectangle inside this window;
                 # do not trigger a clipped/offscreen control by accessibility action.
                 for _ in range(36):
-                    rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
                     if rect.height > 0 and 65 <= rect.y and rect.y + rect.height <= height - 35:
                         break
                     direction = "5" if rect.y + rect.height > height - 35 else "4"
                     run("xdotool", "mousemove", "--window", window, str(width - 100),
                         str(height // 2), "click", direction)
                     time.sleep(.12)
-                    node = wait(unique, name)
+                    rect = wait(unique, name)
                 else:
                     raise RuntimeError("Cannot scroll into view: " + name)
                 run("xdotool", "mousemove", "--window", window, str(rect.x + rect.width // 2),
@@ -238,6 +325,38 @@ def drive(binary, root):
 
             click("Schedule preview")
             wait(no_copy, "initial calendar and source form with no exports")
+            if status_only:
+                def names():
+                    return [(n.get_name() or "").translate({0x2066: None, 0x2069: None})
+                            for n in tree(appnode())]
+                def untouched_status():
+                    current = names()
+                    return (len(find("Check existing timer")) == 1
+                            and not find("Refresh timer status")
+                            and not any(n.startswith(("pira-local-backup.timer · Installed-file state:",
+                                                      "pira-local-backup.service · Installed-file state:"))
+                                        for n in current))
+                fill("Installed Pira CLI path", str(root / "bin/pira-cli-stub"))
+                fill("Scheduled backup source", str(root / "source space"))
+                wait(untouched_status, "no automatic timer observation")
+                assert reads.drain() == set(), "Status entry opened a private fixture before request"
+                click("Check existing timer")
+                wait(lambda: find("Refresh timer status"), "explicit status result ready")
+                expected = expected_status(cli)
+                wait(lambda: all(names().count(text) == 1 for text in expected),
+                     "exact observed/unknown timer and service statuses")
+                assert reads.drain() == set(), "Status read a repository, password, CLI or source fixture"
+                assert no_copy(), "Status check prepared a draft"
+                click("Back to backups")
+                click("Schedule preview")
+                wait(untouched_status, "leaving Schedule preview clears timer observation")
+                assert reads.drain() == set(), "Reopening Schedule preview read a fixture"
+                assert file_identity(config, include_atime=True) == config_stamp
+                assert_unchanged(root, fixtures)
+                print("Native timer status: explicit observation matches scoped exact CLI state "
+                      "or absent-bus unknown state; no private fixture reads, unit writes, "
+                      "restic or scheduler mutations; leaving clears the observation.")
+                return
             fill("Schedule time", "02:00")
             fill("Fixed UTC offset", "+03:30")
             click("Mon")
@@ -279,10 +398,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--status-only", action="store_true",
+                        help="disposable hosted CircleCI timer status acceptance")
+    parser.add_argument("--cli", type=Path, help="matching CLI for read-only CI manager comparison")
     args = parser.parse_args()
+    if args.status_only and os.environ.get("CIRCLECI") != "true":
+        parser.error("--status-only is confined to disposable hosted CircleCI")
     binary = args.binary.resolve(strict=True)
+    cli = args.cli.resolve(strict=True) if args.cli else None
     if args.inside:
-        drive(binary, args.inside.resolve(strict=True))
+        drive(binary, args.inside.resolve(strict=True), args.status_only, cli)
         return
     with tempfile.TemporaryDirectory(prefix="pira-schedule-smoke-") as scratch:
         root = Path(scratch).resolve()
@@ -298,6 +423,10 @@ def main():
                    PIRA_TEST_SCHEDULE_ROOT=str(root))
         command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s", "-screen 0 1280x960x24 -nolisten tcp",
                    sys.executable, str(Path(__file__).resolve()), str(binary), "--inside", str(root)]
+        if args.status_only:
+            command.append("--status-only")
+            if cli is not None:
+                command.extend(["--cli", str(cli)])
         with subprocess.Popen(command, env=env, start_new_session=True) as process:
             try:
                 code = process.wait(timeout=120)
