@@ -68,7 +68,7 @@ does this with the exact package from the independent verifier.
 ## Before a real release
 
 - Approve and protect a release identity and its key distribution, rotation and revocation procedures. Test fixture keys are not production identities.
-- Define a protected tag/release workflow. Require cross-platform validation for the exact commit and record source and build provenance. Do not grant signing credentials or publication permissions to untrusted CI runs.
+- Define a protected tag/release workflow. Require cross-platform validation for the exact commit and record source and build provenance. Do not grant signing credentials or publication permissions to untrusted CI runs. Follow the [branch cutover checklist](ci.md#branch-cutover-checklist) before changing the supported branch or publishing source-build instructions.
 - Define the corresponding native package identities and checks before adding other targets. A manifest signature does not replace macOS Developer ID/Gatekeeper/notarization or Windows Authenticode. Linux repository distribution, if added, also needs its native signed repository metadata.
 - Test one-command installation and uninstall/upgrade on clean supported platforms after trusted packages exist. Keep prerelease versions opt-in and fail closed on a mismatch or missing signature.
 

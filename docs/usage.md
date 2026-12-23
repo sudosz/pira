@@ -14,9 +14,16 @@ cd pira
 cargo run --locked -p pira-desktop
 ```
 
-Choose **Try sample** to explore without scanning your files, or **Scan a folder** and start with a small folder. If you already know which folder to scan, append `-- /path/to/folder` to the command. **Files** shows the scan results. Browse indexed folders or turn on **Include subfolders** to search across the selected folder and its indexed descendants without rescanning. **Back** and **Forward** return to visited scopes in the current scan; **Up** goes to the parent folder. Search by name/path and filter by category, click a column heading to sort, or use **ⓘ** to open **Properties** for sizes, modification time and the copyable path. Folder Properties shows the indexed contents and, when readable, current permissions and volume usage. The address bar, search and column headings stay in view while the combined file and folder list scrolls. Click a file to select it, use Ctrl-click (Cmd-click on macOS) to add or remove files, or Shift-click for a range. Selection boxes appear only while a selection is active. Right-click a file or open its **⋮** menu for actions. On Linux, the single-file Trash action first opens a review; selection alone never changes anything. **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
+Choose **Try sample** to explore without scanning your files, or **Scan a folder** and start with a small folder. If you already know which folder to scan, append `-- /path/to/folder` to the command. You can also use **Files**, **Health**, **Catalog**, and **Backups** without first scanning a folder. **Skip intro** hides the welcome card, not the sample. Open the offline guide any time with **Help** or **F1**.
 
-On first launch, choose **Scan a folder** for a breakdown by size and type, or **Try sample** to explore an example without accessing your files. Use the sidebar for **Files**, **Health**, **Catalog**, or **Backups** without scanning a folder. **Skip intro** hides the welcome card, not the sample. Open the offline guide any time with **Help** or **F1**.
+In indexed **Files**:
+
+- Browse folders or turn on **Include subfolders** to search across indexed descendants without rescanning. **Back** and **Forward** return to visited scopes; **Up** opens the parent.
+- Search by name or path, filter by category, click a column heading to sort, or use **ⓘ** to open **Properties** for sizes, modification time and the copyable path. Folder Properties shows indexed contents and, when readable, permissions and volume usage.
+- Select a file, use Ctrl-click (Cmd-click on macOS) to add or remove files, or Shift-click for a range. Selection boxes appear only while a selection is active. The address bar, search and column headings stay visible as the list scrolls.
+- Right-click or open **⋮** for available actions. On Linux, the single-file Trash action first opens a review; selection alone never changes anything.
+
+**Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
 
 While scanning, the activity bar shows the actual files, folders, logical bytes, and issues found so far. There is no percentage until the size of the work is known; for a folder walk the total is unknown. **Stop scan** requests cancellation and labels what was found as partial. Turn on **Reduce motion** to keep the state and counts without the moving indicator.
 
@@ -318,7 +325,15 @@ SSH agent, are session-only, and list files without writing to the server.
 
 ### CLI quick start
 
-The CLI does not require GPUI.
+The CLI does not require GPUI or a graphical session. From the source checkout
+above, try a scan without installing the command:
+
+```sh
+cargo run --locked -p pira-cli -- scan /path/to/folder
+```
+
+To make the following examples available as the `pira` command, install the
+CLI from that same checkout into your normal user's Cargo bin directory:
 
 ```sh
 cargo install --locked --path apps/cli

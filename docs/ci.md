@@ -36,7 +36,7 @@ can be retained for seven days for diagnosis or visual QA.
 
 A push to the experimental alpha branch uses the quick lane only when the complete before/after diff changes exclusively public README/docs Markdown or explicitly classified docs images. The workflow still runs source, Markdown-link, dependency and secret checks and reports the aggregate; native Linux, Windows and macOS checks and all package rehearsals are skipped. An unknown base, empty diff, or any uncovered path runs the full pipeline. Main, PRs, merge queues and manual dispatch always keep their existing checks. A green quick lane is not a fresh native test or package.
 
-On the GitHub repository, maintainers can configure **Required cross-platform checks** as a required check for main. The workflow does not configure branch protection. The current main branch was observed as unprotected; configure the required check separately before relying on it to block merges. Keep release access separate: these workflows do not create tags, releases, or publish to a registry. For a future approved release, require a green candidate for the exact commit, review third-party notices and platform coverage, then sign and upload through the separate release process. Native Windows/macOS build and loader checks are distinct from GUI smoke, installers, signing and notarization; those remain unverified. The macOS rehearsal does not distribution-sign or modify the linked binaries; ARM executables may carry the toolchain’s ad-hoc signature, which is not Developer ID or notarization.
+On the GitHub repository, maintainers can configure **Required cross-platform checks** as a required check for main. The workflow does not configure branch protection. Verify the live rule before relying on it to block merges; workflow status alone cannot establish protection. Keep release access separate: these workflows do not create tags, releases, or publish to a registry. For a future approved release, require a green candidate for the exact commit, review third-party notices and platform coverage, then sign and upload through the separate release process. Native Windows/macOS build and loader checks are distinct from GUI smoke, installers, signing and notarization; those remain unverified. The macOS rehearsal does not distribution-sign or modify the linked binaries; ARM executables may carry the toolchain’s ad-hoc signature, which is not Developer ID or notarization.
 
 Locally run `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `python3 scripts/ci/verify-tree.py`. On Linux use `scripts/smoke-linux-desktop.sh` for a window smoke test. The Linux consumer checks the exact unsigned bundle inventory, hashes, commit and lockfile before dependency installation or use of artifacts. Before extraction or launch, it also checks that the Debian and portable archives contain the same expected regular files and permissions, and that launcher, icon and notices match the checkout. Run `bash scripts/ci/verify-linux-package.sh ARTIFACT_DIRECTORY FULL_COMMIT_SHA` from a matching checkout to verify the artifact and run the native smoke test without installing Pira. The consumer also exercises the reviewed-copy and Verify commands from each extracted CLI, with Unicode and literal-percent paths, stale approval rejection, and no overwrite. The separate lifecycle check uses the digest-pinned official Ubuntu image, resolves package dependencies before installing test tools, and exercises the installed desktop entry and the same CLI transfer contract as an unprivileged user. Transfer fixtures are disposable and never target user files. The standard install/purge rehearsal is not the separate opt-in upgrade test. Both are unsigned checks on Ubuntu 24.04 amd64, not evidence for other distributions or permission to publish an installer.
 
@@ -74,9 +74,16 @@ When GitHub-hosted tests aren't being used, run the experimental branch's
 CircleCI pipeline with `run_desktop_smoke_linux=true` and the other manual
 workflow parameters false. Check that the configuration and checkout branches
 both point to the intended experimental revision. The Linux job builds that
-revision and runs separate Explorer, Properties, Verify, and Cut/undo fixtures
-on private X11 displays. It records each result and keeps only synthetic screenshots. This is not a package, upgrade, or Windows/macOS GUI
-check; it does not replace the required release checks.
+revision and runs separate Explorer, Properties, treemap, Transfer Verify,
+Cut/undo and private transfer report fixtures. It also exercises accessible
+navigation, Cleanup, live folder browsing, backup retention preview, and
+first-run sample/Help. Fixtures use private X11 displays and the relevant
+tests use private D-Bus sessions. The retention fixture checks two independent
+groups, paging and exact clipboard values against a synthetic read-only
+provider, not a real repository or pruning. Button roles are compared by
+AT-SPI enum rather than version-dependent display names. The job records
+each result and retains only synthetic screenshots. This is not a package,
+upgrade, or Windows/macOS GUI check; it does not replace the required release checks.
 
 ### Linux compilation caches
 
@@ -130,3 +137,40 @@ due slot creates no backup. The job reports the commit, CLI digest and
 scheduler/provider versions without exporting the test repository.
 It does not install Pira, run timers on user machines, simulate a real
 suspend, or verify backup support on other platforms.
+
+
+## Branch cutover checklist
+
+Use this checklist when retiring the experimental branch in favor of main. It
+describes coordinated changes to review, not proof that a cutover or release
+has happened.
+
+1. Decide the intended CI branch policy. Search the tracked source, CI and
+   public documentation for `feat/pira-alpha-compare`; change references
+   together rather than deleting branch guards independently.
+2. In [the GitHub orchestrator](../.github/workflows/ci.yml), update the push
+   trigger, documentation-only experimental lane, portable staging and
+   artifact job conditions. In [the platform workflow](../.github/workflows/platform.yml),
+   decide which experimental Linux interaction tests become part of the
+   supported main/PR policy. Keep PRs and merge queues on the full required
+   gate; do not grant untrusted PRs artifact-publishing privileges.
+3. In [CircleCI](../.circleci/config.yml), update the explicit branch filters
+   for the manual lanes intended to survive the cutover. Keep release-related
+   jobs opt-in and tag filters conservative. Align the branch checks and test
+   fixture in [the disposable APT install](../scripts/ci/circle-debian-install.sh),
+   [upgrade](../scripts/ci/circle-debian-upgrade.sh),
+   [scheduler](../scripts/ci/circle-backup-scheduler.sh) and
+   [lifecycle policy tests](../scripts/ci/test-verify-linux-install.py).
+   **Retain** the exact-checkout, platform and disposable-runner constraints;
+   changing a branch name must not make these scripts runnable on workstations.
+   Benchmark-only lanes may remain isolated.
+4. Verify the required check's name and actual protection rule on main. Review
+   the branch's full job graph and final commit with the source-policy, native
+   platform, accessibility and package acceptance checks. Older branch
+   artifacts and documentation-only success are not evidence of the resulting
+   commit or platform coverage.
+5. Update the [README quick start](../README.md#try-the-alpha) and
+   [user guide](usage.md#try-the-alpha) to match the actual supported source
+   branch. Keep unpublished installation paths out of visitor instructions.
+   Sign and publish only after satisfying the
+   [release trust contract](release-verification.md).
