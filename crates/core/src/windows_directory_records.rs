@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Private parser draft for a successful FileIdBothDirectory[Restart]Info query.
+//! Private bounded parser for a successful FileIdBothDirectory[Restart]Info query.
 //! Reference: https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info
 //! No handles, pathname construction, traversal, or permissions are handled here.
 //! Success must be established by the caller. An unsuccessful query is never an
@@ -16,22 +16,22 @@ const DIRECTORY: u32 = 0x10;
 const ORDINARY: u32 = 0x1 | 0x2 | DIRECTORY | 0x20 | 0x80 | 0x100 | 0x200 | 0x800 | 0x2000;
 
 #[derive(Debug, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum Kind {
     File,
     Directory,
     Inert,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Row {
-    name_utf16: Vec<u16>,
-    kind: Kind,
+pub(crate) struct Row {
+    pub(crate) name_utf16: Vec<u16>,
+    pub(crate) kind: Kind,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct Batch {
-    rows: Vec<Row>,
-    more_than_budget: bool,
+pub(crate) struct Batch {
+    pub(crate) rows: Vec<Row>,
+    pub(crate) more_than_budget: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -107,19 +107,18 @@ fn parse_successful_batch(mut bytes: &[u8], budget: usize) -> Result<Batch, Malf
     }
 }
 
-// Common bounded query driver, with no Windows handles or paths. Future Win32
-// adapter must obtain an independently reviewed directory handle once and keep
-// it owned (not reopened by pathname on refresh). TRUE from Win32 -> Ok(()),
+// Common bounded query driver, with no Windows handles or paths. The Win32 adapter obtains an independently reviewed volume-root handle
+// once and keeps it owned. No arbitrary directory navigation is supported. TRUE from Win32 -> Ok(()),
 // FALSE -> io::Error::last_os_error(), captured immediately.
 #[repr(align(8))]
-struct AlignedBuffer([u8; MAX_BUFFER]);
+pub(crate) struct AlignedBuffer(pub(crate) [u8; MAX_BUFFER]);
 
 // This is an upper bound on I/O requests even if a driver returns tiny batches.
 // Hitting it is an error, not an empty or complete listing.
 const MAX_QUERIES: usize = 32;
 const ERROR_NO_MORE_FILES: i32 = 18;
 
-fn list_names(
+pub(crate) fn list_names(
     query: impl FnMut(bool, &mut AlignedBuffer) -> std::io::Result<()>,
 ) -> std::io::Result<Batch> {
     list_names_bounded(query, MAX_QUERIES)

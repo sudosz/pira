@@ -54,9 +54,9 @@ jobs:
           uname -m
           [[ "$(uname -m)" == "$EXPECTED_ARCH" ]]
       - name: Test core, CLI and registry provider
-        run: cargo test --locked -p pira-core -p pira-cli -p pira-windows-apps
+        run: cargo test --locked -p pira-core -p pira-cli -p pira-windows-apps -p pira-windows-directory
       - name: Lint core, CLI and registry provider
-        run: cargo clippy --locked -p pira-core -p pira-cli -p pira-windows-apps --all-targets -- -D warnings
+        run: cargo clippy --locked -p pira-core -p pira-cli -p pira-windows-apps -p pira-windows-directory --all-targets -- -D warnings
       - name: Install native Linux dependencies and restic
         if: runner.os == 'Linux'
         run: bash scripts/ci/linux-deps.sh platform

@@ -412,6 +412,25 @@ candidate may still be unavailable to the current user.
 
 An optional Linux-only `pira smart /dev/sdX` command reads a directly attached SATA disk's reported SMART facts using a system-installed smartctl, without privilege escalation, polling or self-tests. It requests smartctl's standby guard; hardware no-wake behavior has not been verified across controllers. USB bridges, SAS, RAID and virtual disks are not supported by this provider. Querying an NVMe controller (`/dev/nvmeN`) requires the explicit `--allow-wake` flag; an NVMe query can wake the controller. These are device-reported facts, not a guarantee of health or remaining lifetime.
 
+### List a Windows volume root (experimental CLI only)
+
+Request one local fixed NTFS volume root explicitly. In PowerShell, for example:
+
+~~~powershell
+pira live-volume-root D:\
+~~~
+
+The JSON returns up to 256 directory-record names as exact UTF-16 code units,
+with file/directory/inert hints, a truncation flag and explicitly unsupported
+traversal. Pira opens one verified volume GUID **directory** handle, not the
+raw disk or volume device. It accepts only an ordinary literal drive root
+and refuses ambiguous mappings, SUBST, network paths, removable media,
+non-NTFS volumes, reparse/provider roots and access failures. No child is
+opened, no file content is read, and Pira does not request writes or elevation.
+A live directory is not an atomic snapshot; Windows may manage access metadata
+independently. This experimental boundary has not yet been runtime-tested on a
+disposable mounted Windows volume; it is not the desktop Live Files browser.
+
 ### Browse a remote folder
 
 In **Remote**, open **+ Add server**. Enter a hostname or IP and your SSH

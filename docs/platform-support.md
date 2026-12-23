@@ -20,3 +20,10 @@ On Windows, **Health** can request Windows Storage reliability counters for one 
 **Apps in Tools:** Linux lists bounded desktop descriptors only after an explicit request; this does not establish installed size or package ownership. Windows can read bounded installed-program registry metadata using the current account's access, with separate source views and unknown or installer-reported sizes. The Windows native registry and desktop UI path has not yet passed a runtime acceptance test. macOS Apps inventory is unavailable. Neither provider launches or removes software.
 
 **Archive and integrity:** Bounded ZIP32 central metadata inspection (CLI and indexed Properties) and scoped checksum manifests (CLI) are currently Linux-only. Other platforms report unsupported rather than falling back to path-based or unbounded content reads. Neither path writes user files or extracts archive members.
+
+**Windows Live Files (experimental CLI boundary):** an explicit first-page
+listing is limited to one fixed NTFS volume root, on a retained read-only
+directory handle with verified mapping. No child opens or generic path
+fallback. Synthetic parser tests do not establish native mounted-volume
+behavior or desktop Live Files support; a real disposable Windows volume
+acceptance test remains pending.

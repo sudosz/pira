@@ -82,6 +82,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Experimental read-only first page of one fixed NTFS volume root (Windows).
+    #[cfg(windows)]
+    LiveVolumeRoot { drive: String },
     /// Inspect bounded ZIP32 central-directory metadata, without extracting (Linux).
     ArchiveInspect { file: PathBuf },
 
@@ -780,6 +783,10 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 report.review()?
             }
+        }
+        #[cfg(windows)]
+        Command::LiveVolumeRoot { drive } => {
+            serde_json::to_value(pira_core::windows_live_browse::first_page(&drive)?)?
         }
         Command::ArchiveInspect { file } => {
             serde_json::to_value(pira_core::zip_inventory::inspect(&file)?)?

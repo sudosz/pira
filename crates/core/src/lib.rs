@@ -58,5 +58,7 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(windows, test))]
 mod windows_directory_records;
+#[cfg(windows)]
+pub mod windows_live_browse;
