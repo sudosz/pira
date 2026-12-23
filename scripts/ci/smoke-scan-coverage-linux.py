@@ -12,7 +12,7 @@ import time
 ROOT_ENV = "PIRA_TEST_SCAN_COVERAGE_ROOT"
 BIDI = {0x2066: None, 0x2069: None}
 BLOCKED_NAMES = ("protected-گزارش", "protected-cache", "protected-documents",
-                 "protected-long-mixed-مسیر-with-spaces", "protected-reports")
+                 "protected-long-mixed-مسیر-with-spaces-and-many-repeated-storage-directory-components-گزارش-final", "protected-reports")
 
 
 def drive(binary, stage):

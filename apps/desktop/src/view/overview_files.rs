@@ -12,6 +12,7 @@ use pira_core::scan::{Entry, IssueKind, Scan};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 use std::path::{Component, Path};
+use unicode_segmentation::UnicodeSegmentation;
 
 const MENU_SIZE: f32 = 32.;
 
@@ -337,6 +338,33 @@ fn issue_path_label(relative_path: Option<&Path>) -> String {
         }
         _ => "Path not reported".to_owned(),
     }
+}
+
+/// Keep the distinguishing leaf end visible even when several long paths share
+/// almost the entire parent prefix. This is presentation only, never identity.
+fn issue_path_preview(relative_path: Option<&Path>) -> String {
+    let Some(path) = relative_path.filter(|path| {
+        !path.as_os_str().is_empty()
+            && path
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    }) else {
+        return issue_path_label(relative_path);
+    };
+    let name = path.to_string_lossy();
+    let graphemes: Vec<_> = name.graphemes(true).collect();
+    const HEAD: usize = 19;
+    const TAIL: usize = 30;
+    if graphemes.len() <= HEAD + 1 + TAIL {
+        return typography::path_label(path);
+    }
+    let compact: String = graphemes[..HEAD]
+        .iter()
+        .copied()
+        .chain(["…"])
+        .chain(graphemes[graphemes.len() - TAIL..].iter().copied())
+        .collect();
+    typography::path_label(Path::new(&compact))
 }
 
 /// Only paths attributed to the selected root can be copied. No lookup or
@@ -672,6 +700,7 @@ pub(super) fn coverage_dialog(
         {
             shown += 1;
             let caption = issue_path_label(issue.relative_path.as_deref());
+            let preview = issue_path_preview(issue.relative_path.as_deref());
             let full = issue_full_path(&scan.root, issue.relative_path.as_deref());
             let tip = full
                 .as_deref()
@@ -701,7 +730,7 @@ pub(super) fn coverage_dialog(
                             })
                             .into()
                         })
-                        .child(label(caption.clone(), p.muted).truncate()),
+                        .child(label(preview, p.muted).truncate()),
                 );
             if let Some(path) = full {
                 let snapshot = std::sync::Arc::downgrade(scan);
@@ -926,6 +955,32 @@ mod coverage_tests {
         assert!(output.contains("Directories excluded: 5"));
         assert!(output.contains("Stopped early: yes"));
         assert!(output.contains("Scan limit reached: no"));
+    }
+
+    #[test]
+    fn long_issue_path_preview_keeps_leaf_and_exact_identity_separate() {
+        let relative = PathBuf::from(
+            ".local/share/containers/storage/overlay/abc1234567890/deeper/very-long-folder/گزارش-final.txt",
+        );
+        let preview = issue_path_preview(Some(&relative));
+        assert!(preview.starts_with("\u{2066}.local/share/contai"));
+        assert!(preview.contains('…'));
+        assert!(preview.ends_with("گزارش-final.txt\u{2069}"));
+        assert_ne!(preview, issue_path_label(Some(&relative)));
+        let root = std::env::temp_dir();
+        assert_eq!(
+            issue_full_path(&root, Some(&relative)),
+            Some(root.join(&relative))
+        );
+        let short = Path::new("گزارش.txt");
+        assert_eq!(
+            issue_path_preview(Some(short)),
+            issue_path_label(Some(short))
+        );
+        assert_eq!(
+            issue_path_preview(Some(Path::new("../outside"))),
+            "Path not reported"
+        );
     }
 
     #[test]
