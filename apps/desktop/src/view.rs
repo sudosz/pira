@@ -4319,6 +4319,7 @@ impl Render for Workspace {
         ] {
             links = links.child(div().flex_none().pt_1().child(caption(name, p)));
             for &page in pages {
+                let accessible_workspace = cx.weak_entity();
                 links = links.child(
                     div()
                         .id(("nav", page as usize))
@@ -4380,7 +4381,32 @@ impl Render for Workspace {
                         ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.navigate_page(page, window, cx);
-                        })),
+                        }))
+                        // GPUI's fallback for accessibility Click synthesizes a
+                        // pointer event at the node's center. That center can
+                        // be outside the clipped sidebar on small displays.
+                        // Dispatch the actual navigation action instead.
+                        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+                            let _ = accessible_workspace.update(app, |this, cx| {
+                                if this.quick_start.is_some()
+                                    || this.navigation_palette.is_some()
+                                    || this.file_inspection.is_some()
+                                    || this.add_server_open()
+                                    || this.picker_open
+                                {
+                                    return;
+                                }
+                                #[cfg(target_os = "linux")]
+                                if this.overview_trash.open() || this.overview_delete.open() {
+                                    return;
+                                }
+                                let previous = this.page;
+                                this.navigate_page(page, window, cx);
+                                if this.page != previous {
+                                    window.focus(&this.focus, cx);
+                                }
+                            });
+                        }),
                 );
             }
         }
