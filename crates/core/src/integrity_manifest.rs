@@ -79,6 +79,13 @@ fn cancelled() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, "checksum manifest cancelled")
 }
 
+fn safe_display(text: &str) -> bool {
+    !text.chars().any(|ch| {
+        ch.is_control()
+            || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+    })
+}
+
 fn safe_component(part: &str) -> bool {
     let base = part
         .split('.')
@@ -89,11 +96,11 @@ fn safe_component(part: &str) -> bool {
         && !matches!(part, "." | "..")
         && !part.ends_with([' ', '.'])
         && !part.contains(['/', '\\', ':', '*', '?', '<', '>', '|', '"'])
-        && !part.chars().any(|ch| {
-            ch.is_control()
-                || matches!(ch, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
-        })
-        && !matches!(base.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        && safe_display(part)
+        && !matches!(
+            base.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+        )
         && !((base.starts_with("com") || base.starts_with("lpt"))
             && base.len() == 4
             && matches!(base.as_bytes()[3], b'1'..=b'9'))
@@ -286,7 +293,7 @@ mod linux {
     impl Root {
         fn open(path: &Path) -> io::Result<Self> {
             let path = std::path::absolute(path)?;
-            if path.to_str().is_none()
+            if path.to_str().is_none_or(|text| !safe_display(text))
                 || path
                     .components()
                     .any(|part| matches!(part, Component::ParentDir))
@@ -759,6 +766,9 @@ mod tests {
         fs::hard_link(area.path().join("outside.txt"), root.join("hard.txt")).unwrap();
         nix::mkfifoat(CWD, root.join("fifo"), Mode::RUSR).unwrap();
         let cancel = AtomicBool::new(false);
+        let misleading = area.path().join("path-\u{202e}");
+        fs::create_dir(&misleading).unwrap();
+        assert!(review(&misleading, manifest(&["file.txt"])).is_err());
         let names = [
             "same-size.txt",
             "changed-length.txt",
