@@ -26,11 +26,11 @@
 - SFTP CLI review can inspect a proposed local destination without opening file content, creating a file, or transferring data.
 - Use optional local encrypted restic backups, integrity checks, and verified restore to a fresh destination. Browse retention groups, page independently through the exact source paths and snapshot IDs, and copy those values without pruning. Proposed retention is not proof of recoverability.
 - Preview source and repository paths before creating a snapshot, or check the proposed destination and snapshot ID before restoring. These CLI previews do not start restic, write files, verify snapshot contents, or authorize a backup or restore.
-- Preview scheduled backup times and generate Linux systemd user timer and service drafts. Pira does not install or enable them.
+- Preview scheduled backup times and generate Linux systemd user timer and service drafts. Pira does not install or enable them. Explicitly inspect the two fixed installed-file and observed runtime statuses without contacting backup data or changing the scheduler.
 
 ### Desktop and distribution
 
-- Open the Go to palette with Ctrl+K or ⌘K. The GPUI desktop includes persistent light/dark and motion preferences, keyboard navigation, bundled Inter and Vazirmatn with license notices, and the Pira app mark.
+- Open the Go to palette with Ctrl+K or ⌘K. The independently scrolling sidebar keeps the active or keyboard-focused destination visible, including compact windows. The GPUI desktop includes persistent light/dark and motion preferences, keyboard navigation, bundled Inter and Vazirmatn with license notices, and the Pira app mark.
 - Added a visitor quick start, privacy-conscious contribution forms, and a reproducible scan benchmark. New revisions of original Pira code are GPL-3.0-only; older grants and third-party terms are unchanged.
 - Linux alpha packaging includes checksums and native startup and desktop interaction checks. A clean APT install/launch/purge rehearsal and an opt-in alpha.1 to alpha.2 upgrade rehearsal have passed on synthetic Ubuntu 24.04 amd64 environments, including preference preservation. These are unsigned rehearsals, not public release installers. See [platform support](docs/platform-support.md) for the tested configurations.
 
