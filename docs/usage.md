@@ -476,6 +476,12 @@ identity is inconsistent, inspect the receipt; Pira does not guess, delete,
 or automatically roll back. Saved catalogs require a separate explicit refresh.
 
 ### Rename a small reviewed batch on Linux
+In **Organizer** on Linux, preview two to four files from one folder. When
+every row has a proposed name, **Check group rename** checks the same
+ordered names against the Linux batch rules without renaming anything
+or saving a receipt. To apply a reviewed batch, use the CLI steps below.
+Larger groups stay preview-only.
+
 
 ```sh
 pira organize-batch /path/to/private-folder --prefix Trip --start 9 front.JPG side.JPG

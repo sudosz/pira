@@ -45,6 +45,8 @@ pub struct Organizer {
     pub order: Order,
     pub pending: bool,
     pub result: Option<Result<Preview, String>>,
+    #[cfg(target_os = "linux")]
+    pub batch_review: Option<Result<(), String>>,
     prefix_value: String,
     first_value: String,
     pub(crate) generation: u64,
@@ -86,6 +88,8 @@ impl Organizer {
             order: Order::Name,
             pending: false,
             result: None,
+            #[cfg(target_os = "linux")]
+            batch_review: None,
             prefix_value: String::new(),
             first_value: "1".into(),
             generation: 0,
@@ -105,12 +109,26 @@ impl Organizer {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn can_review_group(&self) -> bool {
+        self.result.as_ref().is_some_and(|result| {
+            result.as_ref().is_ok_and(|preview| {
+                (2..=4).contains(&preview.rows.len())
+                    && preview
+                        .rows
+                        .iter()
+                        .all(|row| row.status == organize::Status::Proposed)
+            })
+        })
+    }
+
     pub fn clear_preview(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.result = None;
         #[cfg(target_os = "linux")]
         {
             self.actions.review = None;
+            self.batch_review = None;
         }
     }
 }
@@ -159,6 +177,63 @@ impl Workspace {
                 cx.notify();
             });
         }).detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn review_organizer_group(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.organizer;
+        if self.page != Page::Organizer
+            || self.picker_open
+            || model.pending
+            || model.actions.open
+            || !model.actions.editable()
+            || !model.can_review_group()
+        {
+            return;
+        }
+        let (Some(selection), Some(Ok(preview))) = (&model.selection, &model.result) else {
+            return;
+        };
+        let Ok(start) = model.first.read(cx).query().parse::<u32>() else {
+            return;
+        };
+        let expected = preview
+            .rows
+            .iter()
+            .map(|row| (row.source.clone(), row.proposed_name.clone()))
+            .collect::<Vec<_>>();
+        let folder = selection.folder.clone();
+        let files = selection.files.clone();
+        let prefix = model.prefix.read(cx).query().to_owned();
+        let order = model.order;
+        let generation = model.generation;
+        model.batch_review = None;
+        model.pending = true;
+        let work = cx.background_spawn(async move {
+            let reply = organize::rename_batch(&folder, &files, &organize::Options {
+                prefix: &prefix, start, digits: 3, order,
+            }, None);
+            let Ok((report, true)) = reply else {
+                return Err("Couldn't review these files for a group rename. Check the folder and preview the names again.".into());
+            };
+            if group_review_matches(&report, &expected) {
+                Ok(())
+            } else {
+                Err("The reviewed names no longer match the preview. Preview the names again.".into())
+            }
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.organizer.pending = false;
+                if this.page == Page::Organizer && this.organizer.generation == generation {
+                    this.organizer.batch_review = Some(result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -219,9 +294,66 @@ impl Workspace {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn group_review_matches(report: &serde_json::Value, expected: &[(String, String)]) -> bool {
+    (2..=4).contains(&expected.len())
+        && report["state"] == "review_only"
+        && report["rows"].as_array().is_some_and(|rows| {
+            rows.len() == expected.len()
+                && rows.iter().zip(expected).all(|(row, (old, new))| {
+                    row["state"] == "review_only"
+                        && row["original"].as_str() == Some(old.as_str())
+                        && row["proposed"].as_str() == Some(new.as_str())
+                })
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn group_review_matches_live_names_without_moving_or_journaling() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        let fixture = tempfile::Builder::new()
+            .prefix("pira-group-review-fixture-")
+            .tempdir_in(std::env::current_dir().unwrap())
+            .unwrap();
+        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let files = ["گزارش.txt".to_owned(), "B.jpg".to_owned()];
+        for file in &files {
+            fs::write(fixture.path().join(file), file.as_bytes()).unwrap();
+        }
+        let options = organize::Options {
+            prefix: "مرتب",
+            start: 1,
+            digits: 3,
+            order: Order::Selection,
+        };
+        let preview = organize::preview(fixture.path(), &files, &options).unwrap();
+        let mut expected = preview
+            .rows
+            .into_iter()
+            .map(|row| (row.source, row.proposed_name))
+            .collect::<Vec<_>>();
+        let (mut report, accepted) =
+            organize::rename_batch(fixture.path(), &files, &options, None).unwrap();
+        assert!(accepted && group_review_matches(&report, &expected));
+        expected.swap(0, 1);
+        assert!(!group_review_matches(&report, &expected));
+        expected.swap(0, 1);
+        report["state"] = serde_json::json!("stopped");
+        assert!(!group_review_matches(&report, &expected));
+        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), files.len());
+        for file in &files {
+            assert_eq!(
+                fs::read(fixture.path().join(file)).unwrap(),
+                file.as_bytes()
+            );
+        }
+    }
 
     #[test]
     fn organizer_selection_is_explicit_and_requires_one_folder() {

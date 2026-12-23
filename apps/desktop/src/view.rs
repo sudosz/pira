@@ -1842,11 +1842,19 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
             Err(_) => false,
         });
         body = body.child(panel(p)
-            .child(heading("Linux one-file rename", p))
-            .child(label("Only one selected file in a supported private folder can be renamed after separate confirmation. Multiple selections remain preview-only.", p.muted))
+             .child(heading("Rename review", p))
+            .child(label("Rename one file after confirmation, or check a group of 2–4 files without changing their names. Larger groups are preview-only.", p.muted))
+            .when_some(model.batch_review.as_ref(), |section, report| section.child(label(
+                match report {
+                    Ok(()) => "Group check passed. No files were renamed.",
+                    Err(message) => message.as_str(),
+                }.to_owned(), p.text,
+            )))
             .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
                 .when(one_proposal, |row| row.child(action("organizer-native-review", "Check one-file rename", p, false,
                     |this, _, _, cx| this.prepare_native_rename(cx), cx)))
+                .when(model.can_review_group(), |row| row.child(action("organizer-group-review", "Check group rename", p, false,
+                    |this, _, _, cx| this.review_organizer_group(cx), cx)))
                 .child(action("organizer-native-receipt", "Inspect a rename receipt", p, false,
                     |this, _, _, cx| this.open_native_receipt(crate::organizer_actions::Purpose::Rename, false, cx), cx)))));
     }
