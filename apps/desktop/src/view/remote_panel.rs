@@ -498,15 +498,27 @@ fn folder_summary(items: &[crate::remote_browser::Item], p: Palette) -> Div {
     let summary = crate::remote_browser::loaded_summary(items);
     let totals = &summary.totals;
     let description = format!(
-        "{} folders · {} files · {} file sizes unknown",
-        summary.folders, totals.files, totals.unknown
+        "{} {} · {} {} · {} unknown sizes",
+        summary.folders,
+        if summary.folders == 1 {
+            "folder"
+        } else {
+            "folders"
+        },
+        totals.files,
+        if totals.files == 1 { "file" } else { "files" },
+        totals.unknown
+    );
+    let size = format!(
+        "Known logical size: {}",
+        known_bytes(totals.known_bytes, totals.files, totals.unknown)
     );
     let mut card = div().flex().flex_col().gap_2().px_3().py_2()
         .border_1().border_color(rgb(p.border)).rounded(px(8.))
         .child(heading("Loaded folder summary", p))
         .child(label(description.clone(), p.text).id("remote-summary-count")
             .role(Role::Status).aria_label(description))
-        .child(label(format!("Known logical size: {}", known_bytes(totals.known_bytes, totals.files, totals.unknown)), p.text))
+        .child(label(size.clone(), p.text).id("remote-summary-size").role(Role::Status).aria_label(size))
         .child(label("Immediate entries from the last listing, including all loaded pages; no folder contents, allocated capacity, or cleanup estimates.", p.muted));
     if summary.excluded > 0 {
         card = card.child(label(
@@ -536,7 +548,8 @@ fn folder_summary(items: &[crate::remote_browser::Item], p: Palette) -> Div {
                     .id(("remote-summary-category", category as usize))
                     .role(Role::Group)
                     .aria_label(format!(
-                        "{type_name}: {count} files, {bytes} known size, {} sizes unknown",
+                        "{type_name}: {count} {}, known size {bytes}, {} unknown sizes",
+                        if row.files == 1 { "file" } else { "files" },
                         row.unknown
                     ))
                     .flex()
