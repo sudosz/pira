@@ -58,8 +58,8 @@ Evidence: [rename implementation](../crates/core/src/organize/rename_linux.rs),
 
 The alpha uses a shared scanner and an opt-in embedded SQLite catalog/history
 rather than a persistent database service. Catalog refresh streams
-metadata into a SQLite transaction instead of collecting and sorting all file
-entries; cancellation retains the previous index, and incomplete data requires
+metadata into SQLite instead of collecting and sorting all file
+entries in Rust. SQLite stages and sorts rows before building compact search indexes; cancellation retains the previous index, and incomplete data requires
 explicit opt-in. Keep logical
 totals separate from measured allocated and actually reclaimed bytes. The desktop's
 full scan still retains file entries; verify migration/crash recovery,

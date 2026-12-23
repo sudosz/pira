@@ -763,8 +763,12 @@ Run `refresh` to see filesystem changes. The refresh streams file metadata into
 a local SQLite transaction without retaining and sorting the entire file list in
 memory. Cancellation and refused incomplete results roll back the transaction;
 `--allow-partial` opts in and search reports the incomplete status. A refresh
-can temporarily require database journal space and other catalog operations
-may wait for its transaction. Only UTF-8 file paths are supported in this preview.
+can temporarily require private database journal and SQLite temporary sort
+space; other catalog operations may wait for its transaction. After discovery,
+the index is built in lexical path order and its search indexes are rebuilt
+in bulk to avoid large final database pages from random insertion. Cancellation
+interrupts the index builder and rolls back the previous state; commit itself
+is an atomic boundary. Only UTF-8 file paths are supported in this preview.
 
 In the desktop **Catalog** view, choose the folder to index. Select an existing
 private store or choose **New private store** and review the full path to an empty

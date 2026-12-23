@@ -3110,6 +3110,8 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             "Cancelling refresh…"
         } else if progress.committing {
             "Saving completed index…"
+        } else if progress.building_index {
+            "Building search index…"
         } else {
             "Scanning selected folder…"
         };

@@ -232,6 +232,7 @@ fn saved_provenance(db: &Connection, version: i64) -> io::Result<Option<RuleProv
 pub struct RefreshProgress {
     pub files_staged: usize,
     pub logical_bytes: u64,
+    pub building_index: bool,
     pub committing: bool,
 }
 
@@ -283,6 +284,52 @@ pub fn refresh_with_rules(
     )
 }
 
+/// Bulk SQL steps run on the refresh worker. An interrupt handle can stop
+/// SQLite's sorter/index builder on cancellation; all persistent changes are
+/// still owned by the caller's transaction. A commit itself is never interrupted.
+fn build_index(tx: &Connection, cancel: &AtomicBool) -> io::Result<()> {
+    struct Finish<'a>(&'a AtomicBool);
+    impl Drop for Finish<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
+    }
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        // Stop the monitor even if a library unexpectedly unwinds.
+        let _finish = Finish(&finished);
+        let interrupt = tx.get_interrupt_handle();
+        let finished = &finished;
+        scope.spawn(move || {
+            while !finished.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) {
+                    interrupt.interrupt();
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        });
+        (|| {
+            // Insert ordered primary keys, then build the secondary B-trees
+            // in bulk instead of splitting pages as random walk rows arrive.
+            for statement in [
+                "DROP INDEX sizes",
+                "DROP INDEX category_sizes",
+                "DELETE FROM files",
+                "INSERT INTO files SELECT path, folded, category, bytes FROM temp.catalog_staging ORDER BY path",
+                "CREATE INDEX sizes ON files(bytes DESC, path)",
+                "CREATE INDEX category_sizes ON files(category, bytes DESC, path)",
+            ] {
+                not_cancelled(cancel)?;
+                let result = tx.execute(statement, []);
+                not_cancelled(cancel)?;
+                result.map_err(database_error)?;
+            }
+            Ok(())
+        })()
+    })
+}
+
 fn refresh_inner(
     store: &Path,
     root: &Path,
@@ -305,10 +352,12 @@ fn refresh_inner(
         exclusions.push(nested.to_owned());
     }
     not_cancelled(cancel)?;
-    // Stage only metadata rows inside the transaction as they are discovered.
-    // Any cancellation, malformed path, sink error or incomplete scan refusal
-    // rolls the transaction back, including the deletion of the previous rows.
+    // Stage only metadata rows inside SQLite while walking. Use its
+    // disk-backed temporary store, not a retained/sorted Rust file list.
+    // A failure rolls back persistent rows and any schema migration.
     let mut db = open(&path, true)?;
+    db.pragma_update(None, "temp_store", "FILE")
+        .map_err(database_error)?;
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
@@ -323,11 +372,15 @@ fn refresh_inner(
         ).map_err(database_error)?;
         version = RULES_VERSION;
     }
-    tx.execute("DELETE FROM files", [])
-        .map_err(database_error)?;
+    // Preserve the existing rows until the whole walk and provenance validate.
+    // Staging is connection-local and automatically discarded on close.
+    tx.execute(
+        "CREATE TEMP TABLE catalog_staging (path TEXT NOT NULL, folded TEXT NOT NULL, category TEXT NOT NULL, bytes BLOB NOT NULL)",
+        [],
+    ).map_err(database_error)?;
     let walk = {
         let mut insert = tx
-            .prepare("INSERT INTO files VALUES (?1, ?2, ?3, ?4)")
+            .prepare("INSERT INTO temp.catalog_staging VALUES (?1, ?2, ?3, ?4)")
             .map_err(database_error)?;
         scan::stream_catalog(
             &root,
@@ -375,6 +428,9 @@ fn refresh_inner(
             "scan was incomplete; previous index retained (use --allow-partial to opt in)",
         ));
     }
+    progress.building_index = true;
+    observe(progress);
+    build_index(&tx, cancel)?;
     let summary = Summary {
         entries: i64::try_from(walk.files).map_err(io::Error::other)?,
         error_count: i64::try_from(walk.error_count).map_err(io::Error::other)?,
@@ -408,6 +464,7 @@ fn refresh_inner(
         .map_err(database_error)?;
     }
     not_cancelled(cancel)?;
+    progress.building_index = false;
     progress.committing = true;
     observe(progress);
     not_cancelled(cancel)?;
@@ -797,12 +854,29 @@ mod tests {
         assert_eq!(seen.last().unwrap().logical_bytes, 393);
         assert!(seen.last().unwrap().committing);
         assert!(
+            seen.iter()
+                .any(|p| p.building_index && p.files_staged == 131)
+        );
+        assert!(
             seen.windows(2)
-                .all(|p| p[0].files_staged < p[1].files_staged)
+                .all(|p| p[0].files_staged <= p[1].files_staged)
         );
 
-        // A cancellation requested at the commit boundary still rolls back.
         fs::write(root.join("late.txt"), b"late").unwrap();
+        assert!(
+            refresh_with_progress(&store, root, &options, false, &cancel, |p| {
+                if p.building_index {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(
+            search(&store, root, "", None, 50).unwrap().summary.entries,
+            131
+        );
+        cancel.store(false, Ordering::Relaxed);
+        // A cancellation requested at the commit boundary still rolls back.
         assert!(
             refresh_with_progress(&store, root, &options, false, &cancel, |p| {
                 if p.committing {
