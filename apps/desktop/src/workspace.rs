@@ -259,7 +259,8 @@ pub struct Workspace {
     pub include_subfolders: bool,
     pub file_inspection: Option<FileInspection>,
     pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
-    pub overview_scan_details: bool,
+    pub scan_coverage_dialog: Option<crate::view::overview_files::ScanCoverageDialog>,
+    pub scan_coverage_trigger_focus: FocusHandle,
     pub overview_scan_issue_groups: [Option<bool>; 3],
     #[cfg(target_os = "linux")]
     pub overview_trash: crate::view::overview_trash::OverviewTrash,
@@ -452,7 +453,8 @@ impl Workspace {
             include_subfolders: false,
             file_inspection: None,
             largest_file_menu: None,
-            overview_scan_details: false,
+            scan_coverage_dialog: None,
+            scan_coverage_trigger_focus: cx.focus_handle(),
             overview_scan_issue_groups: [None; 3],
             #[cfg(target_os = "linux")]
             overview_trash: Default::default(),
@@ -1068,7 +1070,7 @@ impl Workspace {
         self.root = Some(root.clone());
         self.largest_file_menu = None;
         self.file_selection = Default::default();
-        self.overview_scan_details = false;
+        self.scan_coverage_dialog = None;
         self.overview_scan_issue_groups = [None; 3];
         #[cfg(target_os = "linux")]
         {

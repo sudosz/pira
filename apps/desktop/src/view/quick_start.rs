@@ -103,6 +103,7 @@ pub(super) fn open(
     cx: &mut Context<Workspace>,
 ) {
     if this.quick_start.is_some()
+        || this.scan_coverage_dialog.is_some()
         || this.navigation_palette.is_some()
         || this.file_inspection.is_some()
         || this.add_server_open()

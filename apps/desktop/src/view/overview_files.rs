@@ -1,11 +1,13 @@
 use super::{
-    FullPathTip, Palette, action, chart_button, file_properties, file_row, heading, label, panel,
-    table_header,
+    FullPathTip, Palette, action, file_properties, file_row, heading, label, panel, table_header,
 };
 #[cfg(target_os = "linux")]
 use crate::workspace::Page;
 use crate::{table_order, typography, workspace::Workspace};
-use gpui::{Anchor, Context, Div, Edges, Role, anchored, canvas, div, point, prelude::*, px, rgb};
+use gpui::{
+    Anchor, Context, Div, Edges, FocusHandle, Pixels, Role, ScrollHandle, Window, anchored, canvas,
+    div, point, prelude::*, px, rgb,
+};
 use pira_core::scan::{Entry, IssueKind, Scan};
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
@@ -373,79 +375,233 @@ fn issue_groups(scan: &Scan) -> [(IssueKind, &'static str, u64); 3] {
     ]
 }
 
-pub(super) fn coverage_details(
+/// Transient, read-only presentation of the currently indexed snapshot.
+pub(crate) struct ScanCoverageDialog {
+    return_focus: FocusHandle,
+    close: FocusHandle,
+    groups: [FocusHandle; 3],
+    copies: Vec<FocusHandle>,
+    scroll: ScrollHandle,
+    copied: Option<usize>,
+}
+
+fn coverage_control(
+    id: impl Into<gpui::ElementId>,
+    focus: &FocusHandle,
+    p: Palette,
+    handler: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
+    cx: &Context<Workspace>,
+) -> gpui::Stateful<Div> {
+    let click = handler.clone();
+    let keyboard = handler.clone();
+    let workspace = cx.weak_entity();
+    super::chart_control()
+        .id(id)
+        .role(Role::Button)
+        .track_focus(focus)
+        .tab_index(0)
+        .cursor_pointer()
+        .focus_visible(move |style| style.border_color(rgb(p.focus)))
+        .hover(move |style| style.bg(rgb(p.active)))
+        .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
+        .on_key_down(
+            cx.listener(move |this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.number_of_modifiers() == 0
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    keyboard(this, window, cx);
+                    cx.stop_propagation();
+                }
+            }),
+        )
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+            let _ = workspace.update(app, |this, cx| handler(this, window, cx));
+        })
+}
+
+fn open_coverage(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if this.scan_coverage_dialog.is_some()
+        || this.cancel.is_some()
+        || this.picker_open
+        || this.quick_start.is_some()
+        || this.navigation_palette.is_some()
+        || this.file_inspection.is_some()
+        || this.add_server_open()
+    {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if this.overview_trash.open() || this.overview_delete.open() {
+        return;
+    }
+    let Some(scan) = this.scan.as_ref() else {
+        return;
+    };
+    if scan_reasons(scan).is_empty() {
+        return;
+    }
+    this.largest_file_menu = None;
+    this.categories_open = false;
+    let state = ScanCoverageDialog {
+        return_focus: this.scan_coverage_trigger_focus.clone(),
+        close: cx.focus_handle(),
+        groups: std::array::from_fn(|_| cx.focus_handle()),
+        copies: scan
+            .coverage
+            .samples
+            .iter()
+            .map(|_| cx.focus_handle())
+            .collect(),
+        scroll: ScrollHandle::new(),
+        copied: None,
+    };
+    window.focus(&state.close, cx);
+    this.scan_coverage_dialog = Some(state);
+    cx.notify();
+}
+
+pub(super) fn close_coverage(
+    this: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some(state) = this.scan_coverage_dialog.take() {
+        window.focus(&state.return_focus, cx);
+        cx.notify();
+    }
+}
+
+pub(super) fn coverage_trigger(
     this: &Workspace,
-    scan: &std::sync::Arc<Scan>,
+    summary: String,
     p: Palette,
     cx: &Context<Workspace>,
-) -> Option<Div> {
-    if !this.overview_scan_details || scan_reasons(scan).is_empty() {
-        return None;
+) -> impl IntoElement {
+    coverage_control(
+        "workspace-scan-coverage",
+        &this.scan_coverage_trigger_focus,
+        p,
+        open_coverage,
+        cx,
+    )
+    .h(px(29.))
+    .min_w_0()
+    .px_2()
+    .aria_expanded(this.scan_coverage_dialog.is_some())
+    .aria_label(format!("Folder scan details: {summary}"))
+    .child(label(summary, p.text).truncate())
+    .child(label("View details", p.muted).flex_none())
+}
+
+pub(super) fn cycle_coverage_focus(
+    this: &Workspace,
+    backwards: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let (Some(state), Some(scan)) = (&this.scan_coverage_dialog, &this.scan) else {
+        return;
+    };
+    let mut controls = Vec::new();
+    let mut row = 0;
+    for (group_index, (kind, _, total)) in issue_groups(scan).into_iter().enumerate() {
+        if total == 0 {
+            continue;
+        }
+        controls.push((&state.groups[group_index], Some(row)));
+        row += 1;
+        if !this.overview_scan_issue_groups[group_index].unwrap_or(total <= 8) {
+            continue;
+        }
+        let mut shown = 0;
+        for (index, issue) in scan
+            .coverage
+            .samples
+            .iter()
+            .enumerate()
+            .filter(|(_, issue)| issue.kind == kind)
+        {
+            if issue_full_path(&scan.root, issue.relative_path.as_deref()).is_some() {
+                controls.push((&state.copies[index], Some(row)));
+            }
+            row += 1;
+            shown += 1;
+        }
+        if total > shown {
+            row += 1;
+        }
     }
-    let mut card = panel(p)
-        .child(div().flex().items_center().justify_between().gap_2()
-            .child(heading("Folder scan coverage", p))
-            .child(chart_button("overview-scan-details", p, |this, _, window, cx| {
-                this.overview_scan_details = false;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }, cx).aria_label("Hide scan details").hover(move |style| style.bg(rgb(p.active)))
-            .child(label("Close", p.muted))))
-        .child(label("Totals include only indexed files. Unreadable paths and their contents are not counted.", p.muted));
-    if scan.cancelled || scan.truncated {
-        card = card.child(label(
-            "The scan stopped before visiting every path. Unvisited paths are not known.",
-            p.muted,
-        ));
+    controls.push((&state.close, None));
+    let next = controls
+        .iter()
+        .position(|(handle, _)| handle.is_focused(window))
+        .map(|i| {
+            if backwards {
+                (i + controls.len() - 1) % controls.len()
+            } else {
+                (i + 1) % controls.len()
+            }
+        })
+        .unwrap_or(if backwards { controls.len() - 1 } else { 0 });
+    let (handle, index) = controls[next];
+    if let Some(index) = index {
+        state.scroll.scroll_to_item(index);
     }
-    if scan.coverage.permission_denied > 0 {
-        card = card.child(label("Protected folders can be unreadable. Choose a location your account can read and try again. Pira does not change permissions.", p.muted));
-    }
-    if scan.error_count > 0 {
-        card = card.child(label(
-            format!(
-                "{} read issues · {} path samples retained (up to 32 per cause)",
-                scan.error_count,
-                scan.coverage.samples.len()
-            ),
-            p.dim,
-        ));
-    }
+    window.focus(handle, cx);
+    cx.notify();
+}
+
+pub(super) fn coverage_dialog(
+    this: &Workspace,
+    state: &ScanCoverageDialog,
+    scan: &std::sync::Arc<Scan>,
+    height: Pixels,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let mut body = div()
+        .id("scan-coverage-scroll")
+        .track_scroll(&state.scroll)
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .max_h((height - px(245.)).max(px(120.)))
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .gap_2();
     for (group_index, (kind, title, total)) in issue_groups(scan).into_iter().enumerate() {
         if total == 0 {
             continue;
         }
         let expanded = this.overview_scan_issue_groups[group_index].unwrap_or(total <= 8);
-        let mut group = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .border_t_1()
-            .border_color(rgb(p.border))
-            .pt_2()
-            .child(
-                chart_button(
-                    ("scan-issue-group", group_index),
-                    p,
-                    move |this, _, _, cx| {
+        body = body.child(
+            coverage_control(
+                ("scan-issue-group", group_index),
+                &state.groups[group_index],
+                p,
+                move |this, _, cx| {
+                    if this.scan_coverage_dialog.is_some() {
                         this.overview_scan_issue_groups[group_index] = Some(!expanded);
                         cx.notify();
-                    },
-                    cx,
-                )
-                .aria_expanded(expanded)
-                .aria_label(format!(
-                    "{title}: {total} {}",
-                    if total == 1 { "issue" } else { "issues" }
-                ))
-                .hover(move |style| style.bg(rgb(p.active)))
-                .child(label(
-                    format!("{}  {title} · {total}", if expanded { "▾" } else { "▸" }),
-                    p.text,
-                )),
-            );
+                    }
+                },
+                cx,
+            )
+            .aria_expanded(expanded)
+            .aria_label(format!(
+                "{title}: {total} {}",
+                if total == 1 { "issue" } else { "issues" }
+            ))
+            .w_full()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .bg(rgb(p.active))
+            .child(label(format!("{title} · {total}"), p.text))
+            .child(label(if expanded { "▾" } else { "▸" }, p.muted)),
+        );
         if !expanded {
-            card = card.child(group);
             continue;
         }
         let mut shown = 0_u64;
@@ -463,50 +619,69 @@ pub(super) fn coverage_details(
                 .as_deref()
                 .map(typography::path_label)
                 .unwrap_or_else(|| caption.clone());
-            let mut row = div().flex().items_center().gap_2().min_w_0().child(
-                div()
-                    .id(("scan-issue-path", index))
-                    .role(Role::Group)
-                    .aria_label(format!("{title}: {caption}"))
-                    .flex_1()
-                    .min_w_0()
-                    .tooltip(move |_, cx| {
-                        cx.new(|_| FullPathTip {
-                            value: tip.clone(),
-                            palette: p,
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .min_w_0()
+                .px_3()
+                .py_1()
+                .child(
+                    div()
+                        .id(("scan-issue-path", index))
+                        .role(Role::Group)
+                        .aria_label(format!("{title}: {caption}"))
+                        .flex_1()
+                        .min_w_0()
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| FullPathTip {
+                                value: tip.clone(),
+                                palette: p,
+                            })
+                            .into()
                         })
-                        .into()
-                    })
-                    .child(label(caption.clone(), p.muted).truncate()),
-            );
+                        .child(label(caption.clone(), p.muted).truncate()),
+                );
             if let Some(path) = full {
                 let snapshot = std::sync::Arc::downgrade(scan);
                 row = row.child(
-                    chart_button(
+                    coverage_control(
                         ("scan-issue-copy", index),
+                        &state.copies[index],
                         p,
-                        move |this, _, _, cx| {
-                            if let (Some(old), Some(current)) =
-                                (snapshot.upgrade(), this.scan.as_ref())
+                        move |this, _, cx| {
+                            if this.scan_coverage_dialog.is_some()
+                                && let (Some(old), Some(current)) =
+                                    (snapshot.upgrade(), this.scan.as_ref())
                                 && std::sync::Arc::ptr_eq(&old, current)
                                 && this.cancel.is_none()
                                 && file_properties::copy_path(&path, cx)
                             {
-                                this.message = "Scan issue path copied.".into();
+                                if let Some(dialog) = &mut this.scan_coverage_dialog {
+                                    dialog.copied = Some(index);
+                                }
                                 cx.notify();
                             }
                         },
                         cx,
                     )
                     .aria_label(format!("Copy path: {caption}"))
-                    .hover(move |style| style.bg(rgb(p.active)))
-                    .child(label("Copy path", p.text)),
+                    .flex_none()
+                    .px_2()
+                    .child(label(
+                        if state.copied == Some(index) {
+                            "Copied"
+                        } else {
+                            "Copy path"
+                        },
+                        p.text,
+                    )),
                 );
             }
-            group = group.child(row);
+            body = body.child(row);
         }
         if total > shown {
-            group = group.child(label(
+            body = body.child(label(
                 format!(
                     "{} additional issues without retained path details",
                     total - shown
@@ -514,9 +689,28 @@ pub(super) fn coverage_details(
                 p.dim,
             ));
         }
-        card = card.child(group);
     }
-    Some(card)
+    let caption = coverage_summary(scan).unwrap_or_else(|| "Folder scan details".into());
+    div().id("scan-coverage-layer").absolute().inset_0().occlude()
+        .bg(rgb(0).alpha(if this.dark { 0.63 } else { 0.40 }))
+        .flex().items_center().justify_center().p_4()
+        .child(panel(p).id("scan-coverage-dialog").role(Role::Dialog)
+            .aria_label("Folder scan details").w_full().max_w(px(660.)).max_h_full().shadow_lg()
+            .child(heading("Scan details", p))
+            .child(label(caption, p.text))
+            .child(label("Only indexed files contribute to the totals. Unvisited paths and their contents are unknown.", p.muted))
+            .when(scan.coverage.permission_denied > 0, |card| card.child(label(
+                "Some locations need read permission. Pira has not changed permissions.", p.muted)))
+            .when(scan.error_count > 0, |card| card.child(label(
+                format!("{} path samples retained · up to 32 per cause", scan.coverage.samples.len()), p.dim)))
+            .child(div().flex().min_h_0().child(body).child(
+                super::files_interactions::named_scrollbar("scan-coverage-scrollbar", state.scroll.clone(), p)))
+            .child(div().flex().items_center().justify_between().gap_2()
+                .child(label(if state.copied.is_some() { "Path copied to clipboard." } else { "Read-only scan report" }, p.muted)
+                    .id("scan-coverage-feedback").role(Role::Status)
+                    .aria_label(if state.copied.is_some() { "Path copied to clipboard." } else { "Read-only scan report" }))
+                .child(coverage_control("close-scan-coverage", &state.close, p, close_coverage, cx)
+                    .aria_label("Close scan details").bg(rgb(p.active)).px_4().py_2().child(label("Close", p.text)))))
 }
 
 pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {

@@ -18,7 +18,7 @@ pub(crate) mod macos_health;
 pub(crate) mod navigation_palette;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_delete;
-mod overview_files;
+pub(crate) mod overview_files;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_trash;
 #[cfg(target_os = "linux")]
@@ -4389,6 +4389,7 @@ impl Render for Workspace {
                         .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
                             let _ = accessible_workspace.update(app, |this, cx| {
                                 if this.quick_start.is_some()
+                                    || this.scan_coverage_dialog.is_some()
                                     || this.navigation_palette.is_some()
                                     || this.file_inspection.is_some()
                                     || this.add_server_open()
@@ -4664,7 +4665,6 @@ impl Render for Workspace {
                         .as_ref()
                         .map(|c| c.plan.candidate_logical_bytes)
                         .unwrap_or(0);
-                    body = body.children(overview_files::coverage_details(self, s, p, cx));
                     body = body.child(
                         div()
                             .flex()
@@ -5158,6 +5158,20 @@ impl Render for Workspace {
         let rendered = div()
             .id("pira")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.scan_coverage_dialog.is_some() {
+                    match event.keystroke.key.as_str() {
+                        "escape" => overview_files::close_coverage(this, window, cx),
+                        "tab" => overview_files::cycle_coverage_focus(
+                            this,
+                            event.keystroke.modifiers.shift,
+                            window,
+                            cx,
+                        ),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 #[cfg(target_os = "linux")]
                 if this.overview_delete.key(
                     (
@@ -5237,7 +5251,9 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .key_context(if trash_open {
+            .key_context(if self.scan_coverage_dialog.is_some() {
+                "ScanCoverage"
+            } else if trash_open {
                 "PiraOverviewTrash"
             } else if self.quick_start.is_some() {
                 "Pira QuickStart"
@@ -5451,48 +5467,9 @@ impl Render for Workspace {
                                     .items_center()
                                     .gap_2()
                                     .when_some(coverage.clone(), |row, summary| {
-                                        row.child(
-                                            chart_button(
-                                                "workspace-scan-coverage",
-                                                p,
-                                                |this, _, window, cx| {
-                                                    if this.cancel.is_none() {
-                                                        let was_overview =
-                                                            this.page == Page::Overview;
-                                                        if !was_overview {
-                                                            this.navigate_page(
-                                                                Page::Overview,
-                                                                window,
-                                                                cx,
-                                                            );
-                                                        }
-                                                        if this.page != Page::Overview {
-                                                            return;
-                                                        }
-                                                        this.overview_scan_details = !was_overview
-                                                            || !this.overview_scan_details;
-                                                        if this.overview_scan_details {
-                                                            this.overview_scroll.set_offset(
-                                                                gpui::point(px(0.), px(0.)),
-                                                            );
-                                                            window.focus(&this.focus, cx);
-                                                        }
-                                                        cx.notify();
-                                                    }
-                                                },
-                                                cx,
-                                            )
-                                            .h(px(29.))
-                                            .min_w_0()
-                                            .px_2()
-                                            .aria_expanded(
-                                                self.page == Page::Overview
-                                                    && self.overview_scan_details,
-                                            )
-                                            .aria_label(format!("Folder scan details: {summary}"))
-                                            .hover(move |style| style.bg(rgb(p.active)))
-                                            .child(label(summary, p.text).truncate()),
-                                        )
+                                        row.child(overview_files::coverage_trigger(
+                                            self, summary, p, cx,
+                                        ))
                                     })
                                     .when(coverage.is_none() || !is_scan_status, |row| {
                                         row.child(
@@ -5507,6 +5484,11 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .when_some(self.scan_coverage_dialog.as_ref(), |root, state| {
+                root.children(self.scan.as_ref().map(|scan| {
+                    overview_files::coverage_dialog(self, state, scan, viewport.height, p, cx)
+                }))
+            })
             .when_some(self.quick_start.as_ref(), |root, state| {
                 root.child(quick_start::dialog(self, state, p, cx))
             })
