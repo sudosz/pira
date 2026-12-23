@@ -5500,10 +5500,12 @@ impl Render for Workspace {
                     })
                     .child(
                         div()
-                            .h(px(35.))
+                            .h(px(32.))
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .px_4()
+                            .px_3()
+                            .bg(rgb(p.side))
                             .border_t_1()
                             .border_color(rgb(p.border))
                             .child({
@@ -5549,6 +5551,7 @@ impl Render for Workspace {
                                         row.child(
                                             div().flex_1().min_w_0().truncate().child(
                                                 label(status.clone(), p.muted)
+                                                    .text_size(px(12.))
                                                     .id("workspace-footer-status")
                                                     .role(gpui::Role::Status)
                                                     .aria_label(status),

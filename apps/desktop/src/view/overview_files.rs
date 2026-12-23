@@ -5,8 +5,8 @@ use super::{
 use crate::workspace::Page;
 use crate::{table_order, typography, workspace::Workspace};
 use gpui::{
-    Anchor, ClipboardItem, Context, Div, Edges, FocusHandle, Pixels, Role, ScrollHandle, Window,
-    anchored, canvas, div, point, prelude::*, px, rgb,
+    Anchor, ClipboardItem, Context, Div, Edges, FocusHandle, FontWeight, Pixels, Role,
+    ScrollHandle, Window, anchored, canvas, div, point, prelude::*, px, rgb,
 };
 use pira_core::scan::{Entry, IssueKind, Scan};
 #[cfg(target_os = "linux")]
@@ -507,13 +507,27 @@ pub(super) fn coverage_trigger(
         open_coverage,
         cx,
     )
-    .h(px(29.))
+    .h(px(26.))
     .min_w_0()
     .px_2()
+    .gap_3()
     .aria_expanded(this.scan_coverage_dialog.is_some())
     .aria_label(format!("Folder scan details: {summary}"))
-    .child(label(summary, p.text).truncate())
-    .child(label("View details", p.muted).flex_none())
+    .child(
+        div()
+            .size(px(6.))
+            .rounded_full()
+            .bg(rgb(p.muted))
+            .flex_none(),
+    )
+    .child(label(summary, p.muted).text_size(px(12.)).truncate())
+    .child(div().w(px(1.)).h(px(12.)).bg(rgb(p.border)).flex_none())
+    .child(
+        label("View details", p.text)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .flex_none(),
+    )
 }
 
 pub(super) fn cycle_coverage_focus(
@@ -593,7 +607,7 @@ pub(super) fn coverage_dialog(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .gap_2();
+        .gap_1();
     for (group_index, (kind, title, total)) in issue_groups(scan).into_iter().enumerate() {
         if total == 0 {
             continue;
@@ -618,12 +632,32 @@ pub(super) fn coverage_dialog(
                 if total == 1 { "issue" } else { "issues" }
             ))
             .w_full()
-            .justify_between()
+            .h(px(34.))
+            .gap_2()
             .px_3()
-            .py_2()
-            .bg(rgb(p.active))
-            .child(label(format!("{title} · {total}"), p.text))
-            .child(label(if expanded { "▾" } else { "▸" }, p.muted)),
+            .border_color(rgb(p.border))
+            .bg(rgb(p.side))
+            .child(
+                label(title, p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex_1()
+                    .min_w_0()
+                    .truncate(),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(5.))
+                    .bg(rgb(p.active))
+                    .child(
+                        label(total.to_string(), p.text)
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM),
+                    ),
+            )
+            .child(label(if expanded { "▾" } else { "▸" }, p.muted).flex_none()),
         );
         if !expanded {
             continue;
@@ -648,8 +682,11 @@ pub(super) fn coverage_dialog(
                 .items_center()
                 .gap_2()
                 .min_w_0()
-                .px_3()
-                .py_1()
+                .h(px(34.))
+                .pl_4()
+                .pr_3()
+                .border_b_1()
+                .border_color(rgb(p.border))
                 .child(
                     div()
                         .id(("scan-issue-path", index))
@@ -692,15 +729,22 @@ pub(super) fn coverage_dialog(
                     )
                     .aria_label(format!("Copy path: {caption}"))
                     .flex_none()
+                    .h(px(27.))
+                    .w(px(82.))
+                    .justify_center()
                     .px_2()
-                    .child(label(
-                        if state.copied == Some(index) {
-                            "Copied"
-                        } else {
-                            "Copy path"
-                        },
-                        p.text,
-                    )),
+                    .border_color(rgb(p.border))
+                    .child(
+                        label(
+                            if state.copied == Some(index) {
+                                "Copied"
+                            } else {
+                                "Copy path"
+                            },
+                            p.text,
+                        )
+                        .text_size(px(12.)),
+                    ),
                 );
             }
             body = body.child(row);
@@ -739,7 +783,8 @@ pub(super) fn coverage_dialog(
             .child(div().flex().min_h_0().child(body).child(
                 super::files_interactions::named_scrollbar("scan-coverage-scrollbar", state.scroll.clone(), p)))
             .child(div().flex().items_center().justify_between().gap_2()
-                .child(label(feedback, p.muted).flex_1().min_w_0().truncate()
+                .border_t_1().border_color(rgb(p.border)).pt_2()
+                .child(label(feedback, p.muted).text_size(px(12.)).flex_1().min_w_0().truncate()
                     .id("scan-coverage-feedback").role(Role::Status).aria_label(feedback))
                 .child(coverage_control("copy-scan-summary", &state.copy_summary, p, move |this, _, cx| {
                     if this.scan_coverage_dialog.is_some()
@@ -755,10 +800,10 @@ pub(super) fn coverage_dialog(
                         }
                         cx.notify();
                     }
-                }, cx).aria_label("Copy scan summary without paths").flex_none().px_3().py_2()
+                }, cx).aria_label("Copy scan summary without paths").flex_none().h(px(32.)).px_3().border_color(rgb(p.border))
                     .child(label("Copy summary", p.text)))
                 .child(coverage_control("close-scan-coverage", &state.close, p, close_coverage, cx)
-                    .aria_label("Close scan details").bg(rgb(p.active)).px_4().py_2().child(label("Close", p.text)))))
+                    .aria_label("Close scan details").h(px(32.)).bg(rgb(p.button)).px_4().child(label("Close", p.button_text).font_weight(FontWeight::MEDIUM)))))
 }
 
 pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {
@@ -782,7 +827,6 @@ pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {
     } else if scan.truncated {
         summary.push_str(" · limit reached");
     }
-    summary.push_str("  ›");
     Some(summary)
 }
 
@@ -827,6 +871,10 @@ mod coverage_tests {
             ["2 other read errors"]
         );
         assert!(scan_reasons(&scan_with_errors(0, 0)).is_empty());
+        assert_eq!(
+            coverage_summary(&scan_with_errors(5, 5)).as_deref(),
+            Some("Partial scan · 5 read issues")
+        );
     }
 
     #[test]
