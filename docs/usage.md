@@ -436,6 +436,8 @@ fingerprints do not authorize deletion.
 
 Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
 
+Use `pira scan /path/to/folder --summary` if only logical totals, categories and coverage are needed. It uses the same bounded walk without retaining the inventory, and reports allocated bytes as unknown (not zero); hard-linked names contribute to logical totals. Use the normal scan for per-file rows and allocation estimates.
+
 Run `pira --help` for all commands. See [optional tools and safety](optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 
 `pira smart-devices` lists Linux SATA and NVMe SMART candidates using only

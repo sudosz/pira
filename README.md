@@ -21,9 +21,9 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 - **Explore storage.** Drill into rings or a treemap, sort the largest files, and inspect categories, sizes and properties. On Linux, browse a folder without scanning it first, page through large folders, filter loaded names, sort folders first, and toggle dotfiles. Windows has a separate experimental CLI for a selected fixed NTFS volume root, not a desktop file browser. [Explore files](docs/usage.md#try-the-alpha)
 - **Find what changed.** Compare folders, review duplicate candidates, or keep opt-in space history and a searchable local catalog. A size match isn't proof that two files are identical. [Byte-check duplicate candidates](docs/usage.md#byte-check-a-duplicate-group-before-choosing-what-to-keep)
 - **Copy and verify.** Review a mix of files and folders, copy without overwriting, or compare two existing files by content. On Linux, explicitly move and undo one eligible file on the same filesystem. [Transfers](docs/usage.md#copy-selected-files-without-overwriting)
-- **Inspect and verify files.** On Linux, inspect declared ZIP member metadata in Properties without extracting data, calculate a selected indexed file’s SHA-256 or BLAKE3 checksum, and generate or verify bounded checksum manifests through the CLI. [Checksum manifests](docs/usage.md#check-a-set-of-files-against-a-manifest-linux)
+- **Inspect and verify files.** On Linux, inspect declared ZIP member metadata in Properties or explicitly verify one supported member’s CRC through the CLI without extracting data, calculate a selected indexed file’s SHA-256 or BLAKE3 checksum, and generate or verify bounded checksum manifests through the CLI. [Checksum manifests](docs/usage.md#check-a-set-of-files-against-a-manifest-linux)
 - **Check before acting.** Inspect cleanup suggestions and why they matched, including Vite prebundle candidates backed by indexed project markers. Linux has separately reviewed actions for supported individual files. Check disk health where telemetry is available; missing readings aren't a health verdict. [Safety and permissions](docs/permission-model.md)
-- **Organize and back up.** Preview names and category rules, browse pinned SFTP connections and summarize loaded folders without reconnecting, or use an existing local restic repository to back up, browse snapshot metadata via CLI, and restore. Preview Linux scheduling details and inspect existing Pira timer status without activating a scheduler. [Organizer](docs/usage.md#preview-numbered-filenames) · [Backups](docs/usage.md#back-up-and-restore-locally)
+- **Organize and back up.** Preview names and category rules, browse pinned SFTP connections and summarize loaded folders without reconnecting, or use an existing local restic repository to back up, browse snapshot metadata from the desktop or CLI, and restore. Preview Linux scheduling details and inspect existing Pira timer status without activating a scheduler. [Organizer](docs/usage.md#preview-numbered-filenames) · [Backups](docs/usage.md#back-up-and-restore-locally)
 - **Inspect installed software.** Tools can list Linux desktop application descriptors and package metadata. Windows has an experimental, read-only program inventory whose native desktop behavior still needs verification. Neither inventory launches or uninstalls apps. Optional PATH tools are checked only on request. [User guide](docs/usage.md)
 
 ## Try the alpha
@@ -44,6 +44,8 @@ Prefer the command line? From the same checkout, run a read-only scan:
 
 ```sh
 cargo run --locked -p pira-cli -- scan /path/to/folder
+# Summary only, without retaining file rows or estimating allocated bytes
+cargo run --locked -p pira-cli -- scan /path/to/folder --summary
 ```
 
 ## Know the limits
