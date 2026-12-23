@@ -91,17 +91,17 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let state = &this.app_inventory;
     let card = panel(p)
         .child(heading("Apps", p))
-        .child(label("Find desktop application descriptors in your Linux XDG applications folders. Pira reads only direct launcher metadata, never opens an app or its data, or measures its size.", p.muted))
-        .when(state.cancel.is_none(), |card| card.child(action(
+        .child(label("Read launcher metadata from Linux XDG application folders. No app launches, app data reads or size measurements.", p.muted))
+        .when(state.cancel.is_none(), |card| card.child(div().flex().flex_wrap().gap_2().child(action(
             "apps-query",
             if state.result.is_some() { "Refresh app list" } else { "List desktop apps" },
             p, state.result.is_none(), |this, _, _, cx| this.query_apps(cx), cx,
-        )))
+        ))))
         .when(state.cancel.is_some(), |card| card
             .child(status("Reading app descriptors…", p))
-            .child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {
+            .child(div().flex().flex_wrap().gap_2().child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {
                 this.app_inventory.clear(); cx.notify();
-            }, cx)));
+            }, cx))));
     let Some(result) = &state.result else {
         return card;
     };
@@ -113,7 +113,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let nested: usize = result.sources.iter().map(|s| s.subdirectories).sum();
     let card = card
         .child(status(format!("{} observed app descriptors · {skipped} skipped · {nested} nested folders not opened", result.applications.len()), p))
-        .child(label("Snapshot at last refresh, not all installed programs. Identical desktop IDs in different folders remain separate; menu visibility, executable existence and package ownership are not verified. App sizes are unknown.", p.muted))
+        .child(label("Snapshot from the last refresh, not verified installations or menu entries. Identical IDs in different sources remain separate. App sizes are unknown.", p.muted))
         .when(result.limited, |card| card.child(label("Inventory reached its read limit. Results are partial.", p.text)))
         .when(result.invalid_sources > 0, |card| card.child(label(format!("{} invalid XDG roots ignored.", result.invalid_sources), p.muted)));
     let card = if result.applications.is_empty() {

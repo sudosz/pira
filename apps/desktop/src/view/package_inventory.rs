@@ -81,7 +81,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let card = panel(p)
         .child(heading("Installed packages", p))
         .child(label(
-            "Review your Linux package database. Sizes are package-reported, not measured app storage. Pira won’t update or remove packages.",
+            "Read your Linux package database. Sizes are package-reported, not measured app storage. No updates or removals.",
             p.muted,
         ))
         .when(!matches!(this.package_inventory, State::Loading), |card| {

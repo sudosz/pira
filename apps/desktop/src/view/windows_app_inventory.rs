@@ -78,17 +78,17 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let state = &this.app_inventory;
     let card = panel(p)
         .child(heading("Apps", p))
-        .child(label("Read Windows installed-program registry records for your account and machine, without asking for administrator access. No app launch, uninstall, file scan or settings change.", p.muted))
-        .when(state.cancel.is_none(), |card| card.child(action(
+        .child(label("Read installed-program registry metadata for your account and machine. No elevation, app launches, file scans or changes.", p.muted))
+        .when(state.cancel.is_none(), |card| card.child(div().flex().flex_wrap().gap_2().child(action(
             "apps-query",
             if state.result.is_some() { "Refresh app list" } else { "List installed programs" },
             p, state.result.is_none(), |this, _, _, cx| this.query_apps(cx), cx,
-        )))
+        ))))
         .when(state.cancel.is_some(), |card| card
             .child(status("Reading program metadata…", p))
-            .child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {
+            .child(div().flex().flex_wrap().gap_2().child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {
                 this.app_inventory.clear(); cx.notify();
-            }, cx)));
+            }, cx))));
     let Some(result) = &state.result else {
         return card;
     };
@@ -105,7 +105,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     });
     let card = card
         .child(status(format!("{} observed program records · {skipped} skipped", result.programs.len()), p))
-        .child(label("Snapshot at last refresh, not every installed app. Registry views may overlap; equal names or IDs in different sources remain separate. App Store packages and portable apps may be absent. Sizes are installer-reported, not measured disk use.", p.muted))
+        .child(label("Snapshot from the last refresh. Registry views may overlap; repeated IDs retain their source. Store and portable apps may be absent. Sizes are installer-reported, not measured.", p.muted))
         .when(partial, |card| card.child(label("Some sources were unavailable, incomplete or limited. See the source status below.", p.text)));
     let card = if result.programs.is_empty() {
         card.child(label(
