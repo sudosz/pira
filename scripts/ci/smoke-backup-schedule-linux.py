@@ -200,7 +200,12 @@ def drive(binary, root):
                 return wait(new_bytes, f"changed clipboard for {name}")
 
             def no_copy():
-                return not any(find(name) for name in COPY_BUTTONS)
+                # Absence only counts while the actual relevant form remains
+                # available (not during a transient empty accessibility tree).
+                return (len(find("Schedule time", Atspi.Role.ENTRY)) == 1
+                        and len(find("Fixed UTC offset", Atspi.Role.ENTRY)) == 1
+                        and len(find("Scheduled backup source", Atspi.Role.ENTRY)) == 1
+                        and not any(find(name) for name in COPY_BUTTONS))
 
             def assert_report(payload, source):
                 report = json.loads(payload)
@@ -232,14 +237,14 @@ def drive(binary, root):
                 return service["contents"].encode(), timer["contents"].encode()
 
             click("Schedule preview")
-            assert no_copy()
+            wait(no_copy, "initial calendar and source form with no exports")
             fill("Schedule time", "02:00")
             fill("Fixed UTC offset", "+03:30")
             click("Mon")
             click("Preview next 7 runs")
             fill("Installed Pira CLI path", str(root / "bin/pira-cli-stub"))
             fill("Scheduled backup source", str(root / "source space"))
-            assert no_copy()
+            wait(no_copy, "read-only inputs with no exports before review")
             click("Review Linux units")
             wait(lambda: all(find(name) for name in COPY_BUTTONS), "all three explicit draft exports")
             payload = copy("Copy plan JSON")
