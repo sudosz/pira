@@ -273,16 +273,33 @@ impl Workspace {
         model.batch_review = None;
         model.pending = true;
         let work = cx.background_spawn(async move {
-            let reply = organize::rename_batch(&folder, &files, &organize::Options {
-                prefix: &prefix, start, digits: 3, order,
-            }, None);
-            let Ok((report, true)) = reply else {
-                return Err("Couldn't review these files for a group rename. Check the folder and preview the names again.".into());
+            let reply = organize::rename_batch(
+                &folder,
+                &files,
+                &organize::Options {
+                    prefix: &prefix,
+                    start,
+                    digits: 3,
+                    order,
+                },
+                None,
+            );
+            let report = match reply {
+                Ok((report, true)) => report,
+                Ok(_) => {
+                    return Err(
+                        "Group check did not finish. Preview the names and check again.".into(),
+                    );
+                }
+                Err(error) => return Err(group_review_error(&error).into()),
             };
             if group_review_matches(&report, &expected) {
                 Ok(())
             } else {
-                Err("The reviewed names no longer match the preview. Preview the names again.".into())
+                Err(
+                    "The reviewed names no longer match the preview. Preview the names again."
+                        .into(),
+                )
             }
         });
         cx.spawn(async move |weak, cx| {
@@ -387,6 +404,47 @@ impl Workspace {
 }
 
 #[cfg(target_os = "linux")]
+fn group_review_error(error: &std::io::Error) -> &'static str {
+    use organize::RenameReviewBlock as Block;
+    use std::io::ErrorKind;
+
+    match error
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<Block>())
+    {
+        Some(Block::PrivateFolder) => {
+            "Group checks need a folder accessible only to you. Choose a private folder; Pira won't change its permissions."
+        }
+        Some(Block::UnsupportedFilesystem) => {
+            "Group checks aren't supported on this filesystem. Use a private folder on ext4, XFS, Btrfs or OverlayFS. You can still preview names here."
+        }
+        Some(Block::BusyFolder) => {
+            "Another Pira operation may be using this folder. Wait for it to finish, then check again."
+        }
+        Some(Block::IneligibleFile) => {
+            "Choose regular files you own, at most 16 MiB each, with no extra links or shared writers."
+        }
+        Some(Block::FileChanged) => {
+            "A file changed while it was checked. Preview the names again before checking."
+        }
+        Some(Block::TargetsUnavailable) => {
+            "One or more proposed names are no longer available. Preview the names again."
+        }
+        None => match error.kind() {
+            ErrorKind::PermissionDenied => {
+                "Pira couldn't read the selected folder or files. Choose files you can access and preview the names again."
+            }
+            ErrorKind::NotFound => {
+                "A selected file or folder is missing. Choose the files again and preview the names."
+            }
+            _ => {
+                "Couldn't check these files. Choose an accessible private local folder and preview the names again."
+            }
+        },
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn group_review_matches(report: &serde_json::Value, expected: &[(String, String)]) -> bool {
     (2..=4).contains(&expected.len())
         && report["state"] == "review_only"
@@ -424,6 +482,26 @@ mod tests {
             [true, false, false, true, false]
         );
         assert!(preview_rule(&names, "*.csv", Category::Source).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn group_review_errors_use_known_restrictions_not_raw_paths() {
+        use organize::RenameReviewBlock as Block;
+        use std::io::{Error, ErrorKind};
+        let fs_error = Error::new(ErrorKind::InvalidInput, Block::UnsupportedFilesystem);
+        assert!(group_review_error(&fs_error).contains("You can still preview names"));
+        assert!(
+            group_review_error(&Error::new(ErrorKind::InvalidInput, Block::PrivateFolder))
+                .contains("won't change its permissions")
+        );
+        assert!(
+            group_review_error(&Error::new(ErrorKind::InvalidInput, Block::IneligibleFile))
+                .contains("16 MiB")
+        );
+        let private = Error::new(ErrorKind::PermissionDenied, "/private/sensitive/path");
+        assert!(group_review_error(&private).contains("couldn't read"));
+        assert!(!group_review_error(&private).contains("/private"));
     }
 
     #[cfg(target_os = "linux")]

@@ -1,7 +1,7 @@
 //! Linux rename and manual hold/restore with durable no-clobber intent.
 mod batch;
 pub(crate) mod move_receipt;
-use super::{Options, Status, chosen_folder, invalid, portable, preview_at};
+use super::{Options, RenameReviewBlock, Status, chosen_folder, invalid, portable, preview_at};
 pub(super) use batch::{batch_receipt, quarantine_batch, quarantine_batch_receipt, rename_batch};
 use rustix::fs::{self as nix, CWD, FlockOperation, Mode, OFlags, RenameFlags, ResolveFlags};
 use serde::{Deserialize, Serialize};
@@ -197,9 +197,7 @@ fn relative(parent: &File, name: &str, flags: OFlags) -> io::Result<File> {
 fn private_dir(file: &File) -> io::Result<Metadata> {
     let info = file.metadata()?;
     if !info.is_dir() || info.uid() != nix_owner() || info.mode() & 0o077 != 0 {
-        return Err(invalid(
-            "choose an owner-only private directory (for example mode 0700)",
-        ));
+        return Err(RenameReviewBlock::PrivateFolder.io());
     }
     Ok(info)
 }
@@ -228,12 +226,10 @@ impl Folder {
             nix::fstatfs(&dir)?.f_type as u32,
             0xef53 | 0x58465342 | 0x9123683e | 0x794c7630
         ) {
-            return Err(invalid(
-                "filesystem is not in the supported local rename set",
-            ));
+            return Err(RenameReviewBlock::UnsupportedFilesystem.io());
         }
         nix::flock(&dir, FlockOperation::NonBlockingLockExclusive)
-            .map_err(|_| invalid("another Pira file operation may be using this folder"))?;
+            .map_err(|_| RenameReviewBlock::BusyFolder.io())?;
         Ok(Self {
             path,
             dir,
@@ -298,9 +294,7 @@ fn file_meta(file: &File, limit: u64, private: bool) -> io::Result<Stamp> {
         || m.mode() & forbidden != 0
         || m.len() > limit
     {
-        return Err(invalid(
-            "expected an owned supported regular file without extra links or shared writers",
-        ));
+        return Err(RenameReviewBlock::IneligibleFile.io());
     }
     Ok(m.into())
 }
@@ -315,7 +309,7 @@ fn read_bounded(file: &File, limit: u64, private: bool) -> io::Result<(Stamp, Ve
     let mut bytes = Vec::new();
     source.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 != stamp.size || file_meta(file, limit, private)? != stamp {
-        return Err(invalid("file changed while reading"));
+        return Err(RenameReviewBlock::FileChanged.io());
     }
     Ok((stamp, bytes))
 }

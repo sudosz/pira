@@ -313,6 +313,78 @@ mod rename_linux;
 #[cfg(target_os = "linux")]
 pub(crate) use rename_linux::move_receipt;
 
+/// Stable reasons for refusing a local rename review. The CLI keeps the
+/// detailed error text; desktop callers can offer recovery without parsing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RenameReviewBlock {
+    PrivateFolder,
+    UnsupportedFilesystem,
+    BusyFolder,
+    IneligibleFile,
+    FileChanged,
+    TargetsUnavailable,
+}
+
+impl std::fmt::Display for RenameReviewBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PrivateFolder => "choose an owner-only private directory (for example mode 0700)",
+            Self::UnsupportedFilesystem => "filesystem is not in the supported local rename set",
+            Self::BusyFolder => "another Pira file operation may be using this folder",
+            Self::IneligibleFile => {
+                "expected an owned supported regular file without extra links or shared writers"
+            }
+            Self::FileChanged => "file changed while reading",
+            Self::TargetsUnavailable => {
+                "every batch target must be unused; overlaps and no-op rows are not supported"
+            }
+        })
+    }
+}
+
+impl std::error::Error for RenameReviewBlock {}
+
+#[cfg(target_os = "linux")]
+impl RenameReviewBlock {
+    fn io(self) -> io::Error {
+        io::Error::new(io::ErrorKind::InvalidInput, self)
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn rename_review_blocks_nonprivate_folder_with_stable_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::Builder::new()
+        .prefix("pira-review-restriction-")
+        .tempdir_in(std::env::current_dir().unwrap())
+        .unwrap();
+    let files = ["گزارش.csv".to_owned(), "photo.png".to_owned()];
+    for file in &files {
+        fs::write(folder.path().join(file), file.as_bytes()).unwrap();
+    }
+    fs::set_permissions(folder.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let options = Options {
+        prefix: "review",
+        start: 1,
+        digits: 3,
+        order: Order::Selection,
+    };
+    let error = rename_batch(folder.path(), &files, &options, None).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(
+        error
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<RenameReviewBlock>()),
+        Some(&RenameReviewBlock::PrivateFolder)
+    );
+    assert!(error.to_string().contains("owner-only"));
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
+    for file in &files {
+        assert_eq!(fs::read(folder.path().join(file)).unwrap(), file.as_bytes());
+    }
+}
+
 /// Review or explicitly apply a bounded, non-atomic no-clobber batch on Linux.
 pub fn rename_batch(
     folder: &Path,

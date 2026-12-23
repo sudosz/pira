@@ -1942,7 +1942,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         });
         body = body.child(panel(p)
              .child(heading("Rename review", p))
-            .child(label("Rename one file after confirmation, or check a group of 2–4 files without changing their names. Larger groups are preview-only.", p.muted))
+            .child(label("Review a one-file rename before applying. Group checks read 2–4 selected files (up to 16 MiB each) to verify identity, without renaming or saving a receipt. Larger groups are preview-only.", p.muted))
             .when_some(model.batch_review.as_ref(), |section, report| section.child(label(
                 match report {
                     Ok(()) => "Group check passed. No files were renamed.",

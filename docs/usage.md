@@ -491,8 +491,12 @@ or automatically roll back. Saved catalogs require a separate explicit refresh.
 ### Rename a small reviewed batch on Linux
 In **Organizer** on Linux, preview two to four files from one folder. When
 every row has a proposed name, **Check group rename** checks the same
-ordered names against the Linux batch rules without renaming anything
-or saving a receipt. To apply a reviewed batch, use the CLI steps below.
+ordered names against the Linux batch rules. Unlike the filename-only
+preview, the check reads the selected files (up to 16 MiB each) to verify
+identity. It requires an owner-only folder on ext-family, XFS, Btrfs or
+OverlayFS; unsupported filesystems still allow name previews. It does not
+rename anything, change permissions, or save a receipt. To apply a reviewed
+batch, use the CLI steps below.
 Larger groups stay preview-only.
 
 

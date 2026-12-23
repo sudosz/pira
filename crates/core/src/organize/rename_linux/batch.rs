@@ -31,9 +31,7 @@ fn prepare(folder: &Folder, selected: &[String], options: &Options<'_>) -> io::R
     let mut plans = Vec::with_capacity(selected.len());
     for row in review.rows {
         if row.status != Status::Proposed {
-            return Err(invalid(
-                "every batch target must be unused; overlaps and no-op rows are not supported",
-            ));
+            return Err(RenameReviewBlock::TargetsUnavailable.io());
         }
         let payload = payload(&folder.dir, &row.source)?;
         plans.push(Plan {
