@@ -12,6 +12,8 @@ use std::{
 };
 
 pub mod schedule;
+#[cfg(target_os = "linux")]
+pub mod systemd_draft;
 
 pub const PAGE_SIZE: usize = 8;
 pub const RETENTION_PRESETS: [(u16, &str, &str); 3] = [

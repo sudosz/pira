@@ -247,6 +247,20 @@ a scheduler, or start a backup. The offset is fixed and does not follow
 daylight-saving changes. For selected local weekdays, add
 `--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
 
+On Linux, the calendar panel also includes **Linux user-unit draft**. Select the
+repository and its private password-file reference in Backups, enter a stable
+installed Pira CLI path and a source folder, then preview the dates. **Review
+Linux units** explicitly reads only the repository directory identity and its
+bounded config to capture a required runtime fingerprint. It does not open the
+source or password file, run restic, or configure systemd. The service, timer,
+and JSON are shown with exact copy actions; the JSON can be saved manually as a
+private plan. The plan includes paths and fingerprint, never password contents.
+Editing any schedule field invalidates the unit review. The copied draft is not
+an installed, enabled, or successful timer, and does not check active systemd
+state. Removable or replaceable mounts are unsupported. Review both unit texts,
+stable executable/source/password paths and the limits below before manually
+configuring a timer.
+
 Before creating a snapshot, use
 `pira backup --repository REPO --password-file FILE preview-create SOURCE`
 to check the selected paths without starting restic. The preview shows the

@@ -1,9 +1,14 @@
-//! Preview only. No repository metadata or scheduler is opened.
+//! Calendar preview, plus explicit guarded Linux unit draft. Neither configures a scheduler.
 use crate::{search_input::SearchInput, workspace::Workspace};
 use gpui::{AppContext, Context, Entity};
 use pira_core::backup;
 use serde_json::Value;
 use time::OffsetDateTime;
+
+#[cfg(target_os = "linux")]
+use super::systemd_draft::{self, CopyDraft, Inputs, UnitDraft};
+#[cfg(target_os = "linux")]
+use crate::workspace::Page;
 
 pub const DAYS: [(&str, &str); 7] = [
     ("mon", "Mon"),
@@ -28,15 +33,51 @@ pub struct Draft {
     pub days: [bool; 7],
     pub preview: Option<Result<Vec<Run>, String>>,
     preview_inputs: Option<(String, String)>,
+    #[cfg(target_os = "linux")]
+    pub executable: Entity<SearchInput>,
+    #[cfg(target_os = "linux")]
+    pub source: Entity<SearchInput>,
+    #[cfg(target_os = "linux")]
+    pub unit_draft: Option<Result<UnitDraft, &'static str>>,
+    #[cfg(target_os = "linux")]
+    pub unit_pending: bool,
+    #[cfg(target_os = "linux")]
+    pub unit_feedback: Option<&'static str>,
+    #[cfg(target_os = "linux")]
+    unit_epoch: u64,
 }
 
 impl Draft {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
-        let at = cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. 02:00", cx));
-        let offset = cx.new(|cx| SearchInput::with_placeholder(dark, "e.g. +03:30", cx));
+        let at = cx.new(|cx| {
+            SearchInput::with_placeholder(dark, "e.g. 02:00", cx)
+                .with_accessible_name("Schedule time")
+        });
+        let offset = cx.new(|cx| {
+            SearchInput::with_placeholder(dark, "e.g. +03:30", cx)
+                .with_accessible_name("Fixed UTC offset")
+        });
         for field in [&at, &offset] {
             cx.observe(field, |this, _, cx| {
                 this.saved_backup.schedule.input_changed(cx);
+                cx.notify();
+            })
+            .detach();
+        }
+        #[cfg(target_os = "linux")]
+        let executable = cx.new(|cx| {
+            SearchInput::with_path_placeholder(dark, "/usr/local/bin/pira", cx)
+                .with_accessible_name("Installed Pira CLI path")
+        });
+        #[cfg(target_os = "linux")]
+        let source = cx.new(|cx| {
+            SearchInput::with_path_placeholder(dark, "Absolute source folder", cx)
+                .with_accessible_name("Scheduled backup source")
+        });
+        #[cfg(target_os = "linux")]
+        for field in [&executable, &source] {
+            cx.observe(field, |this, _, cx| {
+                this.saved_backup.schedule.clear_units();
                 cx.notify();
             })
             .detach();
@@ -48,6 +89,18 @@ impl Draft {
             days: [true; 7],
             preview: None,
             preview_inputs: None,
+            #[cfg(target_os = "linux")]
+            executable,
+            #[cfg(target_os = "linux")]
+            source,
+            #[cfg(target_os = "linux")]
+            unit_draft: None,
+            #[cfg(target_os = "linux")]
+            unit_pending: false,
+            #[cfg(target_os = "linux")]
+            unit_feedback: None,
+            #[cfg(target_os = "linux")]
+            unit_epoch: 0,
         }
     }
 
@@ -66,6 +119,42 @@ impl Draft {
     fn clear_preview(&mut self) {
         self.preview = None;
         self.preview_inputs = None;
+        #[cfg(target_os = "linux")]
+        self.clear_units();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn clear_units(&mut self) {
+        self.unit_epoch = self.unit_epoch.wrapping_add(1);
+        self.unit_draft = None;
+        self.unit_pending = false;
+        self.unit_feedback = None;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn unit_inputs(
+        &self,
+        repository: Option<&std::path::Path>,
+        password: Option<&std::path::Path>,
+        cx: &Context<Workspace>,
+    ) -> Option<Inputs> {
+        if !self.open || !matches!(&self.preview, Some(Ok(_))) {
+            return None;
+        }
+        let (at, offset) = self.preview_inputs.as_ref()?;
+        if self.at.read(cx).query().trim() != at || self.offset.read(cx).query().trim() != offset {
+            return None;
+        }
+        let weekdays = weekdays(self.days)?;
+        Some(Inputs {
+            executable: systemd_draft::input_path(self.executable.read(cx).query())?,
+            source: systemd_draft::input_path(self.source.read(cx).query())?,
+            repository: repository?.to_path_buf(),
+            password: password?.to_path_buf(),
+            at: at.clone(),
+            offset: offset.clone(),
+            weekdays,
+        })
     }
 
     fn input_changed(&mut self, cx: &Context<Workspace>) {
@@ -78,6 +167,8 @@ impl Draft {
     }
 
     pub fn preview(&mut self, cx: &Context<Workspace>) {
+        #[cfg(target_os = "linux")]
+        self.clear_units();
         let at = self.at.read(cx).query().trim();
         let offset = self.offset.read(cx).query().trim();
         self.preview = Some(preview_runs(at, offset, self.days));
@@ -86,19 +177,101 @@ impl Draft {
     }
 }
 
-fn preview_runs(at: &str, offset: &str, days: [bool; 7]) -> Result<Vec<Run>, String> {
-    let weekdays = DAYS
+fn weekdays(days: [bool; 7]) -> Option<Option<String>> {
+    let selected = DAYS
         .into_iter()
         .zip(days)
         .filter_map(|((key, _), selected)| selected.then_some(key))
         .collect::<Vec<_>>();
-    if weekdays.is_empty() {
-        return Err("Select at least one day.".into());
-    }
-    let subset = (weekdays.len() != DAYS.len()).then(|| weekdays.join(","));
+    (!selected.is_empty()).then(|| (selected.len() != DAYS.len()).then(|| selected.join(",")))
+}
+
+fn preview_runs(at: &str, offset: &str, days: [bool; 7]) -> Result<Vec<Run>, String> {
+    let subset = weekdays(days).ok_or_else(|| "Select at least one day.".to_owned())?;
     let output = backup::preview_schedule(at, offset, subset.as_deref())
         .map_err(|error| error.to_string())?;
     display_runs(&output).ok_or_else(|| "Could not read the schedule preview.".into())
+}
+
+#[cfg(target_os = "linux")]
+impl Workspace {
+    pub fn review_systemd_schedule(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.schedule.unit_pending
+        {
+            return;
+        }
+        let Some(inputs) =
+            model
+                .schedule
+                .unit_inputs(model.repository.as_deref(), model.password.as_deref(), cx)
+        else {
+            return;
+        };
+        model.schedule.clear_units();
+        model.schedule.unit_pending = true;
+        let epoch = model.schedule.unit_epoch;
+        let reviewed_inputs = inputs.clone();
+        let task = cx.background_spawn(async move { UnitDraft::prepare(inputs) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                if model.schedule.unit_epoch != epoch {
+                    return;
+                }
+                model.schedule.unit_pending = false;
+                if this.page == Page::Backups
+                    && model
+                        .schedule
+                        .unit_inputs(model.repository.as_deref(), model.password.as_deref(), cx)
+                        .as_ref()
+                        == Some(&reviewed_inputs)
+                {
+                    model.schedule.unit_draft = Some(result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn copy_systemd_schedule(&mut self, kind: CopyDraft, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.schedule.unit_pending
+        {
+            return;
+        }
+        let Some(inputs) =
+            model
+                .schedule
+                .unit_inputs(model.repository.as_deref(), model.password.as_deref(), cx)
+        else {
+            return;
+        };
+        let Some(Ok(draft)) = model
+            .schedule
+            .unit_draft
+            .as_ref()
+            .filter(|result| result.as_ref().is_ok_and(|draft| draft.inputs == inputs))
+        else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(draft.copy(kind).to_owned()));
+        model.schedule.unit_feedback = Some(match kind {
+            CopyDraft::Service => "Copied exact service draft. No timer installed.",
+            CopyDraft::Timer => "Copied exact timer draft. No timer installed.",
+            CopyDraft::Json => "Copied private plan JSON. This is not an active timer.",
+        });
+        cx.notify();
+    }
 }
 
 fn display_runs(value: &Value) -> Option<Vec<Run>> {

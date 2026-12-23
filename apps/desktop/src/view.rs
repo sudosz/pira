@@ -2103,6 +2103,65 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     body
 }
 
+#[cfg(target_os = "linux")]
+fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::saved_backup::systemd_draft::CopyDraft;
+    let model = &this.saved_backup;
+    let draft = &model.schedule;
+    let ready = !this.picker_open && model.busy.is_none() && !draft.unit_pending;
+    let card = panel(p)
+        .child(heading("Linux user-unit draft", p))
+        .child(label("Draft only. No timer is installed here; existing timer status is unknown. Pira does not query or change systemd. A copied plan is only text until you manually review and configure it.", p.text))
+        .child(label("Use trusted, stable local paths only. Removable or replaceable mounts are not supported. The draft does not verify the source, executable, or password-file identity; it guards only the repository at backup time.", p.muted));
+    if model.repository.is_none() || model.password.is_none() {
+        return card.child(label("Go back to Backups and choose a repository and its private password file, then return here to review the unit pair.", p.muted));
+    }
+    let card = card
+        .child(label("REPOSITORY", p.dim))
+        .child(label(model.repository.as_deref().map(typography::path_label).unwrap_or_default(), p.text))
+        .child(label("PASSWORD FILE REFERENCE (NOT CONTENTS)", p.dim))
+        .child(label(model.password.as_deref().map(typography::path_label).unwrap_or_default(), p.text))
+        .child(label("INSTALLED PIRA CLI PATH", p.dim))
+        .child(draft.executable.clone())
+        .child(label("SOURCE FOLDER", p.dim))
+        .child(draft.source.clone())
+        .child(label("First preview the next seven runs. Review units then reads only the selected repository's bounded config to capture its fingerprint. It does not run restic, open the source or password file, or install a timer.", p.muted))
+        .when(draft.unit_pending, |section| section.child(label("Checking repository fingerprint…", p.text)))
+        .when(ready && draft.unit_inputs(model.repository.as_deref(), model.password.as_deref(), cx).is_some(), |section| {
+            section.child(action("review-systemd-schedule", "Review Linux units", p, true,
+                |this, _, _, cx| this.review_systemd_schedule(cx), cx))
+        })
+        .when_some(draft.unit_feedback, |section, text| section.child(label(text, p.text)));
+    match &draft.unit_draft {
+        Some(Err(message)) => card.child(label(*message, p.text)),
+        Some(Ok(units)) => {
+            let unit_contents = |name: &'static str, contents: &str| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_3()
+                    .child(heading(name, p))
+                    .children(contents.lines().map(|line| label(line.to_owned(), p.text)))
+            };
+            card.child(label("Guarded draft prepared. Missed slots are not replayed; the timer cannot wake the system. There are no retries or automatic retention actions. The service checks a two-minute start window. This is not proof that a backup ran or can be restored.", p.text))
+                .child(label("Unit texts and JSON contain the selected paths and repository fingerprint, not the password. Save/share privately. The exact copies can be reviewed and saved manually; nothing here writes unit files.", p.muted))
+                .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
+                    .child(action("copy-systemd-service", "Copy service draft", p, false,
+                        |this, _, _, cx| this.copy_systemd_schedule(CopyDraft::Service, cx), cx))
+                    .child(action("copy-systemd-timer", "Copy timer draft", p, false,
+                        |this, _, _, cx| this.copy_systemd_schedule(CopyDraft::Timer, cx), cx))
+                    .child(action("copy-systemd-json", "Copy plan JSON", p, false,
+                        |this, _, _, cx| this.copy_systemd_schedule(CopyDraft::Json, cx), cx))))
+                .child(unit_contents("pira-local-backup.service", &units.service))
+                .child(unit_contents("pira-local-backup.timer", &units.timer))
+        }
+        None => card,
+    }
+}
+
 fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::saved_backup::schedule::DAYS;
     let draft = &this.saved_backup.schedule;
@@ -2168,7 +2227,17 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
         Some(Err(error)) => card = card.child(label(error.clone(), p.text)),
         None => {}
     }
-    card
+    #[cfg(target_os = "linux")]
+    {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(card)
+            .child(systemd_unit_panel(this, p, cx))
+    }
+    #[cfg(not(target_os = "linux"))]
+    card.child(label("Scheduler unit drafts are currently available on Linux only. This calendar preview never installs or enables a scheduler.", p.muted))
 }
 
 fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
