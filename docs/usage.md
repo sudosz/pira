@@ -282,6 +282,8 @@ a scheduler, or start a backup. The offset is fixed and does not follow
 daylight-saving changes. For selected local weekdays, add
 `--weekdays mon,wed,fri`; leaving it out keeps the daily preview.
 
+On Linux, choose **Check existing timer** (or `pira backup-schedule-status`) to explicitly observe the current user's two fixed names, `pira-local-backup.timer` and `pira-local-backup.service`. The query uses [systemd manager introspection](https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html) via bounded, non-interactive local [busctl](https://www.freedesktop.org/software/systemd/man/latest/busctl.html) calls. It queries installed-file enablement and already loaded runtime states separately, with automatic service activation disabled. No unit is loaded, started, enabled, disabled, edited, or installed. Neither a repository, password file, source, draft nor timer contents are opened. Not reported or unavailable is not proof of inactive, disabled or absent. An active timer with this name is not evidence that it matches the draft or that backups succeed; refresh explicitly. Leaving Schedule preview discards its displayed observation. The CLI prints JSON and exits nonzero for unavailable or invalid responses.
+
 On Linux, the calendar panel also includes **Linux user-unit draft**. Select the
 repository and its private password-file reference in Backups, enter a stable
 installed Pira CLI path and a source folder, then preview the dates. **Review

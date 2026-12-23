@@ -14,6 +14,7 @@ use std::{
 #[cfg(target_os = "linux")]
 mod pinned;
 mod schedule;
+pub mod timer_status;
 pub use schedule::{
     SystemdScheduleOptions, preview_daily_schedule, preview_schedule, systemd_schedule,
     systemd_schedule_due, systemd_schedule_with_options,

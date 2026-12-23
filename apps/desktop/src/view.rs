@@ -2428,6 +2428,39 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
 }
 
 #[cfg(target_os = "linux")]
+fn systemd_status_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let schedule = &this.saved_backup.schedule;
+    let card=panel(p).child(heading("Existing Linux timer",p))
+        .child(label("Read the current user's systemd status for the two fixed Pira backup unit names. This is independent of the draft, repository and password file. No unit is loaded, installed, enabled or started.",p.muted))
+        .when(!schedule.timer_status_pending,|card|card.child(action(
+            "check-systemd-status",
+            if schedule.timer_status.is_some() {"Refresh timer status"}else{"Check existing timer"},
+            p,false,|this,_,_,cx|this.check_systemd_status(cx),cx,
+        )))
+        .when(schedule.timer_status_pending,|card|card.child(
+            label("Checking current user manager…",p.text).id("systemd-timer-status").role(Role::Status).aria_label("Checking current user manager…")
+        ));
+    let Some(report) = &schedule.timer_status else {
+        return card;
+    };
+    let notice = if report.complete() {
+        "Status observed for exact unit names. Not reported does not prove inactive or absent."
+    } else {
+        "Some or all status queries were unavailable. Unknown is not inactive or disabled."
+    };
+    card.child(label(notice,p.text).id("systemd-timer-status").role(Role::Status).aria_label(notice))
+        .children([report.timer,report.service].into_iter().enumerate().map(|(i,unit)|{
+            let installed=format!("Installed-file state: {}",unit.installed_file.label());
+            let runtime=format!("Runtime: {}",unit.runtime.label());
+            div().id(("systemd-observed-unit",i)).role(Role::Group)
+                .aria_label(format!("{} · {installed} · {runtime}",unit.name))
+                .flex().flex_col().gap_1().border_t_1().border_color(rgb(p.border)).pt_2()
+                .child(label(unit.name,p.text)).child(label(installed,p.muted)).child(label(runtime,p.muted))
+        }))
+        .child(label("Names alone do not verify the installed configuration matches this draft, when a backup will run, or whether a backup succeeded. Refresh to check again.",p.muted))
+}
+
+#[cfg(target_os = "linux")]
 fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::saved_backup::systemd_draft::CopyDraft;
     let model = &this.saved_backup;
@@ -2435,7 +2468,7 @@ fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let ready = !this.picker_open && model.busy.is_none() && !draft.unit_pending;
     let card = panel(p)
         .child(heading("Linux user-unit draft", p))
-        .child(label("Draft only. No timer is installed here; existing timer status is unknown. Pira does not query or change systemd. A copied plan is only text until you manually review and configure it.", p.text))
+        .child(label("Draft only. This draft does not query or change systemd. The separate timer status check above observes names only. A copied plan is only text until you manually review and configure it.", p.text))
         .child(label("Use trusted, stable local paths only. Removable or replaceable mounts are not supported. The draft does not verify the source, executable, or password-file identity; it guards only the repository at backup time.", p.muted));
     if model.repository.is_none() || model.password.is_none() {
         return card.child(label("Go back to Backups and choose a repository and its private password file, then return here to review the unit pair.", p.muted));
@@ -2508,7 +2541,7 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
     let mut card = panel(p)
         .child(heading("Schedule preview", p))
         .child(label(
-            "Preview seven future runs at a fixed UTC offset. Daylight-saving changes do not apply; no timer is installed and no backup starts here.",
+            "Preview seven future runs at a fixed UTC offset. Daylight-saving changes do not apply; this does not install a timer or start a backup.",
             p.muted,
         ))
         .child(
@@ -2558,6 +2591,7 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
             .flex_col()
             .gap_4()
             .child(card)
+            .child(systemd_status_panel(this, p, cx))
             .child(systemd_unit_panel(this, p, cx))
     }
     #[cfg(not(target_os = "linux"))]

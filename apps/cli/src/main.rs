@@ -340,6 +340,9 @@ enum Command {
         #[arg(long)]
         approve: Option<String>,
     },
+    /// Observe exact Pira systemd user timer/service names without configuring them (Linux).
+    BackupScheduleStatus,
+
     /// Preview seven future backup times. Does not configure or start a backup.
     BackupSchedulePreview {
         /// Local time of day in 24-hour HH:MM format.
@@ -1091,6 +1094,11 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let (report, success) = sync::run(&source, &destination, approve.as_deref())?;
             complete = success;
             report
+        }
+        Command::BackupScheduleStatus => {
+            let report = backup::timer_status::report();
+            complete = report.complete();
+            serde_json::to_value(report)?
         }
         Command::BackupSchedulePreview {
             at,

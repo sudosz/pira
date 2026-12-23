@@ -45,6 +45,12 @@ pub struct Draft {
     pub unit_feedback: Option<&'static str>,
     #[cfg(target_os = "linux")]
     unit_epoch: u64,
+    #[cfg(target_os = "linux")]
+    pub timer_status: Option<backup::timer_status::Report>,
+    #[cfg(target_os = "linux")]
+    pub timer_status_pending: bool,
+    #[cfg(target_os = "linux")]
+    timer_status_epoch: u64,
 }
 
 impl Draft {
@@ -101,12 +107,24 @@ impl Draft {
             unit_feedback: None,
             #[cfg(target_os = "linux")]
             unit_epoch: 0,
+            #[cfg(target_os = "linux")]
+            timer_status: None,
+            #[cfg(target_os = "linux")]
+            timer_status_pending: false,
+            #[cfg(target_os = "linux")]
+            timer_status_epoch: 0,
         }
     }
 
     pub fn close(&mut self) {
         self.open = false;
         self.clear_preview();
+        #[cfg(target_os = "linux")]
+        {
+            self.timer_status_epoch = self.timer_status_epoch.wrapping_add(1);
+            self.timer_status = None;
+            self.timer_status_pending = false;
+        }
     }
 
     pub fn toggle(&mut self, index: usize) {
@@ -195,6 +213,36 @@ fn preview_runs(at: &str, offset: &str, days: [bool; 7]) -> Result<Vec<Run>, Str
 
 #[cfg(target_os = "linux")]
 impl Workspace {
+    pub fn check_systemd_status(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || !model.schedule.open
+            || self.picker_open
+            || model.busy.is_some()
+            || model.schedule.timer_status_pending
+        {
+            return;
+        }
+        let draft = &mut model.schedule;
+        draft.timer_status_epoch = draft.timer_status_epoch.wrapping_add(1);
+        let epoch = draft.timer_status_epoch;
+        draft.timer_status = None;
+        draft.timer_status_pending = true;
+        let task = cx.background_spawn(async move { backup::timer_status::report() });
+        cx.spawn(async move |weak, cx| {
+            let report = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                let draft = &mut this.saved_backup.schedule;
+                if this.page == Page::Backups && draft.open && draft.timer_status_epoch == epoch {
+                    draft.timer_status_pending = false;
+                    draft.timer_status = Some(report);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
     pub fn review_systemd_schedule(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
@@ -266,8 +314,8 @@ impl Workspace {
         };
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(draft.copy(kind).to_owned()));
         model.schedule.unit_feedback = Some(match kind {
-            CopyDraft::Service => "Copied exact service draft. No timer installed.",
-            CopyDraft::Timer => "Copied exact timer draft. No timer installed.",
+            CopyDraft::Service => "Copied exact service draft. This did not install a timer.",
+            CopyDraft::Timer => "Copied exact timer draft. This did not install a timer.",
             CopyDraft::Json => "Copied private plan JSON. This is not an active timer.",
         });
         cx.notify();
