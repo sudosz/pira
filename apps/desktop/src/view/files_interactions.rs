@@ -98,10 +98,15 @@ pub(super) fn row(
     id: usize,
     index: usize,
     entry: &Entry,
-    relative: &std::path::Path,
+    show_modified: bool,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
+    let relative = this
+        .scan
+        .as_ref()
+        .and_then(|scan| entry.path.strip_prefix(&scan.root).ok())
+        .unwrap_or(&entry.path);
     let selected = this.file_selection.items.contains(&id);
     let multi = this.file_selection.active();
     let name = div()
@@ -212,6 +217,13 @@ pub(super) fn row(
             }
         }),
     )
+    .when(show_modified, |row| {
+        row.child(super::indexed_modified_cell(
+            ("file-modified", id),
+            entry.modified_secs,
+            p,
+        ))
+    })
     .child(
         div()
             .w(px(72.))

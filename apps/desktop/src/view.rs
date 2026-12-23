@@ -527,6 +527,39 @@ fn indexed_modified(secs: Option<u64>) -> String {
         )
 }
 
+const MODIFIED_COLUMN_WIDTH: f32 = 110.;
+
+fn indexed_modified_cell(
+    id: impl Into<gpui::ElementId>,
+    secs: Option<u64>,
+    p: Palette,
+) -> impl IntoElement {
+    let full = indexed_modified(secs);
+    let short = if full == "Unavailable" {
+        "—".to_owned()
+    } else {
+        full.split_whitespace().next().unwrap_or("—").to_owned()
+    };
+    div()
+        .id(id)
+        .role(gpui::Role::Group)
+        .aria_label(format!("Indexed modified time: {full}"))
+        .w(px(MODIFIED_COLUMN_WIDTH))
+        .flex_none()
+        .min_w_0()
+        .text_size(px(12.))
+        .text_color(rgb(p.muted))
+        .font_features(typography::tabular())
+        .tooltip(move |_, cx| {
+            cx.new(|_| FullPathTip {
+                value: full.clone(),
+                palette: p,
+            })
+            .into()
+        })
+        .child(label(short, p.muted).truncate())
+}
+
 fn category_chip(
     category: Option<Category>,
     active: bool,
@@ -3820,6 +3853,7 @@ fn indexed_folder_row(
     path: &Path,
     bytes: u64,
     index: usize,
+    show_modified: bool,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -3834,6 +3868,9 @@ fn indexed_folder_row(
         .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(p.active)))
+        .when(show_modified, |row| {
+            row.child(indexed_modified_cell(("folder-modified", index), None, p))
+        })
         .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
         .on_click(cx.listener(move |this, _, window, cx| {
             window.focus(&this.focus, cx);
@@ -3951,10 +3988,10 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
 }
 
 fn sort_header<C: Copy + Eq + 'static>(
-    columns: [(C, &'static str, Option<f32>); 3],
+    columns: &[(C, &'static str, Option<f32>, bool)],
     id: &'static str,
     order: &TableOrder<C>,
-    focus_handles: &[gpui::FocusHandle; 3],
+    focus_handles: &[gpui::FocusHandle],
     p: Palette,
     change_sort: fn(&mut Workspace, C, &mut Context<Workspace>),
     cx: &Context<Workspace>,
@@ -3965,7 +4002,7 @@ fn sort_header<C: Copy + Eq + 'static>(
         .pb_1()
         .border_b_1()
         .border_color(rgb(p.border));
-    for (index, (column, title, width)) in columns.into_iter().enumerate() {
+    for (index, (column, title, width, right_aligned)) in columns.iter().copied().enumerate() {
         let selected = order.column == column;
         let arrow = match (selected, order.direction) {
             (false, _) => "↕",
@@ -4032,7 +4069,7 @@ fn sort_header<C: Copy + Eq + 'static>(
         } else {
             cell.flex_1().min_w_0()
         };
-        if index == columns.len() - 1 {
+        if right_aligned {
             cell = cell.justify_end();
         }
         header = header.child(cell);
@@ -4093,10 +4130,10 @@ fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<
         .w_full();
     base.h(px(360.))
         .child(sort_header(
-            [
-                (CompareColumn::Path, "RELATIVE PATH", None),
-                (CompareColumn::Status, "STATUS", Some(150.)),
-                (CompareColumn::Sizes, "FIRST / SECOND", Some(156.)),
+            &[
+                (CompareColumn::Path, "RELATIVE PATH", None, false),
+                (CompareColumn::Status, "STATUS", Some(150.), false),
+                (CompareColumn::Sizes, "FIRST / SECOND", Some(156.), true),
             ],
             "compare-sort",
             &this.compare_order,
@@ -4876,6 +4913,20 @@ impl Render for Workspace {
                         .files_in_folder()
                         .map_or(0, |folder| folder.children.len());
                     let rows = folders.saturating_add(count);
+                    // Keep an active date sort visible when a large window is resized.
+                    let show_modified = viewport.width >= px(1080.)
+                        || self.file_order.column == FileColumn::Modified;
+                    let file_columns = [
+                        (FileColumn::Path, "NAME / PATH", None, false),
+                        (FileColumn::Category, "CATEGORY", Some(105.), false),
+                        (FileColumn::Size, "LOGICAL SIZE", Some(104.), true),
+                        (
+                            FileColumn::Modified,
+                            "MODIFIED",
+                            Some(MODIFIED_COLUMN_WIDTH),
+                            false,
+                        ),
+                    ];
                     body = body.child(
                         div()
                             .flex()
@@ -4910,11 +4961,7 @@ impl Render for Workspace {
                             .when(!s.files.is_empty(), |panel| {
                                 panel.child(
                                     sort_header(
-                                        [
-                                            (FileColumn::Path, "NAME / PATH", None),
-                                            (FileColumn::Category, "CATEGORY", Some(105.)),
-                                            (FileColumn::Size, "LOGICAL SIZE", Some(104.)),
-                                        ],
+                                        &file_columns[..if show_modified { 4 } else { 3 }],
                                         "files-sort",
                                         &self.file_order,
                                         &self.file_sort_focus,
@@ -4961,15 +5008,14 @@ impl Render for Workspace {
                                                         if row < folders {
                                                             let path = folder?.children.get(row)?;
                                                             let info = this.folders.as_ref()?.get(path)?;
-                                                            return Some(indexed_folder_row(path, info.total.bytes, row, p, cx).into_any_element());
+                                                            return Some(indexed_folder_row(path, info.total.bytes, row, show_modified, p, cx).into_any_element());
                                                         }
                                                         let index = row - folders;
                                                         let id = this.visible_file_index(index)?;
                                                         let entry = s.files.get(id)?;
                                                         Some(files_interactions::row(
                                                             this, id, index, entry,
-                                                            entry.path.strip_prefix(&s.root).unwrap_or(&entry.path),
-                                                            p, cx,
+                                                            show_modified, p, cx,
                                                         ).into_any_element())
                                                     })
                                                     .collect::<Vec<_>>()

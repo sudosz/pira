@@ -6,6 +6,7 @@ pub enum FileColumn {
     Path,
     Category,
     Size,
+    Modified,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -142,14 +143,16 @@ pub fn sort_file_subset(
 ) {
     indices.sort_unstable_by(|&i, &j| {
         let (a, b) = (&rows[i], &rows[j]);
-        direction
-            .apply(match column {
-                FileColumn::Path => a.path.cmp(&b.path),
-                FileColumn::Category => category_label(a.category).cmp(category_label(b.category)),
-                FileColumn::Size => a.bytes.cmp(&b.bytes),
-            })
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| i.cmp(&j))
+        match column {
+            FileColumn::Path => direction.apply(a.path.cmp(&b.path)),
+            FileColumn::Category => {
+                direction.apply(category_label(a.category).cmp(category_label(b.category)))
+            }
+            FileColumn::Size => direction.apply(a.bytes.cmp(&b.bytes)),
+            FileColumn::Modified => compare_sizes(a.modified_secs, b.modified_secs, direction),
+        }
+        .then_with(|| a.path.cmp(&b.path))
+        .then_with(|| i.cmp(&j))
     });
 }
 
@@ -186,11 +189,13 @@ mod tests {
             modified_secs: None,
             category,
         };
-        let rows = [
+        let mut rows = [
             row("z", 2, Category::Image),
             row("b", 10, Category::Archive),
             row("a", 2, Category::Image),
         ];
+        rows[0].modified_secs = Some(10);
+        rows[2].modified_secs = Some(20);
         assert_eq!(
             sort_files(&rows, FileColumn::Size, Direction::Ascending),
             [2, 0, 1]
@@ -206,6 +211,14 @@ mod tests {
         assert_eq!(
             sort_files(&rows, FileColumn::Path, Direction::Descending),
             [0, 1, 2]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Modified, Direction::Ascending),
+            [0, 2, 1]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Modified, Direction::Descending),
+            [2, 0, 1]
         );
     }
 

@@ -310,7 +310,7 @@ pub struct Workspace {
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Arc<Vec<compare::Entry>>>,
     pub file_order: TableOrder<FileColumn>,
-    pub file_sort_focus: [FocusHandle; 3],
+    pub file_sort_focus: [FocusHandle; 4],
     pub file_query: Entity<SearchInput>,
     query_value: String,
     pub file_category: Option<Category>,
@@ -1538,7 +1538,7 @@ impl Workspace {
         if self.file_order.pending || scan.files.is_empty() {
             return;
         }
-        let initial = if column == FileColumn::Size {
+        let initial = if matches!(column, FileColumn::Size | FileColumn::Modified) {
             Direction::Descending
         } else {
             Direction::Ascending
