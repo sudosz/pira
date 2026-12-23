@@ -137,13 +137,14 @@ Evidence: [optional tools](optional-tools.md), [sync core](../crates/core/src/sy
 ## 0012 — Applications and packages · Adopted, limited inventory
 
 Prefer explicit read-only platform inventory and native package provider
-metadata to launching arbitrary uninstall commands. Linux launcher records
-give scoped names and sources, not measured app sizes; package metadata is
-separate. Provider-reported orphan eligibility is not approval to remove.
+metadata to launching arbitrary uninstall commands. Linux launcher records give scoped names and sources, not measured app sizes;
+package metadata is separate. Windows registry metadata uses a separate
+fixed-buffer query-only boundary with source-view identities and refuses
+symbolic registry keys. Native Windows acceptance is still pending. Provider-reported orphan eligibility is not approval to remove.
 Broader platform inventory and transactions need native fixtures, scoped
 permissions, transaction locks, recovery and accurate unknown states.
 Evidence: [desktop metadata provider](../crates/core/src/desktop_apps.rs),
-[packages](../crates/core/src/packages.rs), [native Apps smoke](../scripts/ci/smoke-app-inventory-linux.py).
+[packages](../crates/core/src/packages.rs), [native Apps smoke](../scripts/ci/smoke-app-inventory-linux.py), [Windows registry boundary](../crates/windows-apps/src/native.rs).
 
 ## 0013 — Health and privilege · Adopted with physical-device gaps
 
