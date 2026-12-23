@@ -358,6 +358,35 @@ fn direct_host(input: &str) -> io::Result<&str> {
     Ok(input)
 }
 
+/// A direct SFTP endpoint field that needs correction. No network or file access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DirectEndpointField {
+    Host,
+    User,
+    Port,
+}
+
+/// Validate the same endpoint syntax used for connection review, preserving
+/// the exact host spelling (except optional IPv6 brackets).
+pub fn validate_direct_endpoint<'a>(
+    host: &'a str,
+    user: &str,
+    port: u16,
+) -> Result<&'a str, DirectEndpointField> {
+    if port == 0 {
+        return Err(DirectEndpointField::Port);
+    }
+    if user.is_empty()
+        || user.len() > 128
+        || !user
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
+    {
+        return Err(DirectEndpointField::User);
+    }
+    direct_host(host).map_err(|_| DirectEndpointField::Host)
+}
+
 /// Review a directly entered SFTP server offline, with explicit agent authentication.
 /// No configuration file is created and no host is contacted during review.
 pub fn prepare_sftp_agent(
@@ -366,16 +395,12 @@ pub fn prepare_sftp_agent(
     port: u16,
     verified_pins: &Path,
 ) -> io::Result<PreparedSftp> {
-    if port == 0
-        || user.is_empty()
-        || user.len() > 128
-        || !user
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'@'))
-    {
-        return Err(invalid("enter a valid SSH username and port"));
-    }
-    let host = direct_host(host)?;
+    let host = validate_direct_endpoint(host, user, port).map_err(|field| match field {
+        DirectEndpointField::Host => invalid("enter a DNS hostname, IPv4 address, or IPv6 address"),
+        DirectEndpointField::User | DirectEndpointField::Port => {
+            invalid("enter a valid SSH username and port")
+        }
+    })?;
     let options = Profile::from([
         ("type".into(), "sftp".into()),
         ("host".into(), host.into()),
@@ -784,6 +809,27 @@ mod direct_agent_review_tests {
         }
         assert!(direct_host(&format!("{}.test", "a".repeat(64))).is_err());
         assert!(direct_host(&"a".repeat(63)).is_ok());
+    }
+
+    #[test]
+    fn direct_endpoint_reports_the_field_without_opening_pins_or_contacting_a_host() {
+        use DirectEndpointField::*;
+        assert_eq!(
+            validate_direct_endpoint("ssh://example.invalid", "alice", 22),
+            Err(Host)
+        );
+        assert_eq!(
+            validate_direct_endpoint("example.invalid", "a b", 22),
+            Err(User)
+        );
+        assert_eq!(
+            validate_direct_endpoint("example.invalid", "alice", 0),
+            Err(Port)
+        );
+        assert_eq!(
+            validate_direct_endpoint("[2001:0DB8::1]", "alice", 2222),
+            Ok("2001:0DB8::1")
+        );
     }
 
     #[test]

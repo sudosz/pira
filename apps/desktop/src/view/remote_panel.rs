@@ -408,7 +408,12 @@ fn direct_server(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, rea
                 ),
         )
         .when_some(state.busy.or(state.notice), |section, message| {
-            section.child(label(message, p.text))
+            section.child(
+                label(message, p.text)
+                    .id("remote-server-status")
+                    .role(Role::Status)
+                    .aria_label(message),
+            )
         })
         .when(ready, |section| {
             section.child(

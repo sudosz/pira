@@ -6,7 +6,7 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{AppContext, Context, Entity, FocusHandle, Focusable, PathPromptOptions, Window};
-use pira_core::remote::{self, PreparedSftp};
+use pira_core::remote::{self, DirectEndpointField, PreparedSftp};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -245,17 +245,31 @@ fn prepare_selection(
     })
 }
 
+fn direct_field_message(field: DirectEndpointField) -> &'static str {
+    match field {
+        DirectEndpointField::Host => {
+            "Enter a hostname or IP address without ssh://, a username or a port."
+        }
+        DirectEndpointField::User => {
+            "Enter an SSH username using letters, numbers, dots, underscores, hyphens or @."
+        }
+        DirectEndpointField::Port => "Enter a port between 1 and 65535.",
+    }
+}
+
 fn prepare_direct_selection(
     server: DirectServer,
     pins: PathBuf,
     root: String,
     saved: Option<Bookmark>,
 ) -> Outcome<Selection> {
+    remote::validate_direct_endpoint(&server.host, &server.user, server.port)
+        .map_err(direct_field_message)?;
     check_local(&pins, LocalFile::DirectPins)?;
     let pins =
         std::path::absolute(pins).map_err(|_| "Could not resolve the chosen host keys path.")?;
     let connection = remote::prepare_sftp_agent(&server.host, &server.user, server.port, &pins)
-        .map_err(|_| "Check the hostname, username and verified known_hosts file.")?;
+        .map_err(|_| "Could not review the selected host keys. Choose a readable, nonempty known_hosts file no larger than 1 MiB.")?;
     if saved
         .as_ref()
         .is_some_and(|item| item.trust != connection.review_fingerprint())
@@ -583,8 +597,8 @@ impl Workspace {
             cx.notify();
             return;
         }
-        if host.is_empty() || user.is_empty() {
-            self.remote.notice = Some("Enter a hostname and an SSH username.");
+        if let Err(field) = remote::validate_direct_endpoint(&host, &user, port) {
+            self.remote.notice = Some(direct_field_message(field));
             cx.notify();
             return;
         }
@@ -958,6 +972,21 @@ pub enum Browse {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn direct_field_feedback_is_specific_and_does_not_echo_private_input() {
+        let host =
+            remote::validate_direct_endpoint("ssh://private.invalid", "alice", 22).unwrap_err();
+        let user =
+            remote::validate_direct_endpoint("example.invalid", "private user", 22).unwrap_err();
+        let port = remote::validate_direct_endpoint("example.invalid", "alice", 0).unwrap_err();
+        assert!(direct_field_message(host).contains("hostname or IP"));
+        assert!(direct_field_message(user).contains("SSH username"));
+        assert!(direct_field_message(port).contains("65535"));
+        for field in [host, user, port] {
+            assert!(!direct_field_message(field).contains("private"));
+        }
+    }
 
     #[test]
     fn listing_filter_matches_names_and_preserves_exact_child_indices() {

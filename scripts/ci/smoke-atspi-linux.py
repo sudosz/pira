@@ -446,6 +446,48 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     focus_is(trigger, Atspi.Role.PUSH_BUTTON, modal=False)
     print("Remote named its blank entries and passed Tab wrap, Advanced and Escape without a connection.")
 
+    # Invalid fields must produce specific accessible recovery text before
+    # reading host keys or attempting any connection.
+    click(wait(lambda: control(trigger, Atspi.Role.PUSH_BUTTON, modal=False), "reopen Add server"))
+    focus_is("Hostname or IP")
+    def type_focused(text):
+        press("ctrl+a")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", text], check=True, timeout=5)
+    def review_from_user():
+        press("shift+Tab")
+        focus_is("Hostname or IP")
+        press("shift+Tab")
+        focus_is("Review server", Atspi.Role.PUSH_BUTTON)
+        press("Return")
+    def status(message):
+        wait(lambda: control(message, Atspi.Role.STATUS_BAR), "server status: " + message)
+
+    type_focused("ssh://example.invalid")
+    press("Tab")
+    focus_is("SSH username")
+    type_focused("alice")
+    review_from_user()
+    status("Enter a hostname or IP address without ssh://, a username or a port.")
+    press("Tab")
+    focus_is("Hostname or IP")
+    type_focused("example.invalid")
+    press("Tab")
+    focus_is("SSH username")
+    type_focused("invalid user")
+    review_from_user()
+    status("Enter an SSH username using letters, numbers, dots, underscores, hyphens or @.")
+    press("Tab")
+    focus_is("Hostname or IP")
+    press("Tab")
+    focus_is("SSH username")
+    type_focused("alice")
+    review_from_user()
+    status("Choose a known_hosts file containing a host key you verified independently.")
+    press("Escape")
+    wait(lambda: not control("Add server", Atspi.Role.DIALOG), "invalid server dialog dismissed")
+    focus_is(trigger, Atspi.Role.PUSH_BUTTON, modal=False)
+    print("Remote field validation: exact accessible host, username and host-key recovery; no connection.")
+
     provider = ("pacman" if Path("/usr/bin/pacman").is_file()
                 else "dpkg" if Path("/usr/bin/dpkg-query").is_file() else None)
     if provider:
