@@ -78,8 +78,17 @@ pub(crate) fn scan_stamp(
     path: &std::path::Path,
     info: &std::fs::Metadata,
 ) -> Option<std::num::NonZeroU64> {
-    (path.is_absolute() && info.len() <= MAX_BYTES as u64 && supported_extension(path))
-        .then(|| linux::stamp(info))
+    // Reuse the ephemeral metadata guard for explicit ZIP metadata inspection.
+    // This adds no file reads and does not turn the text preview into ZIP parsing.
+    (path.is_absolute()
+        && ((info.len() <= MAX_BYTES as u64 && supported_extension(path))
+            || crate::zip_inventory::zip_extension(path)))
+    .then(|| linux::stamp(info))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn matches_scan_stamp(entry: &Entry, info: &std::fs::Metadata) -> bool {
+    info.is_file() && info.len() == entry.bytes && entry.preview_stamp == Some(linux::stamp(info))
 }
 
 #[cfg(target_os = "linux")]

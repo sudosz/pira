@@ -490,8 +490,53 @@ fn inspect_directory(reader: &mut (impl Read + Seek), length: u64) -> io::Result
     Ok(report)
 }
 
+/// Desktop preview is deliberately limited to explicit indexed .zip files.
+pub fn zip_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+}
+
+pub fn indexed_preview_available(entry: &crate::scan::Entry) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        zip_extension(&entry.path) && entry.path.is_absolute() && entry.preview_stamp.is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
+/// An ephemeral scan metadata guard, not a content identity or digest.
+pub fn inspect_indexed(entry: &crate::scan::Entry) -> io::Result<Report> {
+    if !indexed_preview_available(entry) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "A fresh eligible ZIP scan is required",
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        inspect_linux(&entry.path, Some(entry))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "Indexed ZIP inspection is Linux only",
+        ))
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub fn inspect(path: &Path) -> io::Result<Report> {
+    inspect_linux(path, None)
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_linux(path: &Path, indexed: Option<&crate::scan::Entry>) -> io::Result<Report> {
     use rustix::fs::{self, CWD, Mode, OFlags, ResolveFlags};
     use std::{
         fs::File,
@@ -548,6 +593,14 @@ pub fn inspect(path: &Path) -> io::Result<Report> {
         ))
     };
     let before = stamp(&pin)?;
+    if let Some(entry) = indexed
+        && !crate::file_preview::matches_scan_stamp(entry, &pin.metadata()?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Current archive metadata differs from the live scan",
+        ));
+    }
     let fds = fs::open(
         "/proc/self/fd",
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -564,6 +617,14 @@ pub fn inspect(path: &Path) -> io::Result<Report> {
     )?);
     if stamp(&file)? != before {
         return Err(invalid("Archive changed before inspection"));
+    }
+    if let Some(entry) = indexed
+        && !crate::file_preview::matches_scan_stamp(entry, &file.metadata()?)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Current archive metadata differs from the live scan",
+        ));
     }
     let result = inspect_directory(&mut file, before.2)?;
     if stamp(&file)? != before || stamp(&anchor()?)? != before {
@@ -847,6 +908,63 @@ mod tests {
                 .members
                 .iter()
                 .all(|entry| entry.concerns.contains(&Concern::OverlappingDeclaredRange))
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_zip_metadata_requires_current_scan_stamp_before_any_parser_read() {
+        use std::{fs, sync::atomic::AtomicBool, time::UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("ARCHIVE.ZIP");
+        let (bytes, _) = zip(&[item(b"original.txt")]);
+        fs::write(&archive, &bytes).unwrap();
+        let scan = crate::scan::scan(
+            dir.path(),
+            &crate::scan::ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let entry = scan
+            .files
+            .iter()
+            .find(|entry| entry.path == archive)
+            .unwrap();
+        assert!(indexed_preview_available(entry));
+        assert_eq!(
+            inspect_indexed(entry).unwrap().members[0].name.as_deref(),
+            Some("original.txt")
+        );
+        // The guard is intentionally transient, not a catalog identity.
+        let stored: crate::scan::Entry =
+            serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
+        assert!(!indexed_preview_available(&stored));
+        assert_eq!(
+            inspect_indexed(&stored).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        // A replacement of the same byte length with a restored modification
+        // timestamp still differs in inode and ctime. Its malformed bytes
+        // must not reach the archive parser (which would return a different error).
+        let modified = fs::metadata(&archive).unwrap().modified().unwrap();
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, vec![0u8; bytes.len()]).unwrap();
+        fs::File::open(&replacement)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(modified)
+                    .set_accessed(UNIX_EPOCH),
+            )
+            .unwrap();
+        fs::rename(&replacement, &archive).unwrap();
+        assert_eq!(
+            inspect_indexed(entry).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            fs::metadata(&archive).unwrap().accessed().unwrap(),
+            UNIX_EPOCH
         );
     }
 

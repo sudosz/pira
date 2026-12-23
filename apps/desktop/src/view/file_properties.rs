@@ -1,4 +1,5 @@
 //! Shared Properties for indexed folders and files.
+mod archive_preview;
 mod facts;
 use super::{FullPathTip, Palette, heading, health_capacity, indexed_modified, label, panel};
 use crate::{
@@ -17,6 +18,7 @@ pub(crate) struct FileInspection {
     return_focus: Option<FocusHandle>,
     copied: bool,
     preview: FilePreview,
+    archive: archive_preview::State,
     tab: Tab,
     metadata: Option<Option<facts::Facts>>,
 }
@@ -163,6 +165,7 @@ fn open_item(
         return_focus,
         copied: false,
         preview: FilePreview::Idle,
+        archive: Default::default(),
         tab: Tab::General,
         metadata: None,
     });
@@ -259,8 +262,20 @@ pub(super) fn cycle_focus(
     if details.tab == Tab::General && can_copy(details.item.path()) {
         controls.push(&this.inspector_copy_focus);
     }
-    if allow_preview_control(details) {
+    if allow_preview_control(details)
+        || (details.tab == Tab::General
+            && matches!(&details.item, Item::File(entry) if details.archive.can_inspect(entry)))
+    {
         controls.push(&this.inspector_preview_focus);
+    }
+    if details.tab == Tab::General {
+        let (previous, next) = details.archive.controls();
+        if previous {
+            controls.push(&this.inspector_archive_page_focus[0]);
+        }
+        if next {
+            controls.push(&this.inspector_archive_page_focus[1]);
+        }
     }
     let next = match controls.iter().position(|handle| handle.is_focused(window)) {
         Some(index) if previous => (index + controls.len() - 1) % controls.len(),
@@ -701,7 +716,13 @@ fn general(
                 Item::File(entry) => Some(entry),
                 Item::Folder { .. } => None,
             },
-            |item, entry| item.child(preview_panel(this, details, entry, p, cx)),
+            |item, entry| {
+                if pira_core::zip_inventory::zip_extension(&entry.path) {
+                    item.child(archive_preview::render(this, details, entry, p, cx))
+                } else {
+                    item.child(preview_panel(this, details, entry, p, cx))
+                }
+            },
         )
 }
 
