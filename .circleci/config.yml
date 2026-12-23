@@ -122,6 +122,10 @@ jobs:
               echo 'Organizer group rename and receipt-backed undo did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-organizer-rules-linux.py target/debug/pira-desktop; then
+              echo 'Organizer saved rule review, persistence, or scoped classification did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop \
                 --quick-start --screenshots /tmp/pira-smoke-artifacts/quick-start; then
               echo 'First-run sample, keyboard Help or Skip did not pass.'
