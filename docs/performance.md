@@ -75,6 +75,32 @@ Binary size and SHA-256 are also recorded. It does not scan the user's
 filesystem, operate the user's desktop, or claim cold-cache startup,
 physical-GPU memory, zero network requests, or other-process CPU usage.
 
+### Native Linux measurement
+
+The exact verified `65d35c4` Linux desktop from CircleCI Debian job 194 was
+launched five times on an Arch Linux x86-64 desktop host (Linux 6.18.67 LTS,
+eight available CPUs). An isolated software-rendered X11 session and private
+D-Bus/profile were used; no source was opened and reduced motion was enabled.
+
+| Metric | Observed |
+| --- | ---: |
+| Median warm launch to named accessible control and idle status | 166.3 ms |
+| Warm launch range (five runs) | 165.1–290.7 ms |
+| Stripped desktop binary | 35.25 MiB |
+| Median RSS over 600 s | 241.60 MiB |
+| Median PSS over 600 s | 118.47 MiB |
+| Median private clean + dirty memory | 99.13 MiB |
+| CPU over 600 s | 1.74 s (0.29% of one logical CPU) |
+| Kernel-accounted process storage read/write bytes during idle | 0 / 0 |
+
+[Raw native idle observations](benchmarks/desktop-idle-zeus-62.json).
+The launch result is promising, but the private memory and binary size miss
+our aspirational 80 MB and 30 MB goals. RSS includes shared mappings and is
+not equivalent to private memory. These measurements deliberately use
+software rendering, not native GPU accounting; they do not prove zero
+network traffic, zero I/O in other processes, or cold launch performance.
+Do not claim idle parity across operating systems.
+
 ## Measuring verified copies
 
 Run the release CLI against generated files in disposable scratch. The
