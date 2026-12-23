@@ -193,7 +193,29 @@ try {
         Test-DesktopEntrypoint (Join-Path $extract 'pira-desktop.exe') $fixture
         Invoke-Checked python @('-B', (Join-Path $PSScriptRoot 'test-windows-transfer-menu.py'),
             (Join-Path $extract 'pira-desktop.exe'))
-        Write-Output 'Packaged CLI ran and packaged desktop reached its argument parser; no GUI or installer was tested.'
+        Write-Output 'Packaged CLI ran and packaged desktop reached its argument parser; no installer was tested.'
+        if ($env:CIRCLECI -ceq 'true' -and $env:CIRCLE_JOB -ceq 'verify-unsigned-windows-portable') {
+            $profile = (New-Item -ItemType Directory -Path (Join-Path $work 'synthetic desktop profile')).FullName
+            $legacy = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
+            $uiProbe = [Diagnostics.ProcessStartInfo]::new($legacy)
+            $uiProbe.UseShellExecute = $false
+            foreach ($arg in @('-NoLogo','-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',
+                (Join-Path $PSScriptRoot 'smoke-windows-desktop.ps1'),'-Executable',
+                (Join-Path $extract 'pira-desktop.exe'),'-Fixture',$profile)) {
+                $uiProbe.ArgumentList.Add($arg)
+            }
+            $ui = [Diagnostics.Process]::Start($uiProbe)
+            try {
+                if (!$ui.WaitForExit(55000)) {
+                    $ui.Kill($true)
+                    $ui.WaitForExit(5000) | Out-Null
+                    throw 'Native Windows desktop UI probe timed out.'
+                }
+                if ($ui.ExitCode -ne 0) { throw 'Native Windows desktop UI probe failed (see exact UI result above).' }
+            } finally { $ui.Dispose() }
+        } else {
+            Write-Output 'Windows desktop UI: NOT TESTED (not the disposable native CI worker).'
+        }
     }
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force
