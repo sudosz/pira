@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise saved Organizer category rules: exact persistence and scoped classification."""
+"""Exercise Organizer rule persistence, scoped classification and indexed impact."""
 import argparse
 import hashlib
 import os
@@ -63,7 +63,7 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=8, **kwargs)
 
 
-def drive(binary, stage):
+def drive(binary, stage, impact=False):
     if (os.environ.get("PIRA_TEST_RULE_STUDIO_ROOT") != str(stage)
             or os.environ.get("HOME") != str(stage / "home")
             or os.environ.get("XDG_CONFIG_HOME") != str(stage / "config")
@@ -97,8 +97,8 @@ def drive(binary, stage):
     Atspi.init()
     desktop = Atspi.get_desktop(0)
     with (stage / "app.log").open("w+") as log:
-        app = subprocess.Popen([str(binary), "--organize", str(files), *ORIGINAL],
-                               stdout=log, stderr=subprocess.STDOUT)
+        command = [str(binary), str(files)] if impact else [str(binary), "--organize", str(files), *ORIGINAL]
+        app = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT)
         try:
             def wait(fn, description):
                 deadline = time.monotonic() + 15
@@ -186,6 +186,96 @@ def drive(binary, stage):
                 current = names()
                 return current.count(csv) == 1 and current.count(image) == 1
 
+            if impact:
+                # The positional path launches the existing built-in scan, as
+                # used by the standard desktop smoke. Wait for completed scan
+                # before leaving Overview; this is not an Organizer scan.
+                wait(lambda: find("Rescan", Atspi.Role.PUSH_BUTTON), "completed built-in scan")
+                run("xdotool", "key", "ctrl+k")
+                wait(lambda: find("Find a section", Atspi.Role.ENTRY), "command palette")
+                run("xdotool", "type", "--clearmodifiers", "Organizer")
+                wait(lambda: [n for n in tree(appnode()) if n.get_name() == "Organizer"
+                              and n.get_state_set().contains(Atspi.StateType.SELECTED)],
+                     "selected Organizer match")
+                run("xdotool", "key", "Return")
+                click("Category rule")
+                click("Load saved rules")
+
+                csv_bytes, png_bytes = map(len, DATA)
+                empty = "0 files · 0 bytes"
+                csv_total = f"1 files · {csv_bytes} bytes"
+                png_total = f"1 files · {png_bytes} bytes"
+                source_row = f"Source: built-in {empty}; proposed {csv_total}"
+                baseline_doc = f"Document: built-in {csv_total}; proposed {csv_total}"
+                changed_doc = f"Document: built-in {csv_total}; proposed {empty}"
+                image_row = f"Image: built-in {png_total}; proposed {png_total}"
+                csv_row = f".csv → Source: matched {csv_total}; reassigned {csv_total}"
+                png_row = f".png → Image: matched {png_total}; reassigned {empty}"
+
+                def report_has(*expected):
+                    present = names()
+                    return all(present.count(name) == 1 for name in expected)
+
+                def no_impact():
+                    return (len(find("Compare indexed scan", Atspi.Role.PUSH_BUTTON)) == 1
+                            and not report_has(image_row)
+                            and not report_has(changed_doc)
+                            and not report_has(baseline_doc)
+                            and not report_has(csv_row))
+
+                def save_rule(extension, category, expected):
+                    fill("Rule extension", extension)
+                    click(category)
+                    click("Review saving this rule")
+                    click("Save category rule")
+                    wait(lambda: rule_bytes(rule_file, expected), "exact persisted rule snapshot")
+                    wait(lambda: find("Review removal of " + extension + " rule",
+                                      Atspi.Role.PUSH_BUTTON), "saved rule loaded")
+
+                click("Compare indexed scan")
+                wait(lambda: report_has(baseline_doc, image_row), "exact original category totals")
+                assert not rule_file.exists(), "Comparison created a saved-rule file"
+                assert_unchanged(files, before)
+
+                save_rule(".csv", "Source", ONE_RULE)
+                two_rules = (b'{"version":1,"rules":[{"suffix":"csv","category":"source"},'
+                             b'{"suffix":"png","category":"image"}]}')
+                save_rule(".png", "Image", two_rules)
+                wait(no_impact, "rule editing clears previous indexed comparison")
+                click("Compare indexed scan")
+                wait(lambda: report_has(changed_doc, source_row, image_row, csv_row, png_row),
+                     "exact built-in and proposed rows plus changed and unchanged matching-rule evidence")
+                assert rule_bytes(rule_file, two_rules)
+                assert_unchanged(files, before)
+
+                # New field input alone must invalidate the snapshot and path
+                # copy controls; it must not modify persisted rules.
+                fill("Rule extension", ".txt")
+                wait(no_impact, "draft edit invalidates indexed comparison")
+                assert not find("Copy indexed example 1 path", Atspi.Role.PUSH_BUTTON)
+                assert rule_bytes(rule_file, two_rules)
+                click("Compare indexed scan")
+                wait(lambda: report_has(changed_doc, source_row, image_row, csv_row, png_row),
+                     "comparison still uses only persisted rules")
+
+                click("Review removal of .csv rule")
+                click("Remove saved rule")
+                image_only = b'{"version":1,"rules":[{"suffix":"png","category":"image"}]}'
+                wait(lambda: rule_bytes(rule_file, image_only), "explicit removal persisted")
+                click("Reload saved rules")
+                wait(no_impact, "reload invalidates prior comparison")
+                click("Compare indexed scan")
+                wait(lambda: report_has(baseline_doc, image_row, png_row), "same untouched built-in scan")
+                assert not report_has(source_row)
+                assert not report_has(csv_row)
+                assert not find("Copy indexed example 1 path", Atspi.Role.PUSH_BUTTON)
+                assert rule_bytes(rule_file, image_only)
+                assert_unchanged(files, before, final=True)
+                print("Native indexed impact: exact original and proposed file counts/logical bytes, "
+                      "matched-but-unchanged rule, stale draft and reload invalidation, "
+                      "reviewed removal restores original scan totals, source bytes/metadata unchanged.")
+                return
+
             click("Category rule")
             click("Load saved rules")
             click("Classify selected files")
@@ -256,10 +346,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--impact", action="store_true", help="compare a real synthetic scan")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     if args.inside:
-        drive(binary, args.inside.resolve(strict=True))
+        drive(binary, args.inside.resolve(strict=True), args.impact)
         return
     with tempfile.TemporaryDirectory(prefix="pira-rule-studio-smoke-", dir=os.getcwd()) as scratch:
         stage = Path(scratch).resolve()
@@ -284,6 +375,8 @@ def main():
         command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
                    "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
                    str(Path(__file__).resolve()), str(binary), "--inside", str(stage)]
+        if args.impact:
+            command.append("--impact")
         with subprocess.Popen(command, env=env, start_new_session=True) as process:
             try:
                 code = process.wait(timeout=120)

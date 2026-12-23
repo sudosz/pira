@@ -126,6 +126,10 @@ jobs:
               echo 'Organizer saved rule review, persistence, or scoped classification did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-organizer-rules-linux.py target/debug/pira-desktop --impact; then
+              echo 'Organizer indexed impact counts, rule contributions, or stale comparison did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop \
                 --quick-start --screenshots /tmp/pira-smoke-artifacts/quick-start; then
               echo 'First-run sample, keyboard Help or Skip did not pass.'
