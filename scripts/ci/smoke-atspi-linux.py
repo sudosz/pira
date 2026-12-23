@@ -299,6 +299,33 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             ["Select the private catalog store", "catalog-store"],
         ]
         print("Native catalog refresh: pick, review and dismiss without writes; exact two-file SQLite index, private mode and read-only search.")
+        rule_file = stage / "config/pira/category-rules/rules.json"
+        expected_rule = b'{"version":1,"rules":[{"suffix":"png","category":"source"}]}'
+        assert rule_file.read_bytes() == expected_rule
+        before = hashlib.sha256(dbs[0].read_bytes()).hexdigest()
+        click(wait(lambda: find("Review with saved rules"), "explicit saved-rule review"))
+        wait(lambda: find(".png → Source"), "exact saved category override")
+        wait(lambda: find("Scan and save index"), "rule-aware confirmation")
+        assert hashlib.sha256(dbs[0].read_bytes()).hexdigest() == before, "Review changed mutable index"
+        click(wait(lambda: find("Not now"), "dismiss reviewed category rules"))
+        wait(lambda: find("Review with saved rules"), "rule review dismissed")
+        assert hashlib.sha256(dbs[0].read_bytes()).hexdigest() == before
+        click(wait(lambda: find("Review with saved rules"), "review saved rules again"))
+        wait(lambda: find(".png → Source"), "reloaded exact review")
+        click(wait(lambda: find("Scan and save index"), "confirm rule-aware refresh"))
+        wait(lambda: find("Index updated · 2 files"), "completed rule-aware refresh")
+        with sqlite3.connect(dbs[0].as_uri() + "?mode=ro", uri=True) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+            assert conn.execute("SELECT category_rules FROM state").fetchone() == (expected_rule,)
+            assert conn.execute("SELECT path, category FROM files ORDER BY path").fetchall() == [
+                ("photo.png", "source"), ("گزارش.txt", "document")]
+        click(wait(lambda: find("Source"), "source category filter"))
+        click(wait(lambda: find("Search catalog"), "search user-assigned category"))
+        wait(lambda: find("1 shown · 2 indexed"), "exact user-assigned category search")
+        wait(lambda: find("User rules at last refresh: 1"), "visible provenance of rule-aware index")
+        assert rule_file.read_bytes() == expected_rule, "Saved rule fixture was changed"
+        assert not find("Scan activity"), "Catalog applied rules to normal scan instead"
+        print("Native catalog rule refresh: exact opt-in review and dismissal, no writes before approval, versioned rule provenance and new category search.")
         return
 
     if live_browse:
@@ -751,6 +778,11 @@ def main():
     fixture.mkdir(parents=args.live_browse or args.catalog, mode=0o700)
     if args.catalog:
         (stage / "fixtures" / "catalog-store").mkdir(mode=0o700)
+        rule_store = prefs / "category-rules"
+        rule_store.mkdir(mode=0o700)
+        rule_file = rule_store / "rules.json"
+        rule_file.write_bytes(b'{"version":1,"rules":[{"suffix":"png","category":"source"}]}')
+        rule_file.chmod(0o600)
     if args.live_browse_indexed:
         indexed = stage / "indexed-fixture"
         indexed.mkdir(mode=0o700)

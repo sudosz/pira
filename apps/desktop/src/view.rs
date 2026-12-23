@@ -2882,8 +2882,11 @@ fn catalog_store_privacy() -> &'static str {
 
 fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.saved_catalog;
-    let ready =
-        !model.pending && model.refreshing.is_none() && !this.picker_open && !model.store_pending;
+    let ready = !model.pending
+        && model.rules_loading.is_none()
+        && model.refreshing.is_none()
+        && !this.picker_open
+        && !model.store_pending;
     let editable = ready && !model.store_form;
     let mut paths = div().flex().flex_wrap().gap_3();
     for (store, title, location, id, button) in [
@@ -3033,7 +3036,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             model.category == category,
             move |this, _, _, cx| {
                 let model = &mut this.saved_catalog;
-                if !model.pending && model.refreshing.is_none() {
+                if !model.pending && model.rules_loading.is_none() && model.refreshing.is_none() {
                     model.category = category;
                     model.result = None;
                     cx.notify();
@@ -3049,7 +3052,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .child(action("catalog-persian", if model.persian { "Persian matching: on" } else { "Persian matching: off" }, p, false,
                 |this, _, _, cx| {
                     let model = &mut this.saved_catalog;
-                    if !model.pending && model.refreshing.is_none() {
+                    if !model.pending && model.rules_loading.is_none() && model.refreshing.is_none() {
                         model.persian = !model.persian;
                         model.result = None;
                         cx.notify();
@@ -3109,50 +3112,104 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     cx,
                 ))
             });
+    } else if model.rules_loading.is_some() {
+        refresh = refresh.child(
+            label("Reading saved category rules…", p.text)
+                .id("catalog-rules-loading")
+                .role(Role::Status)
+                .aria_label("Reading saved category rules"),
+        );
     } else if ready && model.refresh_confirm {
-        refresh = refresh
-            .child(label(
-                "The previous index is replaced only when a complete scan succeeds.",
-                p.text,
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .child(action(
-                        "catalog-refresh-confirm",
-                        "Scan and save index",
-                        p,
-                        true,
-                        |this, _, _, cx| this.start_catalog_refresh(cx),
-                        cx,
-                    ))
-                    .child(action(
-                        "catalog-refresh-dismiss",
-                        "Not now",
-                        p,
-                        false,
-                        |this, _, _, cx| {
-                            this.saved_catalog.refresh_confirm = false;
-                            cx.notify();
-                        },
-                        cx,
-                    )),
-            );
+        refresh = refresh.child(label(
+            "The previous index is replaced only when a complete scan succeeds.",
+            p.text,
+        ));
+        if let Some(rules) = &model.refresh_rules {
+            refresh = refresh.child(label(
+                "Apply these exact saved rules to the new catalog only. They will not change Cleanup or the regular scan.",
+                p.muted,
+            ));
+            let mut chips = div().flex().flex_wrap().gap_2();
+            for (i, rule) in rules.rules().iter().enumerate() {
+                let title = format!(
+                    ".{} → {}",
+                    rule.suffix(),
+                    table_order::category_label(rule.category())
+                );
+                chips = chips.child(
+                    div()
+                        .id(("catalog-review-rule", i))
+                        .role(Role::Group)
+                        .aria_label(title.clone())
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(rgb(p.border))
+                        .px_2()
+                        .py_1()
+                        .child(label(title, p.text)),
+                );
+            }
+            refresh = refresh.child(chips);
+        } else {
+            refresh = refresh.child(label("Use built-in categories.", p.muted));
+        }
+        refresh = refresh.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action(
+                    "catalog-refresh-confirm",
+                    "Scan and save index",
+                    p,
+                    true,
+                    |this, _, _, cx| this.start_catalog_refresh(cx),
+                    cx,
+                ))
+                .child(action(
+                    "catalog-refresh-dismiss",
+                    "Not now",
+                    p,
+                    false,
+                    |this, _, _, cx| {
+                        this.saved_catalog.dismiss_refresh_review();
+                        cx.notify();
+                    },
+                    cx,
+                )),
+        );
     } else if ready {
-        refresh = refresh.child(action(
+        let choices = div().flex().flex_wrap().gap_2().child(action(
             "catalog-refresh-review",
             "Review refresh",
             p,
-            false,
+            true,
             |this, _, _, cx| {
+                this.saved_catalog.dismiss_refresh_review();
                 this.saved_catalog.refresh_confirm = true;
                 this.saved_catalog.refresh_result = None;
                 cx.notify();
             },
             cx,
         ));
+        #[cfg(target_os = "linux")]
+        let choices = choices.child(action(
+            "catalog-review-rules",
+            "Review with saved rules",
+            p,
+            false,
+            |this, _, _, cx| this.review_catalog_rules(cx),
+            cx,
+        ));
+        refresh = refresh.child(choices);
+    }
+    if let Some(message) = model.rules_notice {
+        refresh = refresh.child(
+            label(message, p.text)
+                .id("catalog-rules-notice")
+                .role(Role::Status)
+                .aria_label(message),
+        );
     }
     if let Some(outcome) = &model.refresh_result {
         let message = match outcome {
@@ -3209,6 +3266,16 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                         p.text,
                     ))
                 });
+            // Catalog snapshots may be explicitly categorized by CLI or a
+            // saved rule set; never label those rows as current built-in hints.
+            if let Some(provenance) = summary.category_rules.as_ref() {
+                let count = provenance.rules.len();
+                list = list.child(label(format!(
+                    "User rules at last refresh · {count} {}",
+                    if count == 1 { "rule" } else { "rules" }
+                ), p.text).id("catalog-category-provenance").role(Role::Status).aria_label(format!("User rules at last refresh: {count}")))
+                    .child(label("These categories use the rules saved with this index, not current preferences.", p.muted));
+            }
             if result.matches.is_empty() {
                 list = list.child(label("No saved files match this search.", p.muted));
             }
@@ -3945,7 +4012,7 @@ impl Workspace {
                 self.remote.leave(window, cx);
             }
             if self.page == Page::Catalog {
-                self.saved_catalog.refresh_confirm = false;
+                self.saved_catalog.dismiss_refresh_review();
                 self.saved_catalog.close_store_form();
             }
             if self.page == Page::Backups {

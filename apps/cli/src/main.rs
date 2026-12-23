@@ -464,6 +464,9 @@ enum CatalogAction {
         max_entries: usize,
         #[arg(long)]
         allow_partial: bool,
+        /// Apply an explicit versioned category-rule JSON document from stdin to this new index only.
+        #[arg(long)]
+        category_rules_stdin: bool,
     },
     /// Find relative paths by literal substring without a new scan.
     Search {
@@ -1023,16 +1026,36 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                 root,
                 max_entries,
                 allow_partial,
-            } => serde_json::to_value(catalog::refresh(
-                &store,
-                &root,
-                &ScanOptions {
+                category_rules_stdin,
+            } => {
+                let options = ScanOptions {
                     max_entries,
                     ..ScanOptions::default()
-                },
-                allow_partial,
-                &cancel,
-            )?)?,
+                };
+                let summary = if category_rules_stdin {
+                    use std::io::Read;
+                    let mut document = Vec::new();
+                    std::io::stdin()
+                        .lock()
+                        .take(16 * 1024 + 1)
+                        .read_to_end(&mut document)?;
+                    let rules = pira_core::classify::ExtensionRules::from_json(&document).map_err(
+                        |message| std::io::Error::new(std::io::ErrorKind::InvalidData, message),
+                    )?;
+                    catalog::refresh_with_rules(
+                        &store,
+                        &root,
+                        &options,
+                        allow_partial,
+                        &cancel,
+                        &rules,
+                        |_| {},
+                    )?
+                } else {
+                    catalog::refresh(&store, &root, &options, allow_partial, &cancel)?
+                };
+                serde_json::to_value(summary)?
+            }
             CatalogAction::Search {
                 root,
                 query,

@@ -155,10 +155,8 @@ impl ExtensionRules {
 
     /// A bounded, allocation-free lookup into the sorted canonical rules.
     /// The index refers to the matching rule in rules(), not to a file.
-    pub(crate) fn hint_with_index(&self, path: &Path) -> (CategoryHint, Option<usize>) {
-        let default = classify(path);
-        let matched = path
-            .extension()
+    fn matching_index(&self, path: &Path) -> Option<usize> {
+        path.extension()
             .and_then(|ext| ext.to_str())
             .and_then(|ext| {
                 let bytes = ext.as_bytes();
@@ -173,7 +171,17 @@ impl ExtensionRules {
                 self.0
                     .binary_search_by(|rule| rule.suffix.as_str().cmp(suffix))
                     .ok()
-            });
+            })
+    }
+
+    pub(crate) fn category_override(&self, path: &Path) -> Option<Category> {
+        self.matching_index(path)
+            .map(|index| self.0[index].category)
+    }
+
+    pub(crate) fn hint_with_index(&self, path: &Path) -> (CategoryHint, Option<usize>) {
+        let default = classify(path);
+        let matched = self.matching_index(path);
         let proposed = matched.map_or(default, |index| self.0[index].category);
         (
             CategoryHint {

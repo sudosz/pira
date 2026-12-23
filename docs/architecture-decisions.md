@@ -85,6 +85,9 @@ directory-name-only deletion. Candidates remain unselected; known protected
 namespaces are excluded, not presented as a comprehensive profile detector.
 Separate user category rules from cleanup authority. Linux extension rules
 are versioned and scoped; they do not silently recategorize existing catalogs.
+An explicit rule-aware catalog refresh commits its exact rule document and
+categories together, while default refresh retains built-in behavior. Older
+readers refuse a rule-aware schema rather than misrepresent it.
 Extend detector coverage with positive and negative fixtures, exact scope,
 active-use considerations and recoverability.
 Evidence: [cleanup design](cleanup-design.md), [rules store](../crates/core/src/category_rules_store.rs),

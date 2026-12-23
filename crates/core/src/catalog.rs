@@ -1,6 +1,6 @@
 //! An explicit, private local index of relative paths, not file contents.
 use crate::{
-    classify::Category,
+    classify::{Category, ExtensionRules},
     scan::{self, ScanOptions},
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
@@ -12,7 +12,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const VERSION: i64 = 1;
+// The filename stays at its original version so legacy catalogs reopen.
+const LEGACY_VERSION: i64 = 1;
+const RULES_VERSION: i64 = 2;
+const MAX_RULE_DOCUMENT_BYTES: i64 = 16 * 1024;
 const APPLICATION_ID: i64 = 0x5049_5241;
 
 #[derive(Debug, Serialize)]
@@ -21,6 +24,35 @@ pub struct Summary {
     pub error_count: i64,
     pub truncated: bool,
     pub indexed_unix_secs: i64,
+    /// Exact rules used by this snapshot, never current global preferences.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub category_rules: Option<RuleProvenance>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RuleProvenance {
+    pub fingerprint: String,
+    pub rules: Vec<AppliedRule>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppliedRule {
+    pub suffix: String,
+    pub category: Category,
+}
+
+fn provenance(rules: &ExtensionRules, document: &[u8]) -> RuleProvenance {
+    RuleProvenance {
+        fingerprint: blake3::hash(document).to_hex().to_string(),
+        rules: rules
+            .rules()
+            .iter()
+            .map(|rule| AppliedRule {
+                suffix: rule.suffix().to_owned(),
+                category: rule.category(),
+            })
+            .collect(),
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -69,7 +101,7 @@ fn database_path(store: &Path, root: &Path) -> io::Result<(PathBuf, PathBuf, Pat
         return Err(invalid("catalog directory cannot be the scan root"));
     }
     let digest = blake3::hash(root.as_os_str().as_encoded_bytes());
-    let file = format!("files-v{VERSION}-{digest}.sqlite3");
+    let file = format!("files-v{LEGACY_VERSION}-{digest}.sqlite3");
     let path = store.join(&file);
     for suffix in ["", "-journal", "-wal", "-shm"] {
         match fs::symlink_metadata(store.join(format!("{file}{suffix}"))) {
@@ -125,15 +157,15 @@ fn open(path: &Path, write: bool) -> io::Result<Connection> {
     Ok(db)
 }
 
-fn has_schema(db: &Connection, initialize: bool) -> io::Result<()> {
+fn has_schema(db: &Connection, initialize: bool) -> io::Result<i64> {
     let id: i64 = db
         .pragma_query_value(None, "application_id", |row| row.get(0))
         .map_err(database_error)?;
     let version: i64 = db
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .map_err(database_error)?;
-    if id == APPLICATION_ID && version == VERSION {
-        return Ok(());
+    if id == APPLICATION_ID && [LEGACY_VERSION, RULES_VERSION].contains(&version) {
+        return Ok(version);
     }
     if initialize && id == 0 && version == 0 {
         let objects: i64 = db
@@ -147,7 +179,7 @@ fn has_schema(db: &Connection, initialize: bool) -> io::Result<()> {
                  CREATE TABLE files (path TEXT PRIMARY KEY, folded TEXT NOT NULL, category TEXT NOT NULL, bytes BLOB NOT NULL) WITHOUT ROWID;
                  CREATE INDEX sizes ON files(bytes DESC, path);
                  CREATE INDEX category_sizes ON files(category, bytes DESC, path);"
-            ).map_err(database_error);
+            ).map_err(database_error).map(|_| LEGACY_VERSION);
         }
     }
     Err(invalid(
@@ -163,6 +195,35 @@ fn not_cancelled(cancel: &AtomicBool) -> io::Result<()> {
         ));
     }
     Ok(())
+}
+
+fn saved_provenance(db: &Connection, version: i64) -> io::Result<Option<RuleProvenance>> {
+    if version == LEGACY_VERSION {
+        return Ok(None);
+    }
+    let (kind, length): (String, Option<i64>) = db
+        .query_row(
+            "SELECT typeof(category_rules), length(category_rules) FROM state WHERE slot=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(database_error)?;
+    if kind == "null" && length.is_none() {
+        return Ok(None);
+    }
+    if kind != "blob" || !length.is_some_and(|n| (1..=MAX_RULE_DOCUMENT_BYTES).contains(&n)) {
+        return Err(invalid("catalog rule provenance is malformed"));
+    }
+    // Check type and length before allocating the persisted blob.
+    let document: Vec<u8> = db.query_row(
+        "SELECT category_rules FROM state WHERE slot=1 AND typeof(category_rules)='blob' AND length(category_rules)<=16384",
+        [], |row| row.get(0),
+    ).map_err(database_error)?;
+    let rules = ExtensionRules::from_json(&document).map_err(invalid)?;
+    if rules.rules().is_empty() || rules.to_json().map_err(io::Error::other)? != document {
+        return Err(invalid("catalog rule provenance is not canonical"));
+    }
+    Ok(Some(provenance(&rules, &document)))
 }
 
 /// Measured rows staged during this refresh. They are not yet committed, and
@@ -190,9 +251,52 @@ pub fn refresh_with_progress(
     options: &ScanOptions,
     accept_partial: bool,
     cancel: &AtomicBool,
+    observe: impl FnMut(RefreshProgress),
+) -> io::Result<Summary> {
+    refresh_inner(store, root, options, accept_partial, cancel, None, observe)
+}
+
+/// Explicitly create a new catalog using an immutable reviewed lexical rule
+/// snapshot. This does not change the built-in scan or Cleanup classifier.
+pub fn refresh_with_rules(
+    store: &Path,
+    root: &Path,
+    options: &ScanOptions,
+    accept_partial: bool,
+    cancel: &AtomicBool,
+    rules: &ExtensionRules,
+    observe: impl FnMut(RefreshProgress),
+) -> io::Result<Summary> {
+    if rules.rules().is_empty() {
+        return Err(invalid(
+            "select at least one saved category rule or use the default refresh",
+        ));
+    }
+    refresh_inner(
+        store,
+        root,
+        options,
+        accept_partial,
+        cancel,
+        Some(rules),
+        observe,
+    )
+}
+
+fn refresh_inner(
+    store: &Path,
+    root: &Path,
+    options: &ScanOptions,
+    accept_partial: bool,
+    cancel: &AtomicBool,
+    rules: Option<&ExtensionRules>,
     mut observe: impl FnMut(RefreshProgress),
 ) -> io::Result<Summary> {
     not_cancelled(cancel)?;
+    let document = rules
+        .map(ExtensionRules::to_json)
+        .transpose()
+        .map_err(io::Error::other)?;
     let mut progress = RefreshProgress::default();
     observe(progress);
     let (root, store, path) = database_path(store, root)?;
@@ -208,7 +312,17 @@ pub fn refresh_with_progress(
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(database_error)?;
-    has_schema(&tx, true)?;
+    let mut version = has_schema(&tx, true)?;
+    if rules.is_some() && version == LEGACY_VERSION {
+        // Upgrade only on explicit use. Earlier app versions refuse this
+        // version rather than overwrite rows while mislabeling provenance.
+        tx.execute_batch(
+            "ALTER TABLE state ADD COLUMN category_rules BLOB
+             CHECK(category_rules IS NULL OR (typeof(category_rules)='blob' AND length(category_rules)<=16384));
+             PRAGMA user_version=2;"
+        ).map_err(database_error)?;
+        version = RULES_VERSION;
+    }
     tx.execute("DELETE FROM files", [])
         .map_err(database_error)?;
     let walk = {
@@ -229,6 +343,9 @@ pub fn refresh_with_progress(
                         "a file path is outside the root or is not UTF-8; previous index retained",
                     )
                 })?;
+                let category = rules
+                    .and_then(|rules| rules.category_override(relative))
+                    .unwrap_or(category);
                 insert
                     .execute(params![
                         path,
@@ -262,6 +379,9 @@ pub fn refresh_with_progress(
         entries: i64::try_from(walk.files).map_err(io::Error::other)?,
         error_count: i64::try_from(walk.error_count).map_err(io::Error::other)?,
         truncated: walk.truncated,
+        category_rules: rules
+            .zip(document.as_ref())
+            .map(|(rules, doc)| provenance(rules, doc)),
         indexed_unix_secs: i64::try_from(
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -271,7 +391,7 @@ pub fn refresh_with_progress(
         .map_err(io::Error::other)?,
     };
     tx.execute(
-        "INSERT OR REPLACE INTO state VALUES (1, ?1, ?2, ?3, ?4)",
+        "INSERT OR REPLACE INTO state (slot, entries, errors, truncated, updated) VALUES (1, ?1, ?2, ?3, ?4)",
         params![
             summary.entries,
             summary.error_count,
@@ -280,6 +400,13 @@ pub fn refresh_with_progress(
         ],
     )
     .map_err(database_error)?;
+    if version == RULES_VERSION {
+        tx.execute(
+            "UPDATE state SET category_rules=?1 WHERE slot=1",
+            params![document],
+        )
+        .map_err(database_error)?;
+    }
     not_cancelled(cancel)?;
     progress.committing = true;
     observe(progress);
@@ -336,8 +463,8 @@ pub fn search_with_mode(
     let (_, _, path) = database_path(store, root)?;
     let mut db = open(&path, false)?;
     let tx = db.transaction().map_err(database_error)?;
-    has_schema(&tx, false)?;
-    let summary = tx
+    let version = has_schema(&tx, false)?;
+    let mut summary = tx
         .query_row(
             "SELECT entries,errors,truncated,updated FROM state WHERE slot=1",
             [],
@@ -347,10 +474,12 @@ pub fn search_with_mode(
                     error_count: row.get(1)?,
                     truncated: row.get(2)?,
                     indexed_unix_secs: row.get(3)?,
+                    category_rules: None,
                 })
             },
         )
         .map_err(database_error)?;
+    summary.category_rules = saved_provenance(&tx, version)?;
     let mut key = query.to_lowercase();
     let persian = mode == SearchMode::Persian && key.contains(['ي', 'ی', 'ك', 'ک']);
     if persian {
@@ -474,6 +603,156 @@ mod tests {
         assert!(search(&store, root, "", None, 0).is_err());
         cancel.store(true, Ordering::Relaxed);
         assert!(refresh(&store, root, &normal, false, &cancel).is_err());
+    }
+
+    #[test]
+    fn explicit_rule_index_persists_exact_provenance_and_never_changes_default_scan() {
+        use crate::classify::ExtensionRule;
+        let (root, store) = fixture();
+        let root = root.path();
+        fs::write(root.join("گزارش.CSV"), b"abc").unwrap();
+        fs::write(root.join("photo.png"), b"picture").unwrap();
+        let cancel = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        let default = refresh(&store, root, &options, false, &cancel).unwrap();
+        assert!(default.category_rules.is_none());
+        let (_, _, dbpath) = database_path(&store, root).unwrap();
+        let version = || {
+            let db = open(&dbpath, false).unwrap();
+            db.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(version(), LEGACY_VERSION);
+
+        let rules = ExtensionRules::default()
+            .with_rule(ExtensionRule::new("csv", Category::Source).unwrap())
+            .unwrap();
+        let token = blake3::hash(&rules.to_json().unwrap()).to_hex().to_string();
+        let limited = ScanOptions {
+            max_entries: 1,
+            ..ScanOptions::default()
+        };
+        // Migration and rows are transactional even if the scan refuses.
+        assert!(
+            refresh_with_rules(&store, root, &limited, false, &cancel, &rules, |_| {}).is_err()
+        );
+        assert_eq!(version(), LEGACY_VERSION);
+        let baseline = search(&store, root, "", None, 50).unwrap();
+        assert_eq!(baseline.summary.entries, 2);
+        assert!(baseline.summary.category_rules.is_none());
+
+        let refreshed =
+            refresh_with_rules(&store, root, &options, false, &cancel, &rules, |_| {}).unwrap();
+        assert_eq!(version(), RULES_VERSION);
+        let proof = refreshed.category_rules.unwrap();
+        assert_eq!(proof.fingerprint, token);
+        assert_eq!(proof.rules[0].suffix, "csv");
+        assert_eq!(proof.rules[0].category, Category::Source);
+        let reopened = search(&store, root, "", Some(Category::Source), 50).unwrap();
+        assert_eq!(reopened.matches[0].relative_path, "گزارش.CSV");
+        assert_eq!(reopened.matches[0].logical_bytes, 3);
+        assert_eq!(reopened.summary.category_rules.unwrap().fingerprint, token);
+        assert!(
+            search(&store, root, "", Some(Category::Document), 50)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+        let base_scan = scan::scan(root, &options, &cancel).unwrap();
+        assert_eq!(
+            base_scan
+                .files
+                .iter()
+                .find(|f| f.path.ends_with("گزارش.CSV"))
+                .unwrap()
+                .category,
+            Category::Document
+        );
+
+        let changed = rules
+            .with_rule(ExtensionRule::new("csv", Category::Archive).unwrap())
+            .unwrap();
+        assert!(
+            refresh_with_rules(
+                &store,
+                root,
+                &options,
+                false,
+                &cancel,
+                &changed,
+                |progress| {
+                    if progress.files_staged == 1 {
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                }
+            )
+            .is_err()
+        );
+        cancel.store(false, Ordering::Relaxed);
+        assert_eq!(
+            search(&store, root, "", None, 50)
+                .unwrap()
+                .summary
+                .category_rules
+                .unwrap()
+                .fingerprint,
+            token
+        );
+        assert_eq!(
+            search(&store, root, "", Some(Category::Source), 50)
+                .unwrap()
+                .matches
+                .len(),
+            1
+        );
+
+        // Default refresh deliberately clears rule provenance and reverts categories.
+        let reset = refresh(&store, root, &options, false, &cancel).unwrap();
+        assert!(reset.category_rules.is_none());
+        let documents = search(&store, root, "", Some(Category::Document), 50).unwrap();
+        assert_eq!(documents.matches.len(), 1);
+        assert!(documents.summary.category_rules.is_none());
+        assert_eq!(version(), RULES_VERSION); // older builds must refuse rather than mislabel
+        assert_eq!(fs::read(root.join("گزارش.CSV")).unwrap(), b"abc");
+    }
+
+    #[test]
+    fn unreadable_or_noncanonical_rule_provenance_never_labels_rows_as_builtin() {
+        use crate::classify::ExtensionRule;
+        let (root, store) = fixture();
+        let root = root.path();
+        fs::write(root.join("one.csv"), b"one").unwrap();
+        let cancel = AtomicBool::new(false);
+        let rules = ExtensionRules::default()
+            .with_rule(ExtensionRule::new("csv", Category::Source).unwrap())
+            .unwrap();
+        refresh_with_rules(
+            &store,
+            root,
+            &ScanOptions::default(),
+            false,
+            &cancel,
+            &rules,
+            |_| {},
+        )
+        .unwrap();
+        let (_, _, path) = database_path(&store, root).unwrap();
+        let db = open(&path, true).unwrap();
+        let malformed: &[u8] = br#"{"version":1,"rules":[]}"#;
+        db.execute(
+            "UPDATE state SET category_rules=?1 WHERE slot=1",
+            params![malformed],
+        )
+        .unwrap();
+        assert!(search(&store, root, "", None, 50).is_err());
+        let noncanonical: &[u8] =
+            br#"{ "version":1,"rules":[{"suffix":"csv","category":"source"}]}"#;
+        db.execute(
+            "UPDATE state SET category_rules=?1 WHERE slot=1",
+            params![noncanonical],
+        )
+        .unwrap();
+        assert!(search(&store, root, "", None, 50).is_err());
     }
 
     #[test]

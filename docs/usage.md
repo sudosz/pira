@@ -778,6 +778,19 @@ logical bytes found, not an estimated percentage. Cancel stops the refresh when
 possible; cancelled or incomplete scans do not replace the previous catalog. A store inside the indexed folder is excluded from
 its own index.
 
+On Linux, **Review with saved rules** explicitly loads the Organizer's saved
+extension rules and shows the exact mappings before refreshing. Approve to
+apply this captured snapshot to the new catalog only. The CLI can use
+`pira catalog --store ./pira-index refresh /path/to/folder --category-rules-stdin < rules.json`
+with a valid versioned rule document. User-assigned categories and their
+canonical rule provenance are committed together; failed or cancelled
+refreshes leave the previous catalog and its rules intact. Saved results do
+not change if preferences change later. A default refresh returns to built-in
+categories. The first explicit rule-aware refresh upgrades only that index's
+schema to version 2; earlier versions of Pira will refuse the upgraded index
+rather than mislabel its categories. Regular scans and Cleanup keep their
+built-in behavior.
+
 
 ## What the results mean
 

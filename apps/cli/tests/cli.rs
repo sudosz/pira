@@ -2735,3 +2735,62 @@ fn cli_archive_inspect_is_metadata_only_and_refuses_unsupported_archives() {
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
 }
+
+#[test]
+fn catalog_rule_stdin_is_explicit_and_provenance_survives_reload() {
+    use std::{io::Write, process::Stdio};
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().join("files");
+    let store = area.path().join("private");
+    fs::create_dir(&root).unwrap();
+    let builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(&store).unwrap();
+    fs::write(root.join("گزارش.csv"), b"abc").unwrap();
+    let base = ["catalog", "--store", path(&store), "refresh", path(&root)];
+    assert!(json(run(&base)).get("category_rules").is_none());
+    let invoke = |input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pira"))
+            .args(base)
+            .arg("--category-rules-stdin")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    assert!(!invoke(b"{}").status.success());
+    let doc = br#"{"version":1,"rules":[{"suffix":"csv","category":"source"}]}"#;
+    let refreshed = json(invoke(doc));
+    assert_eq!(
+        refreshed["category_rules"]["rules"][0]["category"],
+        "source"
+    );
+    let query = [
+        "catalog",
+        "--store",
+        path(&store),
+        "search",
+        path(&root),
+        "",
+        "--category",
+        "source",
+    ];
+    let found = json(run(&query));
+    assert_eq!(found["matches"][0]["relative_path"], "گزارش.csv");
+    assert_eq!(
+        found["summary"]["category_rules"]["fingerprint"],
+        refreshed["category_rules"]["fingerprint"]
+    );
+    assert_eq!(fs::read(root.join("گزارش.csv")).unwrap(), b"abc");
+    assert!(json(run(&base)).get("category_rules").is_none());
+    assert_eq!(json(run(&query))["matches"].as_array().unwrap().len(), 0);
+}

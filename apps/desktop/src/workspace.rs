@@ -14,7 +14,7 @@ use gpui::{
 use gpui::{AppContext, TaskExt};
 use pira_core::{
     catalog,
-    classify::Category,
+    classify::{Category, ExtensionRules},
     compare, duplicate, health, plan, providers,
     scan::{Scan, ScanOptions, ScanProgress},
 };
@@ -163,6 +163,9 @@ pub struct SavedCatalog {
     pub persian: bool,
     pub pending: bool,
     pub refresh_confirm: bool,
+    pub refresh_rules: Option<ExtensionRules>,
+    pub rules_notice: Option<&'static str>,
+    pub rules_loading: Option<Arc<()>>,
     pub refreshing: Option<Arc<AtomicBool>>,
     pub refresh_activity: Option<CatalogRefreshActivity>,
     pub refresh_result: Option<Result<catalog::Summary, String>>,
@@ -179,6 +182,13 @@ impl SavedCatalog {
         self.root.is_some()
             && crate::catalog_store::proposed_path(self.store_input.read(cx).query()).is_some()
     }
+    pub fn dismiss_refresh_review(&mut self) {
+        self.refresh_confirm = false;
+        self.refresh_rules = None;
+        self.rules_loading = None;
+        self.rules_notice = None;
+    }
+
     pub fn close_store_form(&mut self) {
         self.store_form = false;
         self.store_review = None;
@@ -195,9 +205,16 @@ fn refresh_selected_catalog(
     store: &Path,
     root: &Path,
     cancel: &AtomicBool,
+    rules: Option<&ExtensionRules>,
     observe: impl FnMut(catalog::RefreshProgress),
 ) -> std::io::Result<catalog::Summary> {
-    catalog::refresh_with_progress(store, root, &ScanOptions::default(), false, cancel, observe)
+    let options = ScanOptions::default();
+    match rules {
+        Some(rules) => {
+            catalog::refresh_with_rules(store, root, &options, false, cancel, rules, observe)
+        }
+        None => catalog::refresh_with_progress(store, root, &options, false, cancel, observe),
+    }
 }
 
 pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
@@ -446,6 +463,9 @@ impl Workspace {
                 persian: false,
                 pending: false,
                 refresh_confirm: false,
+                refresh_rules: None,
+                rules_notice: None,
+                rules_loading: None,
                 refreshing: None,
                 refresh_activity: None,
                 refresh_result: None,
@@ -513,6 +533,7 @@ impl Workspace {
     pub fn choose_catalog_location(&mut self, store: bool, cx: &mut Context<Self>) {
         if self.picker_open
             || self.saved_catalog.pending
+            || self.saved_catalog.rules_loading.is_some()
             || self.saved_catalog.refreshing.is_some()
             || self.saved_catalog.store_pending
             || self.saved_catalog.store_form
@@ -548,7 +569,7 @@ impl Workspace {
                             }
                             this.saved_catalog.result = None;
                             this.saved_catalog.refresh_result = None;
-                            this.saved_catalog.refresh_confirm = false;
+                            this.saved_catalog.dismiss_refresh_review();
                             this.saved_catalog.store_notice = None;
                             this.saved_catalog.close_store_form();
                         }
@@ -571,13 +592,14 @@ impl Workspace {
         if self.page != Page::Catalog
             || self.picker_open
             || model.pending
+            || model.rules_loading.is_some()
             || model.refreshing.is_some()
             || model.store_pending
             || model.root.is_none()
         {
             return;
         }
-        model.refresh_confirm = false;
+        model.dismiss_refresh_review();
         model.store_notice = None;
         model
             .store_input
@@ -593,6 +615,7 @@ impl Workspace {
             || model.store_review.is_some()
             || self.picker_open
             || model.pending
+            || model.rules_loading.is_some()
             || model.refreshing.is_some()
             || model.store_pending
         {
@@ -615,6 +638,7 @@ impl Workspace {
             || !model.store_form
             || self.picker_open
             || model.pending
+            || model.rules_loading.is_some()
             || model.refreshing.is_some()
             || model.store_pending
         {
@@ -656,6 +680,7 @@ impl Workspace {
     pub fn query_saved_catalog(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_catalog;
         if model.pending
+            || model.rules_loading.is_some()
             || model.refreshing.is_some()
             || self.picker_open
             || model.store_form
@@ -699,6 +724,64 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn review_catalog_rules(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.saved_catalog;
+        if self.page != Page::Catalog
+            || self.picker_open
+            || model.pending
+            || model.rules_loading.is_some()
+            || model.refreshing.is_some()
+            || model.store_form
+            || model.store_pending
+            || model.root.is_none()
+            || model.store.is_none()
+        {
+            return;
+        }
+        model.dismiss_refresh_review();
+        model.refresh_result = None;
+        let token = Arc::new(());
+        model.rules_loading = Some(token.clone());
+        let job = cx.background_spawn(async {
+            let config = dirs::config_dir().ok_or("Could not locate the rule settings folder.")?;
+            let rules = pira_core::category_rules_store::load(&config).map_err(
+                |_| "Could not read saved category rules. Review them in Organizer and try again.",
+            )?;
+            if rules.rules().is_empty() {
+                return Err(
+                    "No saved category rules. Add one in Organizer or use the built-in categories.",
+                );
+            }
+            Ok::<_, &'static str>(rules)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = job.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_catalog;
+                if this.page != Page::Catalog
+                    || !model
+                        .rules_loading
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, &token))
+                {
+                    return;
+                }
+                model.rules_loading = None;
+                match result {
+                    Ok(rules) => {
+                        model.refresh_rules = Some(rules);
+                        model.refresh_confirm = true;
+                    }
+                    Err(message) => model.rules_notice = Some(message),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn sample_catalog_activity(
         latest: Arc<Mutex<catalog::RefreshProgress>>,
         cx: &mut Context<Self>,
@@ -731,6 +814,7 @@ impl Workspace {
         let model = &mut self.saved_catalog;
         if !model.refresh_confirm
             || model.pending
+            || model.rules_loading.is_some()
             || model.refreshing.is_some()
             || self.picker_open
             || model.store_form
@@ -742,7 +826,8 @@ impl Workspace {
             return;
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        model.refresh_confirm = false;
+        let rules = model.refresh_rules.take();
+        model.dismiss_refresh_review();
         model.refresh_result = None;
         model.refreshing = Some(cancel.clone());
         let latest = Arc::new(Mutex::new(catalog::RefreshProgress::default()));
@@ -752,7 +837,7 @@ impl Workspace {
         });
         Self::sample_catalog_activity(Arc::clone(&latest), cx);
         let job = cx.background_spawn(async move {
-            refresh_selected_catalog(&store, &root, &cancel, |progress| {
+            refresh_selected_catalog(&store, &root, &cancel, rules.as_ref(), |progress| {
                 if let Ok(mut latest) = latest.lock() {
                     *latest = progress;
                 }
@@ -1835,12 +1920,12 @@ mod catalog_view_tests {
         builder.create(&store).unwrap();
         std::fs::write(root.join("original.txt"), b"old").unwrap();
         let cancel = AtomicBool::new(false);
-        let first = refresh_selected_catalog(&store, &root, &cancel, |_| {}).unwrap();
+        let first = refresh_selected_catalog(&store, &root, &cancel, None, |_| {}).unwrap();
         assert_eq!(first.entries, 1);
         std::fs::write(root.join("new.txt"), b"new").unwrap();
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            refresh_selected_catalog(&store, &root, &cancel, |_| {})
+            refresh_selected_catalog(&store, &root, &cancel, None, |_| {})
                 .unwrap_err()
                 .kind(),
             std::io::ErrorKind::Interrupted
