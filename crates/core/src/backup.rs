@@ -14,11 +14,13 @@ use std::{
 #[cfg(target_os = "linux")]
 mod pinned;
 mod schedule;
+mod snapshot_browser;
 pub mod timer_status;
 pub use schedule::{
     SystemdScheduleOptions, preview_daily_schedule, preview_schedule, systemd_schedule,
     systemd_schedule_due, systemd_schedule_with_options,
 };
+pub use snapshot_browser::{BrowseEntry, BrowseKind, SnapshotListing, browse as browse_snapshot};
 
 fn validate_repository_fingerprint(fingerprint: &str) -> io::Result<()> {
     fn lowercase_hex(bytes: &[u8]) -> bool {
@@ -56,6 +58,10 @@ pub enum Operation<'a> {
         fingerprint: &'a str,
     },
     List,
+    BrowseSnapshot {
+        snapshot: &'a str,
+        folder: &'a str,
+    },
     RetentionPreview {
         keep_last: u16,
     },
@@ -257,25 +263,21 @@ fn preview_output(mut command: Command, limit: Duration) -> io::Result<Vec<u8>> 
         let _ = send.send(output);
     });
     let mut collect = || {
-        let timeout = || {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "restic retention preview timed out",
-            )
-        };
+        let timeout =
+            || io::Error::new(io::ErrorKind::TimedOut, "restic metadata request timed out");
         let bytes = receive
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .map_err(|_| timeout())??;
         if bytes.len() as u64 > MAX_PREVIEW_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "restic retention preview exceeds its output limit",
+                "restic metadata request exceeds its output limit",
             ));
         }
         loop {
             match child.try_wait()? {
                 Some(status) if status.success() => return Ok(bytes),
-                Some(_) => return Err(io::Error::other("restic retention preview failed")),
+                Some(_) => return Err(io::Error::other("restic metadata request failed")),
                 None if Instant::now() >= deadline => return Err(timeout()),
                 None => thread::sleep(Duration::from_millis(10)),
             }
@@ -590,6 +592,15 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
     {
         return preview_restore(repository, password_file, snapshot, destination);
     }
+    if let Operation::BrowseSnapshot { snapshot, folder } = operation {
+        return serde_json::to_value(snapshot_browser::browse(
+            repository,
+            password_file,
+            snapshot,
+            folder,
+        )?)
+        .map_err(io::Error::other);
+    }
     if let Operation::CreatePinned {
         source,
         fingerprint,
@@ -619,6 +630,7 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         Operation::List => {
             command.arg("snapshots");
         }
+        Operation::BrowseSnapshot { .. } => unreachable!("handled before launching provider"),
         Operation::RetentionPreview { keep_last } => {
             return preview_retention(
                 command,

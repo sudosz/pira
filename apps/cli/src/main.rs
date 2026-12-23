@@ -505,6 +505,11 @@ enum BackupAction {
         expect_repository_fingerprint: Option<String>,
     },
     List,
+    /// Browse one directory's metadata in an exact backup snapshot, without restoring.
+    Browse {
+        snapshot: String,
+        folder: String,
+    },
     /// Preview which snapshots a policy would keep; never forget or prune anything.
     RetentionPreview {
         /// Keep the newest N snapshots in each host and source-path group.
@@ -1153,6 +1158,9 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
                     expect_repository_fingerprint: None,
                 } => backup::Operation::Create(source),
                 BackupAction::List => backup::Operation::List,
+                BackupAction::Browse { snapshot, folder } => {
+                    backup::Operation::BrowseSnapshot { snapshot, folder }
+                }
                 BackupAction::RetentionPreview {
                     keep_last,
                     keep_daily,
