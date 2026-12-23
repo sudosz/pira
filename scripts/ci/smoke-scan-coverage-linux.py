@@ -113,6 +113,27 @@ def drive(binary, stage):
                 return result.returncode == 0 and result.stdout == os.fsencode(blocked)
             wait(clipboard, "exact mixed-script full path in private clipboard")
             wait(lambda: find("Path copied to clipboard."), "visible receipt inside dialog")
+            click("Copy scan summary without paths")
+            def summary_clipboard():
+                result = subprocess.run(["xclip", "-selection", "clipboard", "-out"],
+                                        capture_output=True, text=True, timeout=5)
+                if result.returncode != 0:
+                    return False
+                text = result.stdout
+                expected = (
+                    "Pira scan summary (paths omitted)",
+                    "Files indexed: 2",
+                    "Logical bytes indexed: 1000",
+                    "Read issues: 1",
+                    "No read permission: 1",
+                    "Path changed during scan: 0",
+                    "Other read errors: 0",
+                )
+                return all(line in text for line in expected) and not any(
+                    name in text for name in (str(stage), blocked.name, "small/file", "large/file")
+                )
+            wait(summary_clipboard, "aggregate clipboard without source paths")
+            wait(lambda: find("Summary copied without paths."), "summary clipboard feedback")
             click("No read permission:")
             wait(lambda: not button("Copy path: protected-"), "collapsed group")
             click("No read permission:")
@@ -124,6 +145,8 @@ def drive(binary, stage):
             assert after.get_component_iface().get_extents(Atspi.CoordType.SCREEN).y == original_y, "Opening modal changed overview scroll position"
             run("xdotool", "key", "Return")
             wait(dialog, "keyboard reopens modal")
+            run("xdotool", "key", "shift+Tab")
+            wait(lambda: focused("Copy scan summary without paths"), "reverse Tab reaches summary")
             click("Close scan details")
             wait(lambda: not dialog() and not button("Copy path: protected-"), "closed dialog")
             assert not os.access(blocked, os.R_OK), "App changed fixture permissions"
@@ -134,7 +157,7 @@ def drive(binary, stage):
             wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "rescan share")
             assert (root/"small/file").read_bytes() == b"a"*248
             assert (root/"large/file").read_bytes() == b"b"*752
-            print("Native scan coverage: one permission issue, 24.8/75.2% indexed shares, exact full path clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
+            print("Native scan coverage: one permission issue, 24.8/75.2% indexed shares, exact full path and path-free aggregate clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
         except BaseException:
             log.seek(0)
             print(log.read()[-3000:], file=sys.stderr)
