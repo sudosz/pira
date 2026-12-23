@@ -447,6 +447,18 @@ For the desktop preview, open **Organizer** and choose files from one folder.
 Set the prefix and first number, then choose an order and preview the names.
 Editing these inputs clears the earlier preview. Nothing is renamed.
 
+### Preview a category rule
+
+In **Organizer**, choose files from one folder, switch to **Category rule**,
+and enter one extension (for example, `csv` or `.csv`). Choose a proposed
+category and select **Preview category rule**. The preview shows each exact
+filename, its default extension-based category and the proposed category.
+Rules match the final extension without ASCII case sensitivity. Rule inputs
+reject compound suffixes and wildcards; extensionless dotfiles do not match. Changes to the
+selection, rule or mode discard the earlier result. This is a filename-only
+session preview, not a saved rule, a content check, or permission to move,
+rename or delete files. It does not affect scan results or Cleanup.
+
 ### Rename and undo one reviewed file on Linux
 
 ```sh

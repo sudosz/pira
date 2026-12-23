@@ -1447,6 +1447,7 @@ impl Workspace {
             &self.saved_catalog.store_input,
             &self.organizer.prefix,
             &self.organizer.first,
+            &self.organizer.rule_suffix,
             &self.saved_backup.target,
             &self.saved_backup.source,
             &self.saved_backup.schedule.at,

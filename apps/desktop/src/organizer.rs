@@ -4,7 +4,10 @@ use crate::{
     workspace::{Page, Workspace},
 };
 use gpui::{AppContext, Context, Entity, PathPromptOptions};
-use pira_core::organize::{self, Order, Preview};
+use pira_core::{
+    classify::{Category, CategoryHint, ExtensionRule},
+    organize::{self, Order, Preview},
+};
 use std::path::{Path, PathBuf};
 
 pub struct Selection {
@@ -38,11 +41,39 @@ impl Selection {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Names,
+    Categories,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct RuleRow {
+    pub name: String,
+    pub hint: CategoryHint,
+}
+
+fn preview_rule(names: &[String], raw: &str, category: Category) -> Result<Vec<RuleRow>, String> {
+    let rule = ExtensionRule::new(raw, category).map_err(str::to_owned)?;
+    Ok(names
+        .iter()
+        .map(|name| RuleRow {
+            name: name.clone(),
+            hint: rule.hint(Path::new(name)),
+        })
+        .collect())
+}
+
 pub struct Organizer {
     pub selection: Option<Selection>,
     pub prefix: Entity<SearchInput>,
     pub first: Entity<SearchInput>,
     pub order: Order,
+    pub mode: Mode,
+    pub rule_suffix: Entity<SearchInput>,
+    pub rule_category: Category,
+    pub rule_preview: Option<Result<Vec<RuleRow>, String>>,
+    rule_value: String,
     pub pending: bool,
     pub result: Option<Result<Preview, String>>,
     #[cfg(target_os = "linux")]
@@ -63,6 +94,17 @@ impl Organizer {
             input.set_exact_line("1", cx);
             input
         });
+        let rule_suffix =
+            cx.new(|cx| SearchInput::with_path_placeholder(dark, "e.g. csv or .csv", cx));
+        cx.observe(&rule_suffix, |this, entity, cx| {
+            let value = entity.read(cx).query();
+            if this.organizer.rule_value != value {
+                value.clone_into(&mut this.organizer.rule_value);
+                this.organizer.clear_preview();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe(&prefix, |this, entity, cx| {
             let value = entity.read(cx).query();
             if this.organizer.prefix_value != value {
@@ -86,6 +128,11 @@ impl Organizer {
             prefix,
             first,
             order: Order::Name,
+            mode: Mode::Names,
+            rule_suffix,
+            rule_category: Category::Source,
+            rule_preview: None,
+            rule_value: String::new(),
             pending: false,
             result: None,
             #[cfg(target_os = "linux")]
@@ -99,6 +146,20 @@ impl Organizer {
                 crate::organizer_actions::Purpose::Rename,
                 cx,
             ),
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        if self.mode != mode {
+            self.mode = mode;
+            self.clear_preview();
+        }
+    }
+
+    pub fn set_rule_category(&mut self, category: Category) {
+        if self.rule_category != category {
+            self.rule_category = category;
+            self.clear_preview();
         }
     }
 
@@ -125,6 +186,7 @@ impl Organizer {
     pub fn clear_preview(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.result = None;
+        self.rule_preview = None;
         #[cfg(target_os = "linux")]
         {
             self.actions.review = None;
@@ -237,9 +299,39 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn preview_organizer_rule(&mut self, cx: &mut Context<Self>) {
+        let model = &mut self.organizer;
+        if self.page != Page::Organizer
+            || self.picker_open
+            || model.pending
+            || model.mode != Mode::Categories
+        {
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if model.actions.open || !model.actions.editable() {
+            return;
+        }
+        let Some(selection) = &model.selection else {
+            return;
+        };
+        let outcome = preview_rule(
+            &selection.files,
+            model.rule_suffix.read(cx).query(),
+            model.rule_category,
+        );
+        model.clear_preview();
+        model.rule_preview = Some(outcome);
+        cx.notify();
+    }
+
     pub fn preview_organizer_names(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.organizer;
-        if self.page != Page::Organizer || self.picker_open || model.pending {
+        if self.page != Page::Organizer
+            || self.picker_open
+            || model.pending
+            || model.mode != Mode::Names
+        {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -311,6 +403,28 @@ fn group_review_matches(report: &serde_json::Value, expected: &[(String, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rule_preview_preserves_exact_names_and_selection_order() {
+        let names = [
+            "گزارش.CSV",
+            "report.csv.tmp",
+            ".csv",
+            "report.csv",
+            "README",
+        ]
+        .map(str::to_owned);
+        let rows = preview_rule(&names, "csv", Category::Source).unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.name.as_str()).collect::<Vec<_>>(),
+            names.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            rows.iter().map(|row| row.hint.matched).collect::<Vec<_>>(),
+            [true, false, false, true, false]
+        );
+        assert!(preview_rule(&names, "*.csv", Category::Source).is_err());
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

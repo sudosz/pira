@@ -1606,6 +1606,71 @@ fn manual_hold_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     |this, _, _, cx| this.open_native_receipt(Purpose::Hold, false, cx), cx)))))
 }
 
+fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let model = &this.organizer;
+    let mut card = panel(p)
+        .child(heading("Category rule", p))
+        .child(label("Preview one final-extension rule for the selected filenames. No contents are read and nothing is moved or saved.", p.muted))
+        .child(label("File extension", p.dim))
+        .child(model.rule_suffix.clone())
+        .child(label("Proposed category", p.dim))
+        .child(div().flex().flex_wrap().gap_2().children([
+            Category::Document, Category::Image, Category::Video, Category::Audio, Category::Archive,
+            Category::Source, Category::Executable, Category::Temporary, Category::Other,
+         ].into_iter().enumerate().map(|(index, category)| action(
+            ("organizer-rule-category", index),
+            table_order::category_label(category), p, model.rule_category == category,
+            move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
+        ))))
+        .child(action("organizer-preview-rule", "Preview category rule", p, true,
+            |this, _, _, cx| this.preview_organizer_rule(cx), cx));
+    if let Some(result) = &model.rule_preview {
+        match result {
+            Err(error) => card = card.child(label(error.clone(), p.text)),
+            Ok(rows) => {
+                let matched = rows.iter().filter(|row| row.hint.matched).count();
+                card = card.child(label(
+                    format!("{matched} of {} match · based on names only", rows.len()),
+                    p.text,
+                ));
+                for row in rows {
+                    let default = table_order::category_label(row.hint.default);
+                    let proposed = table_order::category_label(row.hint.proposed);
+                    card =
+                        card.child(
+                            div()
+                                .border_t_1()
+                                .border_color(rgb(p.border))
+                                .pt_2()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().min_w(px(150.)).child(label(
+                                    typography::path_label(Path::new(&row.name)),
+                                    p.text,
+                                )))
+                                .child(
+                                    div()
+                                        .min_w(px(120.))
+                                        .child(label(format!("{default} → {proposed}"), p.text)),
+                                )
+                                .child(label(
+                                    if row.hint.matched {
+                                        "Matches rule"
+                                    } else {
+                                        "Keeps default"
+                                    },
+                                    p.muted,
+                                )),
+                        );
+                }
+            }
+        }
+    }
+    card
+}
+
 fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use pira_core::organize::{Order, Status};
     #[cfg(target_os = "linux")]
@@ -1693,6 +1758,40 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
             "Checking the selected files and occupied names…",
             p.muted,
         )));
+    }
+    if model.selection.is_some() {
+        use crate::organizer::Mode;
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action(
+                    "organizer-mode-names",
+                    "Numbered names",
+                    p,
+                    model.mode == Mode::Names,
+                    |this, _, _, cx| {
+                        this.organizer.set_mode(Mode::Names);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(action(
+                    "organizer-mode-rules",
+                    "Category rule",
+                    p,
+                    model.mode == Mode::Categories,
+                    |this, _, _, cx| {
+                        this.organizer.set_mode(Mode::Categories);
+                        cx.notify();
+                    },
+                    cx,
+                )),
+        );
+        if model.mode == Mode::Categories {
+            return body.child(category_rule_panel(this, p, cx));
+        }
     }
     if model.selection.is_some() {
         body = body.child(
