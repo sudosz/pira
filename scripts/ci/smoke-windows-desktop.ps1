@@ -167,3 +167,89 @@ try {
     }
     $process.Dispose()
 }
+
+# A separate positional-root workspace over two synthetic files. This checks
+# native Windows UIA sort controls without any personal path or content.
+$source = Join-Path $profile 'sort-fixture'
+if (Test-Path -LiteralPath $source) { throw 'Sort fixture already exists.' }
+[IO.Directory]::CreateDirectory($source) | Out-Null
+$large = Join-Path $source 'larger.txt'
+$small = Join-Path $source 'smaller.txt'
+[IO.File]::WriteAllBytes($large, [byte[]](1..16))
+[IO.File]::WriteAllBytes($small, [byte[]]@(42))
+$older = [DateTime]::SpecifyKind([DateTime]'2020-01-02T03:04:00', [DateTimeKind]::Utc)
+$newer = [DateTime]::SpecifyKind([DateTime]'2023-11-14T22:13:00', [DateTimeKind]::Utc)
+[IO.File]::SetLastWriteTimeUtc($large, $older)
+[IO.File]::SetLastWriteTimeUtc($small, $newer)
+$largeHash = (Get-FileHash -LiteralPath $large -Algorithm SHA256).Hash
+$smallHash = (Get-FileHash -LiteralPath $small -Algorithm SHA256).Hash
+$start.Arguments = '"' + $source + '"'
+$process = [Diagnostics.Process]::Start($start)
+$stdout = $process.StandardOutput.ReadToEndAsync()
+$stderr = $process.StandardError.ReadToEndAsync()
+function Find-SortOrder([System.Windows.Automation.AutomationElement] $Window) {
+    $nodes = $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    if ($nodes.Count -gt 2048) { throw 'Unexpectedly large sort UI tree.' }
+    foreach ($node in $nodes) {
+        if ($node.Current.ControlType -ne [System.Windows.Automation.ControlType]::Button) { continue }
+        $name = $node.Current.Name -replace '[\u2066\u2069]', ''
+        if ($name -ceq 'Select larger.txt' -or $name -ceq 'Select smaller.txt') {
+            $name.Substring(7)
+        }
+    }
+}
+function Wait-SortOrder([System.Windows.Automation.AutomationElement] $Window, [string] $Expected) {
+    $end = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        if ($process.HasExited) { throw 'Pira exited during Windows sort UI.' }
+        if ((@(Find-SortOrder $Window) -join '|') -ceq $Expected) { return }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $end)
+    throw 'Actual synthetic file row order did not match the selected sort.'
+}
+try {
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        if ($process.HasExited) { throw 'Sort workspace exited before mapping.' }
+        $process.Refresh()
+        $handle = $process.MainWindowHandle
+        if ($handle -ne [IntPtr]::Zero) { break }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($handle -eq [IntPtr]::Zero) { throw 'Sort workspace did not map.' }
+    $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+    if ($window.Current.ProcessId -ne $process.Id) { throw 'Unexpected sort workspace process.' }
+    Invoke-Button $window 'Files'
+    $null = Wait-Button $window 'Sort by LOGICAL SIZE: descending'
+    Wait-SortOrder $window 'larger.txt|smaller.txt'
+    Invoke-Button $window 'Sort by LOGICAL SIZE: descending'
+    $null = Wait-Button $window 'Sort by LOGICAL SIZE: ascending'
+    Wait-SortOrder $window 'smaller.txt|larger.txt'
+    Write-Output 'Windows desktop file sorting UI: PASS (actual two-file size order via named UIA Invoke).'
+    if (Find-Button $window 'Sort by MODIFIED: not sorted') {
+        Invoke-Button $window 'Sort by MODIFIED: not sorted'
+        $null = Wait-Button $window 'Sort by MODIFIED: descending'
+        Wait-SortOrder $window 'smaller.txt|larger.txt'
+        Invoke-Button $window 'Sort by MODIFIED: descending'
+        $null = Wait-Button $window 'Sort by MODIFIED: ascending'
+        Wait-SortOrder $window 'larger.txt|smaller.txt'
+        Write-Output 'Windows desktop modified sorting: PASS (actual indexed timestamp order via UIA).'
+    } else {
+        Write-Output 'Windows desktop modified sorting: NOT TESTED (optional wide-layout header not exposed).'
+    }
+    if ((Get-FileHash -LiteralPath $large -Algorithm SHA256).Hash -cne $largeHash -or
+        (Get-FileHash -LiteralPath $small -Algorithm SHA256).Hash -cne $smallHash -or
+        (Get-Item -LiteralPath $large).LastWriteTimeUtc -ne $older -or
+        (Get-Item -LiteralPath $small).LastWriteTimeUtc -ne $newer) {
+        throw 'Sorting changed synthetic file content or modification time.'
+    }
+} finally {
+    if (!$process.HasExited) {
+        if (!$process.CloseMainWindow() -or !$process.WaitForExit(3000)) {
+            $process.Kill()
+            $process.WaitForExit(3000) | Out-Null
+        }
+    }
+    $process.Dispose()
+}
