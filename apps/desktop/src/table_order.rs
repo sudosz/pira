@@ -220,6 +220,13 @@ mod tests {
             sort_files(&rows, FileColumn::Modified, Direction::Descending),
             [2, 0, 1]
         );
+        rows[0].modified_secs = Some(20);
+        for direction in [Direction::Ascending, Direction::Descending] {
+            assert_eq!(
+                sort_files(&rows, FileColumn::Modified, direction),
+                [2, 0, 1]
+            );
+        }
     }
 
     #[test]

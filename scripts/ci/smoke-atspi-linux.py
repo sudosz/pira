@@ -824,6 +824,19 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     send_key("Return")
     wait(lambda: find("Sort by MODIFIED: ascending"), "oldest-first state")
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "oldest-first indexed rows")
+    xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                          "--pid", str(pid), "--name", "^Pira$"],
+                         capture_output=True, text=True, check=True, timeout=5).stdout.split()
+    assert len(xid) == 1, "Expected one private sort test window"
+    subprocess.run(["xdotool", "windowsize", "--sync", xid[0], "880", "550"], check=True, timeout=5)
+    wait(lambda: find("Sort by MODIFIED: ascending"), "active modified sort stays visible in compact window")
+    click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "switch to size sort at compact width"))
+    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "size sort active")
+    wait(lambda: not find("Sort by MODIFIED: not sorted"), "inactive modified column hidden at compact width")
+    subprocess.run(["xdotool", "windowsize", "--sync", xid[0], "1160", "800"], check=True, timeout=5)
+    wait(lambda: find("Sort by MODIFIED: not sorted"), "modified column returns at wide width")
+    assert (stage / "fixture" / "read-only.txt").stat().st_mtime_ns == 1000000000 * 10**9
+    assert (stage / "fixture" / "small-sort.txt").stat().st_mtime_ns == 1700000000 * 10**9
     click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
     dialog = wait(lambda: find("Go to section"), "the Go to dialog")
     click(wait(lambda: find("Overview", under=dialog), "Overview inside the Go to dialog"))
