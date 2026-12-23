@@ -17,8 +17,10 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, timeout=8, **kwargs)
 
 
-SNAPSHOT = "a" * 64
-LIST = [{"id": SNAPSHOT, "time": "2026-01-02T03:04:05Z"}]
+SELECTED = "a" * 64
+SNAPSHOT = "b" * 64
+LIST = [{"id": SELECTED, "time": "2026-01-02T03:04:05Z"},
+        {"id": SNAPSHOT, "time": "2026-01-03T03:04:05Z"}]
 
 
 def node(name, path, kind, size=None):
@@ -55,23 +57,33 @@ def setup(root):
     (root / 'provider.json').write_text(json.dumps(provider(), ensure_ascii=False))
     shim = root / 'bin/restic'
     shim.write_text('''#!/usr/bin/python3
-import json, sys
+import json, sys, time
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
-snapshot = "a" * 64
+selected = "a" * 64
+snapshot = "b" * 64
 base = ['--no-cache', '--quiet', '--json', '--repo', str(root / 'repo'),
         '--password-file', str(root / 'password')]
 args = sys.argv[1:]
 with (root / 'calls.jsonl').open('a') as out:
     print(json.dumps(args), file=out)
 if args == base + ['snapshots']:
-    print(json.dumps([{"id": snapshot, "time": "2026-01-02T03:04:05Z"}]))
+    print(json.dumps([{"id": selected, "time": "2026-01-02T03:04:05Z"},
+                      {"id": snapshot, "time": "2026-01-03T03:04:05Z"}]))
     sys.exit(0)
 if len(args) != len(base)+5 or args[:len(base)] != base or args[len(base):-1] != ['--no-lock', 'ls', '--', snapshot]:
     sys.exit(99)
 data = json.loads((root / 'provider.json').read_text())
 if args[-1] not in data:
     sys.exit(99)
+if (root / 'delay-once').exists():
+    (root / 'delay-once').unlink()
+    (root / 'delay-started').touch()
+    deadline = time.monotonic() + 12
+    while not (root / 'release-delay').exists() and time.monotonic() < deadline:
+        time.sleep(.05)
+    if not (root / 'release-delay').exists():
+        sys.exit(99)
 print(json.dumps({"struct_type":"snapshot","id":snapshot}))
 for row in data[args[-1]]:
     print(json.dumps(row, ensure_ascii=False))
@@ -143,8 +155,9 @@ def drive(binary, root):
             def is_button(node):
                 return node.get_role() == Atspi.Role.PUSH_BUTTON
 
-            def buttons(name):
-                return [n for n in tree(appnode()) if n.get_name() == name and is_button(n)]
+            def buttons(name, description=None):
+                return [n for n in tree(appnode()) if n.get_name() == name and is_button(n)
+                        and (description is None or n.get_description() == description)]
 
             wait(appnode, 'Missing accessible desktop')
             def mapped_window():
@@ -158,9 +171,9 @@ def drive(binary, root):
                             window, capture_output=True, text=True).stdout.splitlines() if '=' in line)
             width, height = int(geometry['WIDTH']), int(geometry['HEIGHT'])
 
-            def click(name):
+            def click(name, description=None):
                 def unique():
-                    nodes = buttons(name)
+                    nodes = buttons(name, description)
                     return nodes[0].get_component_iface().get_extents(Atspi.CoordType.SCREEN) if len(nodes) == 1 else None
                 rect = wait(unique, f'Missing button {name!r}')
                 for _ in range(36):
@@ -209,8 +222,12 @@ def drive(binary, root):
             browse_name = 'Browse snapshot: ' + SNAPSHOT
             wait(lambda: buttons(browse_name), 'Missing exact snapshot row action')
             exact_calls()
-            click('Select snapshot')
-            wait(lambda: buttons('Selected'), 'Explicit restore selection missing')
+            click('Select snapshot', 'Snapshot: ' + SELECTED)
+            def independent_selection():
+                return (len(buttons('Selected')) == 1
+                        and len(buttons('Selected', 'Snapshot: ' + SELECTED)) == 1
+                        and len(buttons('Select snapshot', 'Snapshot: ' + SNAPSHOT)) == 1)
+            wait(independent_selection, 'Snapshot A alone selected for restore')
             exact_calls()
             click(browse_name)
             list_one('/')
@@ -256,7 +273,21 @@ def drive(binary, root):
             click('Back to snapshots')
             wait(lambda: buttons(browse_name) and not named('Snapshot folder: /'), 'Snapshot list not retained')
             wait(lambda: focused(browse_name), 'Focus did not return to original snapshot row')
-            wait(lambda: buttons('Selected'), 'Browsing changed the independent restore selection')
+            wait(independent_selection, 'Browsing B changed the independent selected snapshot A')
+            exact_calls()
+            # Delay the next synthetic B request, close while busy, then
+            # release only this fixture. A late result must never reopen it.
+            (root / 'delay-once').touch()
+            click(browse_name)
+            list_one('/')
+            wait(lambda: (root / 'delay-started').is_file() and named('Reading snapshot folder: /'),
+                 'Synthetic B request did not reach the controlled barrier')
+            click('Back to snapshots')
+            assert not named('Reading snapshot folder: /')
+            (root / 'release-delay').touch()
+            wait(lambda: buttons(browse_name) and independent_selection(),
+                 'Late reply did not restore the independent snapshot list')
+            assert not named('Snapshot folder: /')
             exact_calls()
             click('Overview')
             click('Backups')
@@ -268,7 +299,8 @@ def drive(binary, root):
             assert (root / 'password').read_text() == 'synthetic only\n'
             print('Native snapshot browser: exact explicit root/folder/Back/Up/refresh/retry calls, '
                   'local pages, inert link and Persian file labels, empty and error state, '
-                  'focus and list restoration; synthetic repo unchanged.')
+                  'focus and list restoration; snapshot A stays selected while browsing B, '
+                  'busy close ignores late reply; synthetic repo unchanged.')
         except BaseException:
             log.seek(0)
             print(log.read()[-2000:], file=sys.stderr)

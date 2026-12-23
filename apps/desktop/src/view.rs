@@ -2837,6 +2837,7 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         {
             let selected = model.selected.as_deref() == Some(&snapshot.id);
             let id = snapshot.id.clone();
+            let selection_description = format!("Snapshot: {id}");
             let browse_id = snapshot.id.clone();
             listing = listing.child(
                 div()
@@ -2876,27 +2877,30 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                                     )
                                     .track_focus(&model.browse_row_focus[index % PAGE_SIZE]),
                                 )
-                                .child(action(
-                                    ("backup-snapshot", index),
-                                    if selected {
-                                        "Selected"
-                                    } else {
-                                        "Select snapshot"
-                                    },
-                                    p,
-                                    selected,
-                                    move |this, _, _, cx| {
-                                        if this.saved_backup.browser.is_none()
-                                            && this.saved_backup.busy.is_none()
-                                        {
-                                            this.saved_backup.selected = Some(id.clone());
-                                            this.saved_backup.notice = None;
-                                            this.saved_backup.verified = None;
-                                            cx.notify();
-                                        }
-                                    },
-                                    cx,
-                                )),
+                                .child(
+                                    action(
+                                        ("backup-snapshot", index),
+                                        if selected {
+                                            "Selected"
+                                        } else {
+                                            "Select snapshot"
+                                        },
+                                        p,
+                                        selected,
+                                        move |this, _, _, cx| {
+                                            if this.saved_backup.browser.is_none()
+                                                && this.saved_backup.busy.is_none()
+                                            {
+                                                this.saved_backup.selected = Some(id.clone());
+                                                this.saved_backup.notice = None;
+                                                this.saved_backup.verified = None;
+                                                cx.notify();
+                                            }
+                                        },
+                                        cx,
+                                    )
+                                    .aria_description(selection_description),
+                                ),
                         )
                     }),
             );
