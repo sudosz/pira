@@ -517,8 +517,28 @@ pub(super) fn coverage_details(
 }
 
 pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {
-    let reasons = scan_reasons(scan);
-    (!reasons.is_empty()).then(|| format!("Partial scan · {}  ›", reasons.join(" · ")))
+    if scan_reasons(scan).is_empty() {
+        return None;
+    }
+    let mut summary = "Partial scan".to_owned();
+    if scan.error_count > 0 {
+        summary.push_str(&format!(
+            " · {} read {}",
+            scan.error_count,
+            if scan.error_count == 1 {
+                "issue"
+            } else {
+                "issues"
+            }
+        ));
+    }
+    if scan.cancelled {
+        summary.push_str(" · stopped");
+    } else if scan.truncated {
+        summary.push_str(" · limit reached");
+    }
+    summary.push_str("  ›");
+    Some(summary)
 }
 
 #[cfg(test)]

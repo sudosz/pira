@@ -64,8 +64,12 @@ Open **⋮** on an Overview **Largest files** row to open the same **Properties*
 dialog used in Files, copy the exact path when representable as text, or show the
 file in your system file manager. On Linux, **Preview text** reads a supported
 small UTF-8 file only after you request it. Preview does not run markup or open
-an external app. Overview keeps the partial-scan warning visible and lets you
-expand the error paths near the bottom.
+an external app. Overview keeps the partial-scan warning visible in its status bar. Select it
+to open grouped causes above the results, expand a group, or copy the exact
+reported path when it is representable as text. The scanner retains at most
+32 path samples per cause and reports how many additional issues have no retained
+path. Folder sizes show their percentage of the entire indexed logical scan,
+even when drilling into a subfolder; unknown or unreadable bytes are not counted.
 
 On Linux, **Review move to Trash…** checks one selected file before offering a
 separate confirmation. It requires a supported local file and an existing
@@ -865,6 +869,6 @@ built-in behavior.
 ## What the results mean
 
 - **Logical size** is how long a file appears to be. If allocation is available, Pira shows it separately. Neither number is a promise about space you can reclaim.
-- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Expand the coverage details in Overview for grouped error counts and a bounded sample of paths relative to the scanned folder. Files flags incomplete results separately from device health. This is not an ACL audit; scans do not follow symbolic links by default.
+- **Incomplete scans** can miss files, for example when permissions deny access. Do not treat them as a complete inventory. Select the partial-scan status in Overview for grouped cause counts and bounded path samples; copy an exact reported path when available. Files flags incomplete results separately from device health. This is not an ACL audit; scans do not follow symbolic links by default.
 - **Compare** checks paths and sizes. An equal size does not prove equal contents. Inventory snapshots are metadata, not backups.
 - **[Cleanup suggestions](cleanup-design.md)** are previews. Local verified copy does not overwrite an existing destination; the separate Linux Cargo quarantine (desktop Cleanup and CLI) moves one top-level Cargo debug `.d` artifact after explicit review. It does not reclaim space. Save the receipt to restore the file in the same project after reopening. Restore will not overwrite a replacement.

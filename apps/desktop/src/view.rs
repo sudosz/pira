@@ -1084,6 +1084,12 @@ fn folder_usage(
         list = list.child(
             div()
                 .id(("folder-usage", index))
+                .role(Role::Button)
+                .aria_label(format!(
+                    "View files in {caption}; {} indexed; {} of indexed scan",
+                    human_bytes(size.bytes),
+                    crate::folders::indexed_share(size.bytes, scan_total)
+                ))
                 .tab_index(0)
                 .flex()
                 .items_center()
