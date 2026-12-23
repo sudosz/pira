@@ -165,6 +165,15 @@ fn not_cancelled(cancel: &AtomicBool) -> io::Result<()> {
     Ok(())
 }
 
+/// Measured rows staged during this refresh. They are not yet committed, and
+/// neither the file count nor logical bytes is a completion estimate.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RefreshProgress {
+    pub files_staged: usize,
+    pub logical_bytes: u64,
+    pub committing: bool,
+}
+
 pub fn refresh(
     store: &Path,
     root: &Path,
@@ -172,12 +181,26 @@ pub fn refresh(
     accept_partial: bool,
     cancel: &AtomicBool,
 ) -> io::Result<Summary> {
+    refresh_with_progress(store, root, options, accept_partial, cancel, |_| {})
+}
+
+pub fn refresh_with_progress(
+    store: &Path,
+    root: &Path,
+    options: &ScanOptions,
+    accept_partial: bool,
+    cancel: &AtomicBool,
+    mut observe: impl FnMut(RefreshProgress),
+) -> io::Result<Summary> {
     not_cancelled(cancel)?;
+    let mut progress = RefreshProgress::default();
+    observe(progress);
     let (root, store, path) = database_path(store, root)?;
     let mut exclusions = options.exclude_directories.clone();
     if let Ok(nested) = store.strip_prefix(&root) {
         exclusions.push(nested.to_owned());
     }
+    not_cancelled(cancel)?;
     // Stage only metadata rows inside the transaction as they are discovered.
     // Any cancellation, malformed path, sink error or incomplete scan refusal
     // rolls the transaction back, including the deletion of the previous rows.
@@ -214,6 +237,11 @@ pub fn refresh(
                         bytes.to_be_bytes().as_slice()
                     ])
                     .map_err(database_error)?;
+                progress.files_staged += 1;
+                progress.logical_bytes = progress.logical_bytes.saturating_add(bytes);
+                if progress.files_staged == 1 || progress.files_staged.is_multiple_of(64) {
+                    observe(progress);
+                }
                 Ok(())
             },
         )?
@@ -252,6 +280,9 @@ pub fn refresh(
         ],
     )
     .map_err(database_error)?;
+    not_cancelled(cancel)?;
+    progress.committing = true;
+    observe(progress);
     not_cancelled(cancel)?;
     tx.commit().map_err(database_error)?;
     Ok(summary)
@@ -443,6 +474,68 @@ mod tests {
         assert!(search(&store, root, "", None, 0).is_err());
         cancel.store(true, Ordering::Relaxed);
         assert!(refresh(&store, root, &normal, false, &cancel).is_err());
+    }
+
+    #[test]
+    fn measured_progress_and_mid_refresh_cancellation_preserve_the_previous_index() {
+        let (root, store) = fixture();
+        let root = root.path();
+        let cancel = AtomicBool::new(false);
+        let options = ScanOptions::default();
+        fs::write(root.join("original.txt"), b"old").unwrap();
+        refresh(&store, root, &options, false, &cancel).unwrap();
+        for n in 0..130 {
+            fs::write(root.join(format!("new-{n}.txt")), b"new").unwrap();
+        }
+        let mut seen = Vec::new();
+        assert_eq!(
+            refresh_with_progress(&store, root, &options, false, &cancel, |progress| {
+                seen.push(progress);
+                if progress.files_staged == 64 && !progress.committing {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+            .unwrap_err()
+            .kind(),
+            io::ErrorKind::Interrupted,
+        );
+        assert_eq!(seen[0], RefreshProgress::default());
+        assert_eq!(seen.last().unwrap().files_staged, 64);
+        assert_eq!(seen.last().unwrap().logical_bytes, 192);
+        assert!(seen.iter().all(|p| !p.committing));
+        let unchanged = search(&store, root, "", None, 50).unwrap();
+        assert_eq!(unchanged.summary.entries, 1);
+        assert_eq!(unchanged.matches[0].relative_path, "original.txt");
+
+        cancel.store(false, Ordering::Relaxed);
+        let mut seen = Vec::new();
+        let summary = refresh_with_progress(&store, root, &options, false, &cancel, |p| {
+            seen.push(p);
+        })
+        .unwrap();
+        assert_eq!(summary.entries, 131);
+        assert_eq!(seen.last().unwrap().files_staged, 131);
+        assert_eq!(seen.last().unwrap().logical_bytes, 393);
+        assert!(seen.last().unwrap().committing);
+        assert!(
+            seen.windows(2)
+                .all(|p| p[0].files_staged < p[1].files_staged)
+        );
+
+        // A cancellation requested at the commit boundary still rolls back.
+        fs::write(root.join("late.txt"), b"late").unwrap();
+        assert!(
+            refresh_with_progress(&store, root, &options, false, &cancel, |p| {
+                if p.committing {
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(
+            search(&store, root, "", None, 50).unwrap().summary.entries,
+            131
+        );
     }
 
     #[test]

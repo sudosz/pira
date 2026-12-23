@@ -3060,20 +3060,52 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         p.muted,
     ));
     if let Some(cancel) = &model.refreshing {
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            refresh = refresh.child(label("Cancelling…", p.muted));
+        let stopping = cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let progress = model
+            .refresh_activity
+            .as_ref()
+            .map(|active| active.progress)
+            .unwrap_or_default();
+        let phase = if stopping {
+            "Cancelling refresh…"
+        } else if progress.committing {
+            "Saving completed index…"
         } else {
-            refresh = refresh
-                .child(label("Scanning selected folder…", p.muted))
-                .child(action(
+            "Scanning selected folder…"
+        };
+        let counts = format!(
+            "{} {} found · {}",
+            progress.files_staged,
+            if progress.files_staged == 1 {
+                "file"
+            } else {
+                "files"
+            },
+            human_bytes(progress.logical_bytes),
+        );
+        refresh = refresh
+            .child(
+                label(phase, p.text)
+                    .id("catalog-refresh-phase")
+                    .role(Role::Status)
+                    .aria_label(phase),
+            )
+            .child(
+                label(counts.clone(), p.muted)
+                    .id("catalog-refresh-counts")
+                    .role(Role::Group)
+                    .aria_label(counts),
+            )
+            .when(!stopping && !progress.committing, |row| {
+                row.child(action(
                     "catalog-refresh-stop",
                     "Cancel refresh",
                     p,
                     false,
                     |this, _, _, cx| this.stop_catalog_refresh(cx),
                     cx,
-                ));
-        }
+                ))
+            });
     } else if ready && model.refresh_confirm {
         refresh = refresh
             .child(label(

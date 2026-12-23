@@ -158,6 +158,7 @@ pub struct SavedCatalog {
     pub pending: bool,
     pub refresh_confirm: bool,
     pub refreshing: Option<Arc<AtomicBool>>,
+    pub refresh_activity: Option<CatalogRefreshActivity>,
     pub refresh_result: Option<Result<catalog::Summary, String>>,
     pub result: Option<Result<(PathBuf, catalog::Results), String>>,
 }
@@ -180,12 +181,17 @@ impl SavedCatalog {
         self.store_review = None;
     }
 }
+pub struct CatalogRefreshActivity {
+    pub progress: catalog::RefreshProgress,
+    latest: Arc<Mutex<catalog::RefreshProgress>>,
+}
 fn refresh_selected_catalog(
     store: &Path,
     root: &Path,
     cancel: &AtomicBool,
+    observe: impl FnMut(catalog::RefreshProgress),
 ) -> std::io::Result<catalog::Summary> {
-    catalog::refresh(store, root, &ScanOptions::default(), false, cancel)
+    catalog::refresh_with_progress(store, root, &ScanOptions::default(), false, cancel, observe)
 }
 
 pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
@@ -432,6 +438,7 @@ impl Workspace {
                 pending: false,
                 refresh_confirm: false,
                 refreshing: None,
+                refresh_activity: None,
                 refresh_result: None,
                 result: None,
             },
@@ -682,6 +689,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn sample_catalog_activity(
+        latest: Arc<Mutex<catalog::RefreshProgress>>,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx
+            .background_executor()
+            .timer(std::time::Duration::from_millis(180));
+        cx.spawn(async move |weak, cx| {
+            timer.await;
+            let _ = weak.update(cx, |this, cx| {
+                let Some(active) = this.saved_catalog.refresh_activity.as_mut() else {
+                    return;
+                };
+                if !Arc::ptr_eq(&active.latest, &latest) {
+                    return;
+                }
+                if let Ok(progress) = latest.try_lock()
+                    && active.progress != *progress
+                {
+                    active.progress = *progress;
+                    cx.notify();
+                }
+                Self::sample_catalog_activity(latest, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn start_catalog_refresh(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_catalog;
         if !model.refresh_confirm
@@ -700,8 +735,19 @@ impl Workspace {
         model.refresh_confirm = false;
         model.refresh_result = None;
         model.refreshing = Some(cancel.clone());
+        let latest = Arc::new(Mutex::new(catalog::RefreshProgress::default()));
+        model.refresh_activity = Some(CatalogRefreshActivity {
+            progress: catalog::RefreshProgress::default(),
+            latest: Arc::clone(&latest),
+        });
+        Self::sample_catalog_activity(Arc::clone(&latest), cx);
         let job = cx.background_spawn(async move {
-            refresh_selected_catalog(&store, &root, &cancel).map_err(|err| {
+            refresh_selected_catalog(&store, &root, &cancel, |progress| {
+                if let Ok(mut latest) = latest.lock() {
+                    *latest = progress;
+                }
+            })
+            .map_err(|err| {
                 if err.kind() == std::io::ErrorKind::Interrupted {
                     "Refresh cancelled. The previous catalog was not replaced.".into()
                 } else {
@@ -714,6 +760,7 @@ impl Workspace {
             let _ = weak.update(cx, |this, cx| {
                 let model = &mut this.saved_catalog;
                 model.refreshing = None;
+                model.refresh_activity = None;
                 if outcome.is_ok() {
                     model.result = None;
                     #[cfg(target_os = "linux")]
@@ -1778,12 +1825,12 @@ mod catalog_view_tests {
         builder.create(&store).unwrap();
         std::fs::write(root.join("original.txt"), b"old").unwrap();
         let cancel = AtomicBool::new(false);
-        let first = refresh_selected_catalog(&store, &root, &cancel).unwrap();
+        let first = refresh_selected_catalog(&store, &root, &cancel, |_| {}).unwrap();
         assert_eq!(first.entries, 1);
         std::fs::write(root.join("new.txt"), b"new").unwrap();
         cancel.store(true, Ordering::Relaxed);
         assert_eq!(
-            refresh_selected_catalog(&store, &root, &cancel)
+            refresh_selected_catalog(&store, &root, &cancel, |_| {})
                 .unwrap_err()
                 .kind(),
             std::io::ErrorKind::Interrupted

@@ -740,8 +740,9 @@ access: the folder inherits its permissions, and Pira does not verify the ACL.
 
 Search, filter and copy original paths from a saved snapshot without rescanning.
 To build or rebuild the index, separately choose **Review refresh**, then **Scan
-and save index**. Cancel stops the refresh when possible; incomplete scans do not
-replace the previous catalog. A store inside the indexed folder is excluded from
+and save index**. While it runs, the progress display shows actual files and
+logical bytes found, not an estimated percentage. Cancel stops the refresh when
+possible; cancelled or incomplete scans do not replace the previous catalog. A store inside the indexed folder is excluded from
 its own index.
 
 
