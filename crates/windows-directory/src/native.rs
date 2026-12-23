@@ -8,7 +8,7 @@ use std::{
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
     Storage::FileSystem::{
-        CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+        CreateFileW, FILE_ATTRIBUTE_TAG_INFO, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
         FILE_SHARE_WRITE, FILE_TYPE_DISK, FileAttributeTagInfo, FileIdBothDirectoryInfo,
         FileIdBothDirectoryRestartInfo, GetDriveTypeW, GetFileInformationByHandleEx, GetFileType,
@@ -18,9 +18,6 @@ use windows_sys::Win32::{
 };
 
 const BUFFER_BYTES: usize = 64 * 1024;
-// Only known ordinary directory attributes; all provider/reparse/offline
-// and unknown attributes fail closed. Matches the core record policy.
-const ORDINARY: u32 = 0x1 | 0x2 | 0x10 | 0x20 | 0x80 | 0x100 | 0x200 | 0x800 | 0x2000;
 
 fn refused(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::Unsupported, message)
@@ -162,12 +159,13 @@ impl VolumeRoot {
         {
             return Err(io::Error::last_os_error());
         }
-        if attrs.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
-            || attrs.FileAttributes & !ORDINARY != 0
-            || attrs.ReparseTag != 0
-        {
-            return Err(refused(
-                "Selected root is not an ordinary non-reparse directory",
+        if !super::root_attributes_allowed(attrs.FileAttributes, attrs.ReparseTag) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "Selected root is not an ordinary non-reparse directory (attrs=0x{:08x}, tag=0x{:08x})",
+                    attrs.FileAttributes, attrs.ReparseTag
+                ),
             ));
         }
         let mut path = [0u16; 64];

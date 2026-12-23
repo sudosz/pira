@@ -86,6 +86,9 @@ def main():
         code = re.search(rb"(?:os error |code: )(\d{1,10})", proc.stderr)
         if code:
             reason += f"; OS code {code.group(1).decode('ascii')}"
+        mask = re.search(rb"attrs=0x[0-9a-f]{8}, tag=0x[0-9a-f]{8}", proc.stderr)
+        if mask:
+            reason += "; " + mask.group(0).decode("ascii")
         raise SystemExit(f"native Windows root provider failed (exit {proc.returncode}; {reason})")
     try:
         count = validate(json.loads(proc.stdout), drive, witness)
