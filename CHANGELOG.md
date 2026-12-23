@@ -13,7 +13,7 @@
 
 ### Review and move files
 
-- Linux Properties can inspect bounded ZIP32 central metadata on explicit request, with exact declared member names/sizes and warnings. Properties does not read or extract member data. The Linux CLI can separately review local headers and verify one supported member’s CRC32 and exact decoded size after explicit approval, without extraction or archive writes.
+- Linux Properties can inspect bounded ZIP32 central metadata on explicit request, with exact declared member names/sizes and warnings. Initial inspection does not read member data. Properties and the Linux CLI can separately review local headers and verify one supported member’s CRC32 and exact decoded size after explicit approval, without extraction or archive writes.
 
 - Cleanup explains why each file matched and leaves candidates unselected. A Vite prebundle suggestion requires exact project and optimizer markers from the existing scan; it does not read marker contents or remove files. Cargo checks are reused within a scan. Linux Cleanup can quarantine one reviewed Cargo debug dep-info file and recover it from a receipt without replacing an existing file or claiming reclaimed space. New holds are refused in recognized browser, Trash, and recovery folders.
 - Review duplicate fingerprints, select visible candidates together, and copy a byte-check report without modifying files. Results distinguish cancellation from incomplete scans, and all groups and paths are scrollable.
