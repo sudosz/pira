@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Verify explicit Linux Apps inventory using only two synthetic XDG roots."""
+import argparse
+import ctypes
+import hashlib
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+
+IN_ACCESS = 0x00000001
+IN_OPEN = 0x00000020
+IN_MODIFY = 0x00000002
+IN_ATTRIB = 0x00000004
+IN_DELETE_SELF = 0x00000400
+IN_MOVE_SELF = 0x00000800
+IN_Q_OVERFLOW = 0x00004000
+WATCH_MASK = IN_ACCESS | IN_OPEN | IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF
+READ_MASK = IN_ACCESS | IN_OPEN
+EVENT = struct.Struct("iIII")
+
+
+def payloads(stage):
+    sentinel = stage / "launcher-executed"
+    return {
+        stage / "data/applications/same.desktop":
+            ("[Desktop Entry]\nType=Application\nName=گزارش\n"
+             f"Exec=/usr/bin/touch {sentinel}\nIcon=/dev/zero\nTryExec=/dev/zero\n").encode(),
+        stage / "shared/applications/same.desktop":
+            b"[Desktop Entry]\nType=Application\nName=Shared duplicate\nExec=not-run\nHidden=true\n",
+        stage / "shared/applications/aux.desktop":
+            b"[Desktop Entry]\nType=Application\nName=Auxiliary\nDBusActivatable=true\nNoDisplay=true\n",
+        stage / "shared/applications/bad.desktop":
+            b"[Desktop Entry]\nType=Application\nName=Malformed\nName=Duplicate\nExec=not-run\n",
+        stage / "shared/applications/nested/not-seen.desktop":
+            b"[Desktop Entry]\nType=Application\nName=Nested must not be read\nExec=not-run\n",
+        stage / "private-decoy.desktop":
+            b"[Desktop Entry]\nType=Application\nName=Linked must not be read\nExec=not-run\n",
+    }
+
+
+def create_fixture(stage):
+    for relative in ("data/applications", "shared/applications/nested"):
+        (stage / relative).mkdir(mode=0o700, parents=True, exist_ok=True)
+    for path, data in payloads(stage).items():
+        path.write_bytes(data)
+    (stage / "shared/applications/linked.desktop").symlink_to(stage / "private-decoy.desktop")
+
+
+def stamp(path):
+    info = path.lstat()
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+            info.st_atime_ns, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def check_fixture(stage, before=None, final=False):
+    assert not (stage / "launcher-executed").exists(), "Pira executed a launcher"
+    data_root = stage / "data/applications"
+    shared_root = stage / "shared/applications"
+    assert {p.name for p in data_root.iterdir()} == {"same.desktop"}
+    assert {p.name for p in shared_root.iterdir()} == {
+        "same.desktop", "aux.desktop", "bad.desktop", "nested", "linked.desktop"}
+    assert {p.name for p in (shared_root / "nested").iterdir()} == {"not-seen.desktop"}
+    assert (shared_root / "linked.desktop").is_symlink()
+    assert (shared_root / "linked.desktop").readlink() == stage / "private-decoy.desktop"
+    result = {}
+    for path, data in payloads(stage).items():
+        info = path.lstat()
+        assert stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+        if before is None:
+            assert path.read_bytes() == data
+            os.utime(path, ns=(978307200000000000, info.st_mtime_ns))
+            result[path] = stamp(path), hashlib.sha256(data).hexdigest()
+        else:
+            assert stamp(path) == before[path][0], f"Descriptor metadata changed: {path.name}"
+            if final:
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == before[path][1]
+    return result
+
+
+class Reads:
+    """Observe file-opening reads in our private fixture, not other processes/files."""
+    def __init__(self, paths):
+        self.libc = ctypes.CDLL(None, use_errno=True)
+        self.fd = self.libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        self.paths = {}
+        try:
+            for path in paths:
+                wd = self.libc.inotify_add_watch(self.fd, os.fsencode(path), WATCH_MASK)
+                if wd < 0:
+                    raise OSError(ctypes.get_errno(), "inotify_add_watch")
+                self.paths[wd] = path
+        except BaseException:
+            os.close(self.fd)
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        os.close(self.fd)
+
+    def drain(self):
+        result = set()
+        while True:
+            try:
+                data = os.read(self.fd, 65536)
+            except BlockingIOError:
+                break
+            offset = 0
+            while offset < len(data):
+                wd, mask, _, name_length = EVENT.unpack_from(data, offset)
+                offset += EVENT.size + name_length
+                assert not mask & IN_Q_OVERFLOW, "Fixture event queue overflowed"
+                assert wd in self.paths, "Unexpected or invalidated fixture watch"
+                assert not mask & (IN_MODIFY | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF), (
+                    f"Pira changed a watched descriptor: {self.paths[wd]}")
+                if mask & READ_MASK:
+                    result.add(self.paths[wd])
+        return result
+
+
+def run(*args, **kwargs):
+    return subprocess.run(args, check=True, timeout=8, **kwargs)
+
+
+def drive(binary, stage):
+    if (os.environ.get("PIRA_TEST_APP_INVENTORY_ROOT") != str(stage)
+            or os.environ.get("HOME") != str(stage / "home")
+            or os.environ.get("XDG_CONFIG_HOME") != str(stage / "config")
+            or os.environ.get("XDG_DATA_HOME") != str(stage / "data")
+            or os.environ.get("XDG_RUNTIME_DIR") != str(stage / "runtime")
+            or not re.fullmatch(r":\d+(?:\.\d+)?", os.environ.get("DISPLAY", ""))
+            or not os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+            or os.environ.get("WAYLAND_DISPLAY")):
+        raise RuntimeError("Apps smoke requires its isolated X11/D-Bus session")
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+
+    info = stage.lstat()
+    assert stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+    assert stat.S_IMODE(info.st_mode) == 0o700
+    before = check_fixture(stage)
+    direct = {p for p in before if p.parent in
+              (stage / "data/applications", stage / "shared/applications")}
+    run("gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
+        "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+        "org.a11y.Status", "IsEnabled", "<true>")
+    Atspi.set_timeout(2000, 2000)
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    # Only the app receives the restricted XDG shared data roots. The private
+    # D-Bus session itself needs distro service metadata to provide AT-SPI.
+    app_env = os.environ.copy()
+    app_env["XDG_DATA_HOME"] = str(stage / "data")
+    app_env["XDG_DATA_DIRS"] = str(stage / "shared")
+    with Reads(before) as reads, (stage / "app.log").open("w+") as log:
+        app = subprocess.Popen([str(binary)], env=app_env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            def wait(fn, description):
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    if app.poll() is not None:
+                        raise RuntimeError("Pira exited during Apps smoke")
+                    try:
+                        if value := fn():
+                            return value
+                    except (GLib.Error, FileNotFoundError):
+                        pass
+                    time.sleep(.15)
+                raise RuntimeError("Missing " + description)
+
+            def appnode():
+                for index in range(desktop.get_child_count()):
+                    n = desktop.get_child_at_index(index)
+                    if n and n.get_process_id() == app.pid:
+                        return n
+                return None
+
+            def tree(node, depth=0):
+                if node is None or depth >= 20:
+                    return
+                yield node
+                for index in range(min(node.get_child_count(), 120)):
+                    yield from tree(node.get_child_at_index(index), depth + 1)
+
+            def find(name, role):
+                return [n for n in tree(appnode()) if n.get_name() == name and n.get_role() == role]
+
+            def names():
+                return [(n.get_name() or "").translate({0x2066: None, 0x2069: None})
+                        for n in tree(appnode())]
+
+            wait(appnode, "accessible Pira")
+            def windows():
+                return subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
+                                      capture_output=True, text=True, timeout=5).stdout.splitlines()
+            window, = wait(lambda: windows() if len(windows()) == 1 else None, "one private window")
+            run("xdotool", "windowfocus", "--sync", window)
+            geo = dict(line.split("=", 1) for line in run("xdotool", "getwindowgeometry", "--shell",
+                       window, capture_output=True, text=True).stdout.splitlines() if "=" in line)
+            width, height = int(geo["WIDTH"]), int(geo["HEIGHT"])
+
+            def click(name):
+                def unique():
+                    nodes = find(name, Atspi.Role.PUSH_BUTTON)
+                    return nodes[0] if len(nodes) == 1 else None
+                node = wait(unique, name)
+                for _ in range(34):
+                    rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                    if rect.height > 0 and 65 <= rect.y and rect.y + rect.height <= height - 35:
+                        break
+                    direction = "5" if rect.y + rect.height > height - 35 else "4"
+                    run("xdotool", "mousemove", "--window", window, str(width - 100),
+                        str(height // 2), "click", direction)
+                    time.sleep(.12)
+                    node = wait(unique, name)
+                else:
+                    raise RuntimeError("Cannot scroll into view: " + name)
+                run("xdotool", "mousemove", "--window", window, str(rect.x + rect.width // 2),
+                    str(rect.y + rect.height // 2), "click", "1")
+                time.sleep(.3)
+
+            def navigate(query, title):
+                run("xdotool", "key", "ctrl+k")
+                wait(lambda: find("Find a section", Atspi.Role.ENTRY), "command palette")
+                run("xdotool", "type", "--clearmodifiers", query)
+                wait(lambda: [n for n in tree(appnode()) if n.get_name() == title
+                              and n.get_state_set().contains(Atspi.StateType.SELECTED)], title)
+                run("xdotool", "key", "Return")
+
+            observed = "3 observed app descriptors · 2 skipped · 1 nested folders not opened"
+            user_root = str(stage / "data/applications")
+            shared_root = str(stage / "shared/applications")
+            expected = [
+                f"گزارش · User · same.desktop · {user_root} · ID repeated · Size unknown",
+                f"Shared duplicate · Shared · same.desktop · {shared_root} · Hidden marker · ID repeated · Size unknown",
+                f"Auxiliary · Shared · aux.desktop · {shared_root} · NoDisplay · Size unknown",
+                f"{user_root} · User · Read · 1 observed · 0 skipped",
+                f"{shared_root} · Shared · Read · 2 observed · 2 skipped",
+                observed,
+            ]
+
+            def complete():
+                current = names()
+                return all(current.count(value) == 1 for value in expected)
+
+            def idle():
+                return (len(find("List desktop apps", Atspi.Role.PUSH_BUTTON)) == 1
+                        and len(find("List installed packages", Atspi.Role.PUSH_BUTTON)) == 1
+                        and not find("Refresh app list", Atspi.Role.PUSH_BUTTON)
+                        and not any(value in names() for value in expected))
+
+            navigate("Apps", "Tools")
+            wait(idle, "explicit Apps and Packages controls with no automatic inventory")
+            time.sleep(.35)
+            assert reads.drain() == set(), "Launcher metadata opened before explicit request"
+            check_fixture(stage, before)
+
+            click("List desktop apps")
+            wait(complete, "exact three app rows, source scopes, flags, unknown sizes and skip counts")
+            assert reads.drain() == direct, "Explicit query did not read exactly the direct descriptor fixtures"
+            assert find("List installed packages", Atspi.Role.PUSH_BUTTON)
+            check_fixture(stage, before)
+
+            click("Refresh app list")
+            wait(complete, "refreshed exact inventory")
+            assert reads.drain() == direct, "Refresh did not repeat only the direct metadata reads"
+            check_fixture(stage, before)
+
+            navigate("Overview", "Overview")
+            wait(lambda: find("Scan a folder", Atspi.Role.PUSH_BUTTON), "Overview without a scan")
+            navigate("Apps", "Tools")
+            wait(idle, "leaving Tools clears inventory; package action preserved")
+            time.sleep(.35)
+            assert reads.drain() == set(), "Leaving/reopening Tools automatically opened descriptors"
+            check_fixture(stage, before, final=True)
+            print("Native Apps inventory: no reads at launch/entry; explicit query and refresh "
+                  "read exact direct descriptors only, duplicate IDs scoped, Hidden/NoDisplay "
+                  "shown, unknown sizes, skip counts, navigation clears results, package action "
+                  "retained and fixture metadata/bytes unchanged; no launcher executed.")
+        except BaseException:
+            log.seek(0)
+            print(log.read()[-3000:], file=sys.stderr)
+            raise
+        finally:
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.wait(timeout=5)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--inside", type=Path, help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    binary = args.binary.resolve(strict=True)
+    if args.inside:
+        drive(binary, args.inside.resolve(strict=True))
+        return
+    with tempfile.TemporaryDirectory(prefix="pira-app-inventory-smoke-", dir=os.getcwd()) as scratch:
+        stage = Path(scratch).resolve()
+        env = os.environ.copy()
+        for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS",
+                    "AT_SPI_BUS_ADDRESS", "XDG_DATA_DIRS"):
+            env.pop(key, None)
+        for key, folder in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"),
+                            ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache"),
+                            ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
+            (stage / folder).mkdir(mode=0o700)
+            env[key] = str(stage / folder)
+        config = stage / "config/pira"
+        config.mkdir(mode=0o700)
+        (config / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
+        (config / "skip-intro").touch()
+        create_fixture(stage)
+        env.update(GSETTINGS_BACKEND="memory", LIBGL_ALWAYS_SOFTWARE="1",
+                   PIRA_TEST_APP_INVENTORY_ROOT=str(stage))
+        command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+                   "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
+                   str(Path(__file__).resolve()), str(binary), "--inside", str(stage)]
+        with subprocess.Popen(command, env=env, start_new_session=True) as process:
+            try:
+                code = process.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.wait(timeout=5)
+                raise RuntimeError("Private Apps smoke exceeded 120 seconds") from None
+            if code:
+                raise subprocess.CalledProcessError(code, command)
+
+
+if __name__ == "__main__":
+    main()
