@@ -362,7 +362,9 @@ impl Workspace {
     ) -> Self {
         let appearance = crate::appearance::load();
         let dark = appearance.theme_mode.is_dark(system_appearance);
-        let navigation_focus = std::array::from_fn(|_| cx.focus_handle());
+        // GPUI uses the explicit tracked handle's tab_stop, not the Div's
+        // tab_index, for keyboard order. The default handle is not a tab stop.
+        let navigation_focus = std::array::from_fn(|_| cx.focus_handle().tab_stop(true));
         for page in crate::view::STORAGE_PAGES
             .into_iter()
             .chain(crate::view::MORE_PAGES)
