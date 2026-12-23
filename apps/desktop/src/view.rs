@@ -2878,8 +2878,13 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                                     .track_focus(&model.browse_row_focus[index % PAGE_SIZE]),
                                 )
                                 .child(
-                                    action(
+                                    named_action(
                                         ("backup-snapshot", index),
+                                        if selected {
+                                            "Selected"
+                                        } else {
+                                            "Select snapshot"
+                                        },
                                         if selected {
                                             "Selected"
                                         } else {
