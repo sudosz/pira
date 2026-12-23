@@ -36,6 +36,8 @@ pub mod transfer;
 pub mod transfer_plan;
 #[cfg(any(windows, test))]
 pub mod windows_health;
+#[cfg(windows)]
+pub use pira_windows_apps as windows_apps;
 
 pub fn human_bytes(bytes: u64) -> String {
     let mut amount = bytes as f64;

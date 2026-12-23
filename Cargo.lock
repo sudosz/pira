@@ -3893,6 +3893,7 @@ dependencies = [
  "blake3",
  "caseless",
  "fs4",
+ "pira-windows-apps",
  "roxmltree",
  "rusqlite",
  "rustix",
@@ -3919,6 +3920,13 @@ dependencies = [
  "tempfile",
  "time",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "pira-windows-apps"
+version = "0.1.0-alpha.2"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "apps/cli", "apps/desktop"]
+members = ["crates/core", "crates/windows-apps", "apps/cli", "apps/desktop"]
 default-members = ["crates/core", "apps/cli"]
 
 [workspace.package]
