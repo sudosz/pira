@@ -55,6 +55,26 @@ cold-cache, or file-copy throughput claim. Peak RSS comes from a standalone
 Linux `wait4` helper; no other user directories were scanned. [Raw paired
 samples and exact binary digests](benchmarks/scan-buffered-200k.json).
 
+## Desktop startup and idle
+
+Measure the checked release binary on a Linux desktop host with Xvfb,
+D-Bus and the PyGObject AT-SPI bindings:
+
+```sh
+python3 scripts/benchmark-desktop-idle-linux.py target/release/pira-desktop --launches 5 --idle-seconds 600
+```
+
+The harness starts an independent software-rendered X11 desktop and session
+bus with a fresh temporary Pira profile, reduced motion, no scanned source
+and no enabled background modules. Startup is the time to the named
+command-palette button and quiet no-scan status in the actual accessibility
+tree. It records per-launch times and, after three seconds of settling,
+samples the exact process for ten minutes: RSS, PSS, private clean/dirty
+memory, CPU time, kernel-accounted read/write bytes and thread count.
+Binary size and SHA-256 are also recorded. It does not scan the user's
+filesystem, operate the user's desktop, or claim cold-cache startup,
+physical-GPU memory, zero network requests, or other-process CPU usage.
+
 ## Measuring verified copies
 
 Run the release CLI against generated files in disposable scratch. The
