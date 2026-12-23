@@ -101,6 +101,34 @@ software rendering, not native GPU accounting; they do not prove zero
 network traffic, zero I/O in other processes, or cold launch performance.
 Do not claim idle parity across operating systems.
 
+### Follow-up: mapped memory attribution
+
+The exact verified Linux portable desktop from CircleCI Debian consumer job
+236 (`7e3a6fb`) was measured on the same Arch Linux host using five launches,
+121 process samples over 600.006 seconds, and the optional
+`--mapping-breakdown` flag. The executable was extracted to tmpfs for this
+isolated test, not installed.
+
+| Metric | Observed |
+| --- | ---: |
+| Median warm launch | 164.4 ms |
+| Warm launch range | 164.3–333.9 ms |
+| Stripped executable | 35.42 MiB |
+| Median RSS / PSS | 241.45 / 118.97 MiB |
+| Median private clean + dirty | 96.92 MiB |
+| CPU over 600 s | 1.86 s (0.31% of one logical CPU) |
+| Kernel-accounted process storage read/write bytes during idle | 0 / 0 |
+
+[Raw observations and binary digest](benchmarks/desktop-idle-zeus-69.json).
+A separate, untimed mapping snapshot shows 51.90 MiB private in anonymous
+heap/stack mappings, 22.53 MiB attributed to the executable mapping, and
+20.28 MiB private attributed to graphics-library mappings. The executable
+was RAM-backed in this test; these are mapping classes, not allocator or
+renderer ownership, nor a measure of GPU memory. The private-memory and
+executable-size goals remain unmet. The launch and memory values are
+descriptive; two separate runs do not establish a statistically controlled
+performance improvement or equivalent installed-binary memory accounting.
+
 ## Measuring verified copies
 
 Run the release CLI against generated files in disposable scratch. The

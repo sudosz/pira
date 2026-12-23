@@ -56,10 +56,10 @@ Measured on verified Linux builds, with reproducible synthetic fixtures:
 | --- | ---: |
 | Full inventory, 200,000 mixed-extension files | 506 ms median, 54 MiB peak RSS |
 | Logical-only summary, same fixture | 207 ms median, 3.4 MiB peak RSS |
-| Native desktop warm startup (five launches) | 166 ms median |
-| Native desktop idle, 10 minutes | 0.29% of one CPU core; 99 MiB median private memory |
+| Native desktop warm startup (five launches) | 164 ms median |
+| Native desktop idle, 10 minutes | 0.31% of one CPU core; 97 MiB median private memory |
 
-The buffered full-inventory path reduced median time by **46%** and peak RSS by **77%** with exactly the same report. The summary omits per-file rows and allocation estimates. The scan benchmark used RAM-backed scratch, and the desktop test used isolated software-rendered X11; neither claims physical-disk throughput, cold-start time, or cross-platform parity. [Method, exact commits, and raw samples](docs/performance.md).
+The buffered full-inventory path reduced median time by **46%** and peak RSS by **77%** with exactly the same report. The summary omits per-file rows and allocation estimates. The scan benchmark used RAM-backed scratch, and the desktop test used a RAM-backed executable and isolated software-rendered X11; neither claims physical-disk throughput, cold-start time, or cross-platform parity. [Method, exact commits, and raw samples](docs/performance.md).
 
 ## Know the limits
 
