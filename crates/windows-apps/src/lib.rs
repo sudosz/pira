@@ -307,6 +307,71 @@ mod tests {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
 
+    // Deliberately not part of ordinary local tests. The explicit CircleCI
+    // invocation runs real bounded registry reads on a disposable Windows
+    // worker, never emitting application names, key IDs, versions or publishers.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires disposable native Windows CircleCI worker"]
+    fn native_inventory_disposable_ci() {
+        assert_eq!(std::env::var("CIRCLECI").as_deref(), Ok("true"));
+        assert_eq!(
+            std::env::var("CIRCLE_JOB").as_deref(),
+            Ok("native-copy-windows")
+        );
+        let model = inventory(&AtomicBool::new(false)).expect("bounded Windows inventory");
+        assert_eq!(model.sources.len(), 3);
+        assert_eq!(
+            model.sources.iter().map(|s| s.source).collect::<Vec<_>>(),
+            [Source::CurrentUser, Source::Machine64, Source::Machine32]
+        );
+        let mut identities = BTreeSet::new();
+        assert!(
+            !model.programs.is_empty(),
+            "no native installed-program witness"
+        );
+        for item in &model.programs {
+            assert!(
+                identities.insert((item.source, &item.key_id)),
+                "duplicate source/key identity"
+            );
+            assert!(!item.name.is_empty() && !item.key_id.is_empty());
+            assert!(item.reported_bytes.is_none_or(|n| n % 1024 == 0));
+        }
+        for source in &model.sources {
+            assert!(source.observed + source.skipped <= MAX_KEYS as usize);
+            assert_eq!(
+                source.observed,
+                model
+                    .programs
+                    .iter()
+                    .filter(|p| p.source == source.source)
+                    .count()
+            );
+        }
+        assert!(
+            model.sources.iter().any(
+                |s| matches!(s.source, Source::Machine64 | Source::Machine32)
+                    && matches!(
+                        s.status,
+                        SourceStatus::Read | SourceStatus::Partial | SourceStatus::Limited
+                    )
+                    && s.observed > 0
+            ),
+            "no positive native machine-view witness"
+        );
+        assert!(
+            matches!(inventory(&AtomicBool::new(true)), Err(error)
+            if error.kind() == io::ErrorKind::Interrupted),
+            "pre-cancel did not interrupt"
+        );
+
+        println!(
+            "Native Windows Apps: three scoped registry views, {} named records, bounded read-only metadata and pre-cancel.",
+            model.programs.len()
+        );
+    }
+
     fn sz(s: &str) -> Value {
         Value {
             kind: 1,

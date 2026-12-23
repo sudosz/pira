@@ -38,6 +38,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Could not identify the Windows compiler.' }
         & rustup run $target cargo test --locked -p pira-core -p pira-cli -p pira-windows-apps -p pira-windows-directory -- --test-threads=1
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows tests failed.' }
+        & rustup run $target cargo test --locked -p pira-windows-apps tests::native_inventory_disposable_ci -- --ignored --exact --nocapture
+        if ($LASTEXITCODE -ne 0) { throw 'Native Windows installed-program inventory smoke failed.' }
         & rustup run $target cargo build --locked -p pira-cli --bin pira
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows CLI build failed.' }
         & python scripts/ci/smoke-portable-cli-transfer.py target/debug/pira.exe
