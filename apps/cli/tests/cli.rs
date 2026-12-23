@@ -1233,6 +1233,21 @@ fn cli_scan_does_not_publish_partial_json_for_non_utf8_names() {
 }
 
 #[test]
+fn cli_scan_summary_is_logical_only_and_has_no_file_rows() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("a.txt"), b"123").unwrap();
+    fs::write(root.path().join("b.png"), b"45").unwrap();
+    let full = json(run(&["scan", path(root.path())]));
+    let summary = json(run(&["scan", path(root.path()), "--summary"]));
+    assert_eq!(summary["mode"], "logical_summary");
+    assert_eq!(summary["files"], 2);
+    assert_eq!(summary["logical_bytes"], full["logical_bytes"]);
+    assert_eq!(summary["category_bytes"], full["category_bytes"]);
+    assert!(summary["allocated_bytes"].is_null());
+    assert_eq!(summary["truncated"], false);
+}
+
+#[test]
 fn cli_scan_clean_and_copy() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("hello.txt"), b"hello").unwrap();

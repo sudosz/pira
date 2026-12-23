@@ -173,6 +173,64 @@ pub(crate) fn stream_catalog(
     })
 }
 
+/// Logical-only metadata summary. Does not retain file paths or allocation
+/// identities; hard-link aliases therefore contribute to logical size exactly
+/// as in a full scan, but no physical allocation estimate is returned.
+#[derive(Debug, Serialize)]
+pub struct ScanSummary {
+    pub mode: &'static str,
+    pub root: PathBuf,
+    pub files: usize,
+    pub directories: u64,
+    pub logical_bytes: u64,
+    pub allocated_bytes: Option<u64>,
+    pub category_bytes: BTreeMap<Category, u64>,
+    pub skipped_links: u64,
+    pub excluded_directories: u64,
+    pub errors: Vec<String>,
+    pub error_count: u64,
+    pub cancelled: bool,
+    pub truncated: bool,
+}
+
+pub fn summarize(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+) -> io::Result<ScanSummary> {
+    let mut logical_bytes = 0u64;
+    let mut categories = BTreeMap::<Category, u64>::new();
+    let mut aggregate = |_: &Path, bytes: u64, category: Category| {
+        logical_bytes = logical_bytes.saturating_add(bytes);
+        let total = categories.entry(category).or_default();
+        *total = total.saturating_add(bytes);
+        Ok(())
+    };
+    let (result, files) = walk_bounded(
+        root,
+        options,
+        cancel,
+        MAX_WALK_ITEMS,
+        |_| {},
+        Some(&mut aggregate),
+    )?;
+    Ok(ScanSummary {
+        mode: "logical_summary",
+        root: result.root,
+        files,
+        directories: result.directories,
+        logical_bytes,
+        allocated_bytes: None,
+        category_bytes: categories,
+        skipped_links: result.skipped_links,
+        excluded_directories: result.excluded_directories,
+        errors: result.errors,
+        error_count: result.error_count,
+        cancelled: result.cancelled,
+        truncated: result.truncated,
+    })
+}
+
 fn walk_bounded(
     root: &Path,
     options: &ScanOptions,
@@ -395,6 +453,43 @@ fn record_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logical_only_summary_has_identical_totals_and_coverage_without_file_rows() {
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path();
+        fs::create_dir(root.join("excluded")).unwrap();
+        fs::write(root.join("a.PNG"), b"abc").unwrap();
+        fs::write(root.join("ب.txt"), b"de").unwrap();
+        fs::write(root.join("excluded/skip.txt"), b"do not count").unwrap();
+        #[cfg(unix)]
+        {
+            fs::hard_link(root.join("a.PNG"), root.join("alias.PNG")).unwrap();
+            std::os::unix::fs::symlink(root.join("a.PNG"), root.join("link.PNG")).unwrap();
+        }
+        for max_entries in [1, 100] {
+            let opts = ScanOptions {
+                max_entries,
+                exclude_directories: vec!["excluded".into()],
+                ..Default::default()
+            };
+            let cancel = AtomicBool::new(false);
+            let full = scan(root, &opts, &cancel).unwrap();
+            let summary = summarize(root, &opts, &cancel).unwrap();
+            assert_eq!(summary.files, full.files.len());
+            assert_eq!(summary.logical_bytes, full.logical_bytes);
+            assert_eq!(summary.category_bytes, full.category_bytes);
+            assert_eq!(summary.directories, full.directories);
+            assert_eq!(summary.skipped_links, full.skipped_links);
+            assert_eq!(summary.excluded_directories, full.excluded_directories);
+            assert_eq!(summary.error_count, full.error_count);
+            assert_eq!(summary.cancelled, full.cancelled);
+            assert_eq!(summary.truncated, full.truncated);
+            assert_eq!(summary.allocated_bytes, None);
+        }
+        let cancelled = summarize(root, &ScanOptions::default(), &AtomicBool::new(true)).unwrap();
+        assert!(cancelled.cancelled && cancelled.files == 0);
+    }
 
     #[test]
     fn catalog_stream_matches_scan_metadata_and_stops_on_cancel_or_sink_failure() {

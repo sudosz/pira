@@ -107,6 +107,9 @@ enum Command {
     /// Scan a directory without following links.
     Scan {
         root: PathBuf,
+        /// Count logical bytes and categories without retaining individual paths or allocating physical-size identities.
+        #[arg(long)]
+        summary: bool,
         #[arg(long, default_value_t = 1_000_000)]
         max_entries: usize,
         /// Exclude an exact directory relative to ROOT; repeat for more directories.
@@ -581,11 +584,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     match command {
         Command::Scan {
             root,
+            summary,
             max_entries,
             exclude_directories,
             cross_filesystems,
         } => run_scan(
             root,
+            summary,
             ScanOptions {
                 max_entries,
                 exclude_directories,
@@ -620,7 +625,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 // for each token, and preserve the legacy complete-or-no-output rule for
 // non-UTF-8 paths (JSON cannot represent those paths losslessly).
 #[inline(never)]
-fn run_scan(root: PathBuf, options: ScanOptions) -> Result<(), Box<dyn std::error::Error>> {
+fn run_scan(
+    root: PathBuf,
+    summary: bool,
+    options: ScanOptions,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if summary {
+        let summary = scan::summarize(&root, &options, &AtomicBool::new(false))?;
+        if summary.root.to_str().is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "scan root cannot be represented as exact UTF-8 JSON",
+            )
+            .into());
+        }
+        let mut output = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+        serde_json::to_writer_pretty(&mut output, &summary)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        return Ok(());
+    }
     let scan = scan::scan(&root, &options, &AtomicBool::new(false))?;
     if scan.root.to_str().is_none() || scan.files.iter().any(|entry| entry.path.to_str().is_none())
     {
