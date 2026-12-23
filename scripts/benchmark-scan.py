@@ -13,6 +13,7 @@ All generated files are automatically removed; no real user paths are scanned.
 import argparse
 import json
 import itertools
+import hashlib
 import math
 import os
 import platform
@@ -89,13 +90,12 @@ def generate(root, files, extensions, reserve_bytes):
         file_with_size(directory / f"file-{i:07d}{extensions[i % len(extensions)]}", i % 4096 + 1)
 
 
-def measure(binary, root, result_file, *extra):
+def measure(binary, root, result_file, usage_wrapper, *extra):
+    command = ([usage_wrapper, result_file] if usage_wrapper else
+               ["/usr/bin/time", "-f", "%M %U %S", "-o", result_file])
     start = time.perf_counter()
-    subprocess.run(
-        ["/usr/bin/time", "-f", "%M %U %S", "-o", result_file, binary, "scan", root, *extra],
-        check=True,
-        stdout=subprocess.DEVNULL,
-    )
+    subprocess.run([*command, binary, "scan", root, *extra],
+                   check=True, stdout=subprocess.DEVNULL)
     sec = time.perf_counter() - start
     peak, user, system = result_file.read_text().split()
     return {"seconds": sec, "peak_rss_kib": int(peak), "user_seconds": float(user), "system_seconds": float(system)}
@@ -140,6 +140,7 @@ def main():
     parser.add_argument("binary", type=Path, help="Pira CLI build (prefer release)")
     parser.add_argument("--against", type=Path, help="optional second CLI; measurements alternate on the same fixture")
     parser.add_argument("--summary-lane", action="store_true", help="also measure primary logical-only summary; not equivalent to full inventory output")
+    parser.add_argument("--usage-wrapper", type=Path, help="optional separately compiled scripts/benchmark-child-usage.c instead of GNU time")
     parser.add_argument("--files", type=int, default=10000, help="files per fixture; max 1000000")
     parser.add_argument("--runs", type=int, default=7, help="measured warm runs per fixture and binary")
     parser.add_argument("--scratch", type=Path, default=None, help="parent directory for isolated fixture; defaults to the OS temp directory")
@@ -148,8 +149,13 @@ def main():
     if args.reserve_mib < 0:
         parser.error("reserve-mib cannot be negative")
     reserve_bytes = args.reserve_mib * 1024 * 1024
-    if platform.system() != "Linux" or not Path("/usr/bin/time").is_file():
-        parser.error("requires Linux and GNU time at /usr/bin/time")
+    if platform.system() != "Linux":
+        parser.error("requires Linux")
+    wrapper = args.usage_wrapper.resolve(strict=True) if args.usage_wrapper else None
+    if not wrapper and not Path("/usr/bin/time").is_file():
+        parser.error("requires GNU time at /usr/bin/time or an explicit --usage-wrapper")
+    if wrapper and (not wrapper.is_file() or not os.access(wrapper, os.X_OK)):
+        parser.error("usage wrapper must be an executable file")
     if not 1 <= args.files <= 1_000_000 or not 1 <= args.runs <= 100:
         parser.error("files must be 1–1000000 and runs must be 1–100")
     binaries = {"primary": args.binary.resolve(strict=True)}
@@ -166,7 +172,13 @@ def main():
         if capacity.f_bavail * capacity.f_frsize < reserve_bytes + 64 * 1024 * 1024 + required_inodes * 1024:
             parser.error("not enough free scratch space for fixture metadata and requested reserve")
         cpu = next((s.partition(":")[2].strip() for s in Path("/proc/cpuinfo").read_text().splitlines() if s.startswith("model name")), None)
+        def sha256(path):
+            with path.open("rb") as stream:
+                return hashlib.file_digest(stream, "sha256").hexdigest()
         report = {
+            "resource_accounting": ("standalone Linux wait4 wrapper" if wrapper else "GNU time"),
+            "usage_wrapper_sha256": sha256(wrapper) if wrapper else None,
+            "binary_sha256": {key: sha256(binary) for key, binary in binaries.items()},
             "host": {"os": platform.platform(), "cpu": cpu, "available_cpu_count": len(os.sched_getaffinity(0)), "filesystem_stat_type": filesystem},
             "method": "pre-warmed synthetic sparse fixture; timed CLI with JSON sent to /dev/null; primary_summary is logical-only when enabled",
             "files_per_fixture": args.files,
@@ -191,10 +203,10 @@ def main():
                 samples = {key: [] for key, _, _ in lanes}
                 orders = list(itertools.permutations(lanes))
                 for _, binary, flags in lanes:
-                    measure(binary, root, usage, *flags)  # warm-up, not reported
+                    measure(binary, root, usage, wrapper, *flags)  # warm-up, not reported
                 for repeat in range(args.runs):
                     for key, binary, flags in orders[repeat % len(orders)]:
-                        samples[key].append(measure(binary, root, usage, *flags))
+                        samples[key].append(measure(binary, root, usage, wrapper, *flags))
                 report["fixtures"][name] = {name: summarize(values, args.files) for name, values in samples.items()}
         print(json.dumps(report, indent=2))
 
