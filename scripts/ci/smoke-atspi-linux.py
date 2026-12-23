@@ -31,7 +31,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False, catalog=False):
+          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -308,6 +308,54 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if visual_audit:
+        # Exact private process only; never capture the user's active window.
+        # Health on a physical host may enumerate actual devices, so audit that
+        # section only in the isolated CI worker, without clicking a probe.
+        import json
+        sections = ["Overview", "Files", "Cleanup", "Duplicates", "Compare",
+                    "Space history", "Catalog", "Backups", "Remote", "Organizer", "Tools"]
+        if os.environ.get("CIRCLECI") == "true":
+            sections.insert(4, "Health")
+        wait(lambda: find("Rescan"), "completed synthetic visual-audit scan")
+        def private_window():
+            result = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                     "--pid", str(pid), "--name", "^Pira$"],
+                                    capture_output=True, text=True, timeout=5)
+            ids = result.stdout.splitlines()
+            if len(ids) > 1:
+                die("Expected exactly one private audit window")
+            return ids[0] if len(ids) == 1 else None
+        xid = wait(private_window, "mapped visual-audit window")
+        manifest = []
+        for mode, control, width, height in (("dark", "Dark appearance", 1160, 850),
+                                             ("light", "Light appearance", 880, 550)):
+            subprocess.run(["xdotool", "windowsize", "--sync", xid, str(width), str(height)],
+                           check=True, timeout=8)
+            click(wait(lambda: find(control), control))
+            prefs = stage / "config/pira/appearance.json"
+            wait(lambda: json.loads(prefs.read_text()).get("theme_mode") == mode,
+                 f"{mode} appearance")
+            for section in sections:
+                sidebar = wait(lambda: find("Workspace sections"), "named navigation")
+                node = wait(lambda: find(section, under=sidebar), section)
+                if node.get_description() != "Current section":
+                    click(node)
+                active = wait(lambda: find(section, under=find("Workspace sections"))
+                              if current(section) else None, f"{section} active")
+                assert active.get_description() == "Current section"
+                bounds = active.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                assert bounds.width > 0 and bounds.height > 0
+                name = f"{mode}-{width}-{section.lower().replace(' ', '-')}.png"
+                subprocess.run(["import", "-window", xid, str(screenshots / name)],
+                               check=True, timeout=8)
+                manifest.append({"section": section, "theme": mode,
+                                 "requested_width": width, "requested_height": height,
+                                 "file": name})
+        (screenshots / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        print(f"Native visual audit: {len(manifest)} private synthetic section screenshots; no SMART queries.")
+        return
 
     if catalog:
         import json
@@ -886,12 +934,15 @@ def main():
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--catalog", action="store_true")
+    parser.add_argument("--visual-audit", action="store_true", help="capture every available synthetic section in two layouts")
     parser.add_argument("--live-browse", action="store_true")
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit)) > 1:
         parser.error("Choose only one specialized smoke scenario")
+    if args.visual_audit and args.screenshots is None:
+        parser.error("--visual-audit requires an unused --screenshots directory")
     if not args.inside:
         env = os.environ.copy()
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
@@ -907,6 +958,8 @@ def main():
             scenarios = ("--cleanup",)
         elif args.catalog:
             scenarios = ("--catalog",)
+        elif args.visual_audit:
+            scenarios = ("--visual-audit",)
         else:
             scenarios = (None,)
         failures = []
@@ -999,6 +1052,14 @@ def main():
                 file = fixture / project / relative
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"synthetic Vite marker or artifact")
+    elif args.visual_audit:
+        for name, size in (("Projects/notes.txt", 8192), ("Projects/گزارش.pdf", 262144),
+                           ("Media/sample.mp4", 2 * 1024 * 1024), ("Media/photo.png", 32768),
+                           ("Archives/sample.zip", 65536), ("Caches/__pycache__/fixture.pyc", 4096)):
+            path = fixture / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.truncate(size)
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)
@@ -1049,7 +1110,7 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed, args.catalog)
+                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
