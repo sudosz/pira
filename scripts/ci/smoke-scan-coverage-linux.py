@@ -92,7 +92,7 @@ def drive(binary, stage):
             wait(lambda: button("View files in large; 752 B indexed; 75.2% of indexed scan"), "75.2% folder share")
             assert not button("Copy path: protected-")
             click("Folder scan details: Partial scan")
-            wait(lambda: button("No read permission: 1 issues"), "grouped cause")
+            wait(lambda: button("No read permission: 1 issue"), "grouped cause")
             wait(lambda: button("Copy path: protected-گزارش"), "copy path control")
             click("Copy path: protected-گزارش")
             def clipboard():
@@ -109,6 +109,7 @@ def drive(binary, stage):
             assert not os.access(blocked, os.R_OK), "App changed fixture permissions"
             blocked.chmod(0o700)  # fixture-only, to prove stale scan issues clear
             click("Rescan")
+            wait(lambda: find("Scan complete"), "complete rescan")
             wait(lambda: not button("Folder scan details: Partial scan"), "clear stale partial status")
             wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "rescan share")
             assert (root/"small/file").read_bytes() == b"a"*248

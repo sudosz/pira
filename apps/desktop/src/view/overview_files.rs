@@ -434,7 +434,10 @@ pub(super) fn coverage_details(
                     cx,
                 )
                 .aria_expanded(expanded)
-                .aria_label(format!("{title}: {total} issues"))
+                .aria_label(format!(
+                    "{title}: {total} {}",
+                    if total == 1 { "issue" } else { "issues" }
+                ))
                 .hover(move |style| style.bg(rgb(p.active)))
                 .child(label(
                     format!("{}  {title} · {total}", if expanded { "▾" } else { "▸" }),
