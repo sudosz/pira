@@ -28,6 +28,33 @@ On a Linux x86-64 host (Xeon Platinum 8488C, two available CPUs, ext-family file
 This is not a cold-drive, pure traversal, remote-storage or desktop interaction benchmark. Permission-denied handling and no-link behavior are tested against static fixtures; they are not evidence of behavior under concurrent filesystem changes. Do not use this number as a cross-runner CI threshold.
 
 
+## Buffered inventory and logical summary
+
+An independent same-host A/B used the exact verified Linux release CLIs from
+CircleCI Debian consumer jobs 187 (`c9d33cb`) and 194 (`65d35c4`). Each
+fixture had 200,000 sparse files in RAM-backed scratch on Linux 6.18.64,
+AMD EPYC 9V45, nine available CPUs. Six runs per lane per fixture
+were counterbalanced, after warm-up. Before timing, both full reports were
+sorted by exact path and compared as JSON; all rows, values, and coverage
+matched. The optional summary was separately checked against the common
+logical totals and coverage, including permission and hardlink fixtures.
+
+| Fixture and metric | Previous full report | Buffered full report | Logical summary only¹ |
+| --- | ---: | ---: | ---: |
+| Mixed extensions, median | 938.3 ms | 505.8 ms | 206.6 ms |
+| Mixed extensions, median peak RSS | 237.34 MiB | 53.64 MiB | 3.38 MiB |
+| Unknown extension, median | 885.4 ms | 495.2 ms | 194.8 ms |
+| Unknown extension, median peak RSS | 240.06 MiB | 53.68 MiB | 3.35 MiB |
+
+The buffered full-inventory implementation reduced median wall time by
+46.1% and 44.1%, and median peak RSS by 77.4% and 77.6%, on these two fixtures.
+The summary lane (¹) deliberately omits per-file rows and allocation
+estimates; its different output must not be treated as an equivalent full
+scan. This is metadata enumeration and JSON output, not a physical-disk,
+cold-cache, or file-copy throughput claim. Peak RSS comes from a standalone
+Linux `wait4` helper; no other user directories were scanned. [Raw paired
+samples and exact binary digests](benchmarks/scan-buffered-200k.json).
+
 ## Measuring verified copies
 
 Run the release CLI against generated files in disposable scratch. The
