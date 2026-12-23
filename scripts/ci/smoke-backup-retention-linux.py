@@ -99,11 +99,17 @@ def drive(binary, root, legacy):
                 for i in range(min(node.get_child_count(), 120)):
                     yield from tree(node.get_child_at_index(i), depth + 1)
 
+            # The role's display name varies between AT-SPI versions
+            # (Ubuntu 24.04: 'push button'; newer versions: 'button').
+            # Compare the semantic enum, not the display string.
+            def is_button(node):
+                return node.get_role() == Atspi.Role.PUSH_BUTTON
+
             def buttons(name):
-                return [n for n in tree(appnode()) if n.get_name() == name and n.get_role_name() == 'button']
+                return [n for n in tree(appnode()) if n.get_name() == name and is_button(n)]
 
             def visible_button_names():
-                return [n.get_name() for n in tree(appnode()) if n.get_role_name() == 'button']
+                return [n.get_name() for n in tree(appnode()) if is_button(n)]
 
             def wait_count(prefix, count):
                 wait(lambda: sum(name.startswith(prefix) for name in visible_button_names()) == count,
@@ -129,6 +135,8 @@ def drive(binary, root, legacy):
                 nodes = wait(lambda: buttons(name) if len(buttons(name)) == count else None,
                              f'Missing button {name!r}')
                 n = nodes[index]
+                if name == 'Retention preview':
+                    print(f'Native Retention preview role: {int(n.get_role())} ({n.get_role_name()})', flush=True)
                 if parent_prefix is not None:
                     assert n.get_parent().get_name().startswith(parent_prefix), f'Missing row context for {name!r}'
                 # GPUI exposes the window-local content bounds; pages extend past
