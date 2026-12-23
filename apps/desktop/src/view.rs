@@ -1721,6 +1721,152 @@ fn manual_hold_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     |this, _, _, cx| this.open_native_receipt(Purpose::Hold, false, cx), cx)))))
 }
 
+#[cfg(target_os = "linux")]
+fn saved_rule_studio_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let model = &this.organizer;
+    let studio = &model.rule_studio;
+    let mut card = panel(p)
+        .child(heading("Saved category rules", p))
+        .child(label("Local Organizer filename hints only. Rules never move, delete, tag or modify files, and do not change scan results, saved catalogs, or Cleanup. Load or reload the rules before use.", p.muted))
+        .child(action("organizer-load-rules", if studio.loaded.is_some() { "Reload saved rules" } else { "Load saved rules" }, p, false,
+            |this, _, _, cx| this.load_organizer_rules(cx), cx))
+        .when_some(studio.notice, |section, message| section.child(label(message, p.text)));
+    match &studio.loaded {
+        None => card = card.child(label("No saved rules loaded yet.", p.muted)),
+        Some(Err(message)) => card = card.child(label(*message, p.text)),
+        Some(Ok(rules)) => {
+            card = card.child(label(
+                format!(
+                    "{} of 32 rules loaded. One rule per final extension.",
+                    rules.rules().len()
+                ),
+                p.text,
+            ));
+            for (index, rule) in rules.rules().iter().enumerate() {
+                let suffix = rule.suffix().to_owned();
+                let category = rule.category();
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(rgb(p.border))
+                        .pt_2()
+                        .child(div().flex_1().min_w(px(120.)).child(label(
+                            format!(".{} → {}", suffix, table_order::category_label(category)),
+                            p.text,
+                        )))
+                        .child(named_action(
+                            ("organizer-remove-rule", index),
+                            "Review removal",
+                            format!("Review removal of .{} rule", suffix),
+                            p,
+                            false,
+                            move |this, _, _, cx| {
+                                this.review_organizer_rule_remove(&suffix, category, cx)
+                            },
+                            cx,
+                        )),
+                );
+            }
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(action(
+                        "organizer-review-save-rule",
+                        "Review saving this rule",
+                        p,
+                        false,
+                        |this, _, _, cx| this.review_organizer_rule_save(cx),
+                        cx,
+                    ))
+                    .when(model.selection.is_some(), |row| {
+                        row.child(action(
+                            "organizer-classify-saved",
+                            "Classify selected files",
+                            p,
+                            true,
+                            |this, _, _, cx| this.classify_organizer_selection(cx),
+                            cx,
+                        ))
+                    }),
+            );
+            if let Some(change) = &studio.change {
+                let describe = |category: Option<Category>| {
+                    category
+                        .map(table_order::category_label)
+                        .unwrap_or("Built-in default")
+                };
+                card = card.child(div().flex().flex_col().gap_2().border_t_1().border_color(rgb(p.border)).pt_3()
+                    .child(heading("Review rule change", p))
+                    .child(label(format!(".{}: {} → {}", change.suffix, describe(change.old), describe(change.new)), p.text))
+                    .child(label("Only the private saved rules config changes. Existing scans and files stay unchanged. Classification uses this loaded rule set only when requested.", p.muted))
+                    .child(div().flex().flex_wrap().gap_2()
+                        .child(action("organizer-confirm-rule", if change.new.is_none() { "Remove saved rule" } else { "Save category rule" }, p, true,
+                            |this, _, _, cx| this.confirm_organizer_rule_change(cx), cx))
+                        .child(action("organizer-cancel-rule", "Cancel rule review", p, false,
+                            |this, _, _, cx| { this.organizer.rule_studio.change = None; cx.notify(); }, cx))));
+            }
+            if let Some(rows) = &studio.classified {
+                let matched = rows.iter().filter(|row| row.hint.matched).count();
+                card = card.child(heading("Selected-file classification", p))
+                    .child(label(format!("{matched} of {} user-assigned · remaining use built-in hints. Loaded rule snapshot, filenames only.", rows.len()), p.text));
+                for (index, row) in rows.iter().enumerate() {
+                    let source = if row.hint.matched {
+                        "User-assigned"
+                    } else {
+                        "Built-in hint"
+                    };
+                    card =
+                        card.child(
+                            div()
+                                .id(("rule-classified-row", index))
+                                .role(Role::Group)
+                                .aria_label(format!(
+                                    "{}: {} → {} · {source}",
+                                    typography::path_label(Path::new(&row.name)),
+                                    table_order::category_label(row.hint.default),
+                                    table_order::category_label(row.hint.proposed)
+                                ))
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .items_center()
+                                .border_t_1()
+                                .border_color(rgb(p.border))
+                                .pt_2()
+                                .child(div().flex_1().min_w(px(150.)).child(label(
+                                    typography::path_label(Path::new(&row.name)),
+                                    p.text,
+                                )))
+                                .child(label(
+                                    format!(
+                                        "{} → {}",
+                                        table_order::category_label(row.hint.default),
+                                        table_order::category_label(row.hint.proposed)
+                                    ),
+                                    p.text,
+                                ))
+                                .child(label(
+                                    if row.hint.matched {
+                                        "User-assigned"
+                                    } else {
+                                        "Built-in hint"
+                                    },
+                                    p.muted,
+                                )),
+                        );
+                }
+            }
+        }
+    }
+    card
+}
+
 fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.organizer;
     let mut card = panel(p)
@@ -1737,8 +1883,9 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             table_order::category_label(category), p, model.rule_category == category,
             move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
         ))))
-        .child(action("organizer-preview-rule", "Preview category rule", p, true,
-            |this, _, _, cx| this.preview_organizer_rule(cx), cx));
+        .when(model.selection.is_some(), |section| section.child(action("organizer-preview-rule", "Preview category rule", p, true,
+            |this, _, _, cx| this.preview_organizer_rule(cx), cx)))
+        .when(model.selection.is_none(), |section| section.child(label("Choose files to preview a proposed rule.", p.muted)));
     if let Some(result) = &model.rule_preview {
         match result {
             Err(error) => card = card.child(label(error.clone(), p.text)),
@@ -1783,7 +1930,17 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             }
         }
     }
-    card
+    #[cfg(target_os = "linux")]
+    {
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(card)
+            .child(saved_rule_studio_panel(this, p, cx))
+    }
+    #[cfg(not(target_os = "linux"))]
+    card.child(label("Saved rule management is currently supported on Linux only. Single-rule filename previews remain available.", p.muted))
 }
 
 fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -1875,7 +2032,9 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     }
     if model.pending {
         return body.child(panel(p).child(label(
-            if model.actions_committing_group() {
+            if model.rules_busy() {
+                "Reading or saving private category rules…"
+            } else if model.actions_committing_group() {
                 "Renaming reviewed files one at a time…"
             } else {
                 "Checking the selected files and occupied names…"
@@ -1883,7 +2042,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
             p.muted,
         )));
     }
-    if model.selection.is_some() {
+    {
         use crate::organizer::Mode;
         body = body.child(
             div()

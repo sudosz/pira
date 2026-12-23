@@ -64,6 +64,39 @@ fn preview_rule(names: &[String], raw: &str, category: Category) -> Result<Vec<R
         .collect())
 }
 
+#[cfg(target_os = "linux")]
+use pira_core::classify::ExtensionRules;
+
+#[cfg(target_os = "linux")]
+pub struct RuleChange {
+    pub before: ExtensionRules,
+    pub after: ExtensionRules,
+    pub suffix: String,
+    pub old: Option<Category>,
+    pub new: Option<Category>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+pub struct RuleStudio {
+    pub loaded: Option<Result<ExtensionRules, &'static str>>,
+    pub change: Option<RuleChange>,
+    pub classified: Option<Vec<RuleRow>>,
+    pub notice: Option<&'static str>,
+    pub busy: bool,
+}
+
+#[cfg(target_os = "linux")]
+fn classify_selected(names: &[String], rules: &ExtensionRules) -> Vec<RuleRow> {
+    names
+        .iter()
+        .map(|name| RuleRow {
+            name: name.clone(),
+            hint: rules.hint(Path::new(name)),
+        })
+        .collect()
+}
+
 pub struct Organizer {
     pub selection: Option<Selection>,
     pub prefix: Entity<SearchInput>,
@@ -73,6 +106,8 @@ pub struct Organizer {
     pub rule_suffix: Entity<SearchInput>,
     pub rule_category: Category,
     pub rule_preview: Option<Result<Vec<RuleRow>, String>>,
+    #[cfg(target_os = "linux")]
+    pub rule_studio: RuleStudio,
     rule_value: String,
     pub pending: bool,
     pub result: Option<Result<Preview, String>>,
@@ -99,8 +134,10 @@ impl Organizer {
             input.set_exact_line("1", cx);
             input
         });
-        let rule_suffix =
-            cx.new(|cx| SearchInput::with_path_placeholder(dark, "e.g. csv or .csv", cx));
+        let rule_suffix = cx.new(|cx| {
+            SearchInput::with_path_placeholder(dark, "e.g. csv or .csv", cx)
+                .with_accessible_name("Rule extension")
+        });
         cx.observe(&rule_suffix, |this, entity, cx| {
             let value = entity.read(cx).query();
             if this.organizer.rule_value != value {
@@ -137,6 +174,8 @@ impl Organizer {
             rule_suffix,
             rule_category: Category::Source,
             rule_preview: None,
+            #[cfg(target_os = "linux")]
+            rule_studio: RuleStudio::default(),
             rule_value: String::new(),
             pending: false,
             result: None,
@@ -190,6 +229,17 @@ impl Organizer {
         })
     }
 
+    pub fn rules_busy(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.rule_studio.busy
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub fn actions_committing_group(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -209,6 +259,8 @@ impl Organizer {
         {
             self.actions.review = None;
             self.batch_review = None;
+            self.rule_studio.change = None;
+            self.rule_studio.classified = None;
         }
     }
 }
@@ -394,6 +446,202 @@ impl Workspace {
         );
         model.clear_preview();
         model.rule_preview = Some(outcome);
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    fn can_manage_rules(&self) -> bool {
+        self.page == Page::Organizer
+            && self.organizer.mode == Mode::Categories
+            && !self.picker_open
+            && !self.organizer.pending
+            && !self.organizer.actions.open
+            && self.organizer.actions.editable()
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn load_organizer_rules(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let Some(config) = dirs::config_dir() else {
+            self.organizer.rule_studio.notice =
+                Some("The user configuration folder is unavailable.");
+            cx.notify();
+            return;
+        };
+        self.organizer.clear_preview();
+        self.organizer.rule_studio.loaded = None;
+        self.organizer.rule_studio.notice = None;
+        self.organizer.rule_studio.busy = true;
+        self.organizer.pending = true;
+        let task =
+            cx.background_spawn(async move { pira_core::category_rules_store::load(&config) });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.organizer.pending = false;
+                let studio = &mut this.organizer.rule_studio;
+                studio.busy = false;
+                studio.loaded = Some(result.map_err(|_| "Saved rules could not be loaded. No saved rules will be applied or overwritten. Inspect the private config and reload."));
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn review_organizer_rule_save(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let studio = &mut self.organizer.rule_studio;
+        let Some(Ok(before)) = studio.loaded.as_ref() else {
+            return;
+        };
+        studio.change = None;
+        let rule = match ExtensionRule::new(
+            self.organizer.rule_suffix.read(cx).query(),
+            self.organizer.rule_category,
+        ) {
+            Ok(rule) => rule,
+            Err(message) => {
+                studio.notice = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        let suffix = rule.suffix().to_owned();
+        let old = before.find(&suffix).map(ExtensionRule::category);
+        let new = Some(rule.category());
+        let after = match before.with_rule(rule) {
+            Ok(after) => after,
+            Err(message) => {
+                studio.notice = Some(message);
+                cx.notify();
+                return;
+            }
+        };
+        studio.notice = None;
+        studio.change = Some(RuleChange {
+            before: before.clone(),
+            after,
+            suffix,
+            old,
+            new,
+        });
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn review_organizer_rule_remove(
+        &mut self,
+        suffix: &str,
+        expected: Category,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let studio = &mut self.organizer.rule_studio;
+        let Some(Ok(before)) = studio.loaded.as_ref() else {
+            return;
+        };
+        if before.find(suffix).map(ExtensionRule::category) != Some(expected) {
+            return;
+        }
+        let Some(after) = before.without(suffix) else {
+            return;
+        };
+        studio.notice = None;
+        studio.change = Some(RuleChange {
+            before: before.clone(),
+            after,
+            suffix: suffix.into(),
+            old: Some(expected),
+            new: None,
+        });
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn confirm_organizer_rule_change(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let studio = &mut self.organizer.rule_studio;
+        let Some(change) = studio.change.take() else {
+            return;
+        };
+        if studio.loaded.as_ref().and_then(|rules| rules.as_ref().ok()) != Some(&change.before) {
+            studio.notice = Some("Saved rules changed. Reload and review again.");
+            cx.notify();
+            return;
+        }
+        // Field edits normally clear review via observers. Also compare with
+        // the exact current fields when saving/replacing a rule.
+        if let Some(category) = change.new
+            && !ExtensionRule::new(
+                self.organizer.rule_suffix.read(cx).query(),
+                self.organizer.rule_category,
+            )
+            .is_ok_and(|rule| rule.suffix() == change.suffix && rule.category() == category)
+        {
+            studio.notice = Some("Rule inputs changed. Review again.");
+            cx.notify();
+            return;
+        }
+        let Some(config) = dirs::config_dir() else {
+            studio.notice = Some("The user configuration folder is unavailable.");
+            cx.notify();
+            return;
+        };
+        studio.classified = None;
+        studio.notice = None;
+        studio.busy = true;
+        self.organizer.pending = true;
+        let task = cx.background_spawn(async move {
+            let result =
+                pira_core::category_rules_store::save(&config, &change.before, &change.after);
+            (result, change.after)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (result, after) = task.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.organizer.pending = false;
+                this.organizer.clear_preview();
+                let studio = &mut this.organizer.rule_studio;
+                studio.busy = false;
+                match result {
+                    Ok(()) => {
+                        studio.loaded = Some(Ok(after));
+                        studio.notice = Some("Saved local rule set. Classify selected files explicitly to use it.");
+                    }
+                    Err(_) => {
+                        studio.loaded = None;
+                        studio.notice = Some("Save was not confirmed. Reload saved rules before trying again. No file operation was requested.");
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn classify_organizer_selection(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let model = &mut self.organizer;
+        let (Some(selection), Some(Ok(rules))) = (&model.selection, &model.rule_studio.loaded)
+        else {
+            return;
+        };
+        let rows = classify_selected(&selection.files, rules);
+        model.rule_studio.change = None;
+        model.rule_preview = None;
+        model.rule_studio.classified = Some(rows);
         cx.notify();
     }
 

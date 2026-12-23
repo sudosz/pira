@@ -488,6 +488,25 @@ selection, rule or mode discard the earlier result. This is a filename-only
 session preview, not a saved rule, a content check, or permission to move,
 rename or delete files. It does not affect scan results or Cleanup.
 
+On Linux, **Saved category rules** keeps up to 32 distinct final-extension
+overrides in the private per-user config, separate from the built-in classifier.
+Open Category rule without selecting files to manage them. **Load saved rules**
+or **Reload saved rules** reads the saved set. Enter a suffix and choose a
+category, then select **Review saving this rule** and **Save category rule** to
+add or replace it; the review shows the existing and proposed category.
+Select **Review removal** beside a saved rule and confirm **Remove saved rule**
+to remove it. A corrupt, linked, or concurrently changed config is refused,
+not reset or silently overwritten. The standard user config folder must exist
+and the rule storage must be private.
+
+With files selected, **Classify selected files** explicitly applies the loaded
+rule set to their existing filenames, identifying each user-assigned category
+and built-in fallback. Edits, selection changes, reloads and saved rule changes
+clear the earlier result. This is scoped classification in Organizer only:
+the original content, metadata, indexed scans, saved catalog categories,
+Cleanup and default CLI remain untouched. No watcher or automatic file move is
+enabled. Saved rule management is not yet supported on Windows or macOS.
+
 ### Rename and undo one reviewed file on Linux
 
 ```sh

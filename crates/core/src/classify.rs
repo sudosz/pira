@@ -67,6 +67,14 @@ impl ExtensionRule {
         })
     }
 
+    pub fn suffix(&self) -> &str {
+        &self.suffix
+    }
+
+    pub fn category(&self) -> Category {
+        self.category
+    }
+
     /// A filename-only hint; does not inspect metadata, content or link identity.
     pub fn hint(&self, path: &Path) -> CategoryHint {
         let default = classify(path);
@@ -79,6 +87,116 @@ impl ExtensionRule {
             proposed: if matched { self.category } else { default },
             matched,
         }
+    }
+}
+
+/// Bounded deterministic set of user-assigned, filename-only category hints.
+/// The built-in classifier and scan/index/cleanup callers remain unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionRules(Vec<ExtensionRule>);
+
+const MAX_RULES: usize = 32;
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleDocument {
+    version: u8,
+    rules: Vec<RuleRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuleRecord {
+    suffix: String,
+    category: Category,
+}
+
+impl ExtensionRules {
+    pub fn rules(&self) -> &[ExtensionRule] {
+        &self.0
+    }
+
+    pub fn find(&self, suffix: &str) -> Option<&ExtensionRule> {
+        self.0.iter().find(|rule| rule.suffix == suffix)
+    }
+
+    /// Return a reviewed replacement set; no filesystem changes.
+    pub fn with_rule(&self, rule: ExtensionRule) -> Result<Self, &'static str> {
+        let mut result = self.clone();
+        match result
+            .0
+            .binary_search_by(|old| old.suffix.cmp(&rule.suffix))
+        {
+            Ok(index) => {
+                if result.0[index] == rule {
+                    return Err("That exact rule is already saved.");
+                }
+                result.0[index] = rule;
+            }
+            Err(index) if result.0.len() < MAX_RULES => result.0.insert(index, rule),
+            Err(_) => return Err("At most 32 rules may be saved. Remove a rule first."),
+        }
+        Ok(result)
+    }
+
+    pub fn without(&self, suffix: &str) -> Option<Self> {
+        let index = self
+            .0
+            .binary_search_by(|rule| rule.suffix.as_str().cmp(suffix))
+            .ok()?;
+        let mut result = self.clone();
+        result.0.remove(index);
+        Some(result)
+    }
+
+    pub fn hint(&self, path: &Path) -> CategoryHint {
+        if let Some(rule) = self.0.iter().find(|rule| {
+            path.extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(&rule.suffix))
+        }) {
+            return rule.hint(path);
+        }
+        let default = classify(path);
+        CategoryHint {
+            default,
+            proposed: default,
+            matched: false,
+        }
+    }
+
+    pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(&RuleDocument {
+            version: 1,
+            rules: self
+                .0
+                .iter()
+                .map(|rule| RuleRecord {
+                    suffix: rule.suffix.clone(),
+                    category: rule.category,
+                })
+                .collect(),
+        })
+    }
+
+    pub fn from_json(bytes: &[u8]) -> Result<Self, &'static str> {
+        if bytes.len() > 16 * 1024 {
+            return Err("Saved rules document is too large.");
+        }
+        let doc: RuleDocument =
+            serde_json::from_slice(bytes).map_err(|_| "Invalid saved rules document.")?;
+        if doc.version != 1 || doc.rules.len() > MAX_RULES {
+            return Err("Unsupported saved rule version or too many rules.");
+        }
+        let mut result = Self::default();
+        for record in doc.rules {
+            let rule = ExtensionRule::new(&record.suffix, record.category)?;
+            if rule.suffix != record.suffix || result.find(&rule.suffix).is_some() {
+                return Err("Saved rules contain duplicate or noncanonical extensions.");
+            }
+            result = result.with_rule(rule)?;
+        }
+        Ok(result)
     }
 }
 
@@ -110,6 +228,47 @@ mod rule_tests {
             .hint(Path::new("a.csv"));
         assert!(unchanged.matched);
         assert_eq!(unchanged.proposed, unchanged.default);
+    }
+
+    #[test]
+    fn saved_set_is_bounded_and_does_not_relabel_existing_scan_results() {
+        let mut rules = ExtensionRules::default();
+        for index in 0..32 {
+            rules = rules
+                .with_rule(ExtensionRule::new(&format!("x{index}"), Category::Source).unwrap())
+                .unwrap();
+        }
+        assert!(
+            rules
+                .with_rule(ExtensionRule::new("another", Category::Image).unwrap())
+                .is_err()
+        );
+        let updated = rules
+            .with_rule(ExtensionRule::new(".X1", Category::Temporary).unwrap())
+            .unwrap();
+        assert_eq!(updated.rules().len(), 32);
+        assert_eq!(
+            ExtensionRules::from_json(&updated.to_json().unwrap()).unwrap(),
+            updated
+        );
+        assert!(ExtensionRules::from_json(&vec![b' '; 16 * 1024 + 1]).is_err());
+        let directory = tempfile::tempdir().unwrap();
+        let file = directory.path().join("example.x1");
+        std::fs::write(&file, b"fixture").unwrap();
+        let scan = crate::scan::scan(
+            directory.path(),
+            &crate::scan::ScanOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(scan.files.len(), 1);
+        assert_eq!(scan.files[0].category, Category::Other);
+        assert_eq!(
+            updated.hint(&scan.files[0].path).proposed,
+            Category::Temporary
+        );
+        assert_eq!(scan.files[0].category, Category::Other);
+        assert_eq!(std::fs::read(file).unwrap(), b"fixture");
     }
 
     #[test]
