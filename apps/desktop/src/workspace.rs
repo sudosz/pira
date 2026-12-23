@@ -317,6 +317,7 @@ pub struct Workspace {
     filter_generation: file_filter::Generation,
     pub compare_order: TableOrder<CompareColumn>,
     pub navigation_scroll: gpui::ScrollHandle,
+    pub navigation_focus: [FocusHandle; 12],
     pub files_scroll: UniformListScrollHandle,
     pub overview_scroll: gpui::ScrollHandle,
     pub cleanup_scroll: gpui::ScrollHandle,
@@ -353,10 +354,29 @@ impl Workspace {
         bundled_fonts: bool,
         focus: FocusHandle,
         system_appearance: WindowAppearance,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let appearance = crate::appearance::load();
         let dark = appearance.theme_mode.is_dark(system_appearance);
+        let navigation_focus = std::array::from_fn(|_| cx.focus_handle());
+        for page in crate::view::STORAGE_PAGES
+            .into_iter()
+            .chain(crate::view::MORE_PAGES)
+        {
+            let index = crate::view::navigation_child_index(page);
+            cx.on_focus(
+                &navigation_focus[page as usize],
+                window,
+                move |this, _, cx| {
+                    if let Some(index) = index {
+                        this.navigation_scroll.scroll_to_item(index);
+                        cx.notify();
+                    }
+                },
+            )
+            .detach();
+        }
         let file_query = cx.new(|cx| SearchInput::new(dark, cx));
         #[cfg(target_os = "linux")]
         let overview_delete_input =
@@ -498,6 +518,7 @@ impl Workspace {
             filter_generation: Default::default(),
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             navigation_scroll: Default::default(),
+            navigation_focus,
             files_scroll: UniformListScrollHandle::new(),
             overview_scroll: Default::default(),
             cleanup_scroll: Default::default(),
@@ -1780,7 +1801,8 @@ pub fn run() {
                     cx.new(|cx| {
                         let focus = cx.focus_handle();
                         window.focus(&focus, cx);
-                        let mut app = Workspace::new(bundled_fonts, focus, window.appearance(), cx);
+                        let mut app =
+                            Workspace::new(bundled_fonts, focus, window.appearance(), window, cx);
                         cx.observe_window_appearance(window, |app, window, cx| {
                             if app.theme_mode == ThemeMode::System {
                                 app.apply_palette(

@@ -220,11 +220,16 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 rect = bounds(nav)
                 return rect if 0 < rect.height < 500 else None
             region = wait(compact_navigation, "compact navigation viewport")
-            subprocess.run(["xdotool", "mousemove", str(region.x + region.width // 2),
+            # GPUI returns window-relative extents even for SCREEN on this X11 backend.
+            # Use the mapped window origin rather than clicking outside it after resize.
+            main_before = bounds(wait(lambda: find("Find matching files"), "main content before sidebar scroll"))
+            subprocess.run(["xdotool", "mousemove", "--window", xid, str(region.x + region.width // 2),
                             str(region.y + region.height // 2), "click", "--repeat", "16", "5"],
                            check=True, timeout=8)
             r = wait(lambda: visible_in_sidebar("Tools"), "Tools reachable by sidebar wheel at 880×550")
-            subprocess.run(["xdotool", "mousemove", str(r.x + r.width // 2),
+            main_after = bounds(wait(lambda: find("Find matching files"), "main content after sidebar scroll"))
+            assert (main_before.x, main_before.y) == (main_after.x, main_after.y), "Sidebar wheel moved main content"
+            subprocess.run(["xdotool", "mousemove", "--window", xid, str(r.x + r.width // 2),
                             str(r.y + r.height // 2), "click", "1"], check=True, timeout=5)
             wait(lambda: (node := find("Tools")) and node.get_description() == "Current section",
                  "ordinary mouse click on the visible Tools row")
@@ -238,9 +243,60 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                  "Overview palette result in the compact window")
             send_key("Return")
             wait(lambda: visible_in_sidebar("Overview"), "palette selection reveals the active navigation row")
+
+            def go_tools(alias, clipboard=False):
+                send_key("ctrl+k")
+                wait(lambda: find("Find a section"), "compact palette")
+                if clipboard:
+                    subprocess.run(["xclip", "-selection", "clipboard", "-in", "-silent"],
+                                   input=alias.encode(), check=True, timeout=5,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    send_key("ctrl+v")
+                else:
+                    subprocess.run(["xdotool", "type", "--clearmodifiers", alias], check=True, timeout=5)
+                wait(lambda: find("Tools", under=find("Go to section")) if find("Go to section") else None,
+                     "Tools alias result")
+                send_key("Return")
+                wait(lambda: (node := find("Tools")) and node.get_description() == "Current section"
+                     and visible_in_sidebar("Tools"), "alias opens same visible Tools row")
+                assert find("List desktop apps"), "Apps inventory should remain explicit"
+                assert find("List installed packages"), "Package inventory should remain explicit"
+
+            go_tools("apps")
+            go_tools("ابزار", clipboard=True)
+            send_key("ctrl+k")
+            wait(lambda: find("Find a section"), "return palette")
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "Overview"], check=True, timeout=5)
+            wait(lambda: find("Overview", under=find("Go to section")) if find("Go to section") else None,
+                 "Overview result")
+            send_key("Return")
+
+            def focused_section(name):
+                try:
+                    node = find(name)
+                    return node and node.get_state_set().contains(Atspi.StateType.FOCUSED)
+                except GLib.Error:
+                    return False
+
+            for _ in range(30):
+                send_key("Tab")
+                time.sleep(.08)
+                if focused_section("Tools"):
+                    break
+            else:
+                die("Tab could not focus Tools in the compact sidebar")
+            wait(lambda: focused_section("Tools") and visible_in_sidebar("Tools"),
+                 "keyboard-focused Tools is actually visible")
+            send_key("shift+Tab")
+            wait(lambda: focused_section("Organizer") and visible_in_sidebar("Organizer"), "reverse tab reveals Organizer")
+            send_key("Tab")
+            wait(lambda: focused_section("Tools") and visible_in_sidebar("Tools"), "forward tab reveals Tools")
+            send_key("Return")
+            wait(lambda: (node := find("Tools")) and node.get_description() == "Current section",
+                 "keyboard activation of the visible Tools control")
             subprocess.run(["xdotool", "windowsize", "--sync", xid,
                             geometry["WIDTH"], geometry["HEIGHT"]], check=True, timeout=8)
-            print("Sidebar compact navigation: all rows fit at normal height; wheel and mouse reach Tools at 880×550.")
+            print("Sidebar compact navigation: normal fit, independent wheel, mouse, Tab/Shift+Tab visible focus, keyboard activation and Apps/ابزار aliases at 880×550.")
 
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"

@@ -4020,14 +4020,14 @@ fn duplicate_results(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     )
 }
 
-const STORAGE_PAGES: [Page; 5] = [
+pub(crate) const STORAGE_PAGES: [Page; 5] = [
     Page::Overview,
     Page::Files,
     Page::Cleanup,
     Page::Duplicates,
     Page::Health,
 ];
-const MORE_PAGES: [Page; 7] = [
+pub(crate) const MORE_PAGES: [Page; 7] = [
     Page::Compare,
     Page::History,
     Page::Catalog,
@@ -4036,6 +4036,20 @@ const MORE_PAGES: [Page; 7] = [
     Page::Organizer,
     Page::Tools,
 ];
+
+/// Map a destination to its direct child row including the two section captions.
+pub(crate) fn navigation_child_index(page: Page) -> Option<usize> {
+    STORAGE_PAGES
+        .iter()
+        .position(|item| *item == page)
+        .map(|index| index + 1)
+        .or_else(|| {
+            MORE_PAGES
+                .iter()
+                .position(|item| *item == page)
+                .map(|index| index + STORAGE_PAGES.len() + 2)
+        })
+}
 
 impl Workspace {
     fn navigate_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
@@ -4097,17 +4111,7 @@ impl Workspace {
             self.page = page;
             // Both pointer and Ctrl+K navigation keep the active row visible.
             // The two section captions are direct children of the same scroll view.
-            let index = STORAGE_PAGES
-                .iter()
-                .position(|item| *item == page)
-                .map(|index| index + 1)
-                .or_else(|| {
-                    MORE_PAGES
-                        .iter()
-                        .position(|item| *item == page)
-                        .map(|index| index + STORAGE_PAGES.len() + 2)
-                });
-            if let Some(index) = index {
+            if let Some(index) = navigation_child_index(page) {
                 self.navigation_scroll.scroll_to_item(index);
             }
             #[cfg(target_os = "linux")]
@@ -4207,6 +4211,7 @@ impl Render for Workspace {
                             item.aria_description("Current section")
                         })
                         .flex_none()
+                        .track_focus(&self.navigation_focus[page as usize])
                         .tab_index(0)
                         .border_1()
                         .border_color(transparent_black())
@@ -4246,6 +4251,16 @@ impl Render for Workspace {
                                 })
                                 .child(page.title()),
                         )
+                        .on_key_down(cx.listener(
+                            move |this, event: &gpui::KeyDownEvent, window, cx| {
+                                if event.keystroke.modifiers.number_of_modifiers() == 0
+                                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                                {
+                                    this.navigate_page(page, window, cx);
+                                    cx.stop_propagation();
+                                }
+                            },
+                        ))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.navigate_page(page, window, cx);
                         })),
