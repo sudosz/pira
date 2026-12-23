@@ -182,6 +182,48 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             wait(lambda: find("Find matching files"), "pre-scan duplicate explanation")
             wait(lambda: find("Scan a folder"), "duplicate folder choice")
             print("Overview avoids duplicate navigation; no-scan sidebar routes and local actions work.")
+            # The sidebar is its own scroll viewport. At the ordinary 800px
+            # window height all navigation rows should fit, including Tools.
+            def visible_in_sidebar(section):
+                nav = find("Workspace sections")
+                target = find(section, under=nav) if nav else None
+                if not target:
+                    return None
+                r, region = bounds(target), bounds(nav)
+                return (r if r.height > 0 and region.height > 0
+                        and r.y >= region.y and r.y + r.height <= region.y + region.height
+                        else None)
+
+            wait(lambda: visible_in_sidebar("Tools"), "all navigation visible at normal height")
+            xid, = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                   "--pid", str(pid), "--name", "^Pira$"],
+                                  capture_output=True, text=True, check=True, timeout=5).stdout.split()
+            geometry = dict(line.split("=", 1) for line in subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", xid], capture_output=True,
+                text=True, check=True, timeout=5).stdout.splitlines() if "=" in line)
+            subprocess.run(["xdotool", "windowsize", "--sync", xid, "880", "550"],
+                           check=True, timeout=8)
+            def compact_navigation():
+                nav = find("Workspace sections")
+                if not nav:
+                    return None
+                rect = bounds(nav)
+                return rect if 0 < rect.height < 500 else None
+            region = wait(compact_navigation, "compact navigation viewport")
+            subprocess.run(["xdotool", "mousemove", str(region.x + region.width // 2),
+                            str(region.y + region.height // 2), "click", "--repeat", "16", "5"],
+                           check=True, timeout=8)
+            r = wait(lambda: visible_in_sidebar("Tools"), "Tools reachable by sidebar wheel at 880×550")
+            subprocess.run(["xdotool", "mousemove", str(r.x + r.width // 2),
+                            str(r.y + r.height // 2), "click", "1"], check=True, timeout=5)
+            wait(lambda: (node := find("Tools")) and node.get_description() == "Current section",
+                 "ordinary mouse click on the visible Tools row")
+            assert not find("Scan activity"), "Tools started a recursive scan"
+            frame("compact-sidebar")
+            subprocess.run(["xdotool", "windowsize", "--sync", xid,
+                            geometry["WIDTH"], geometry["HEIGHT"]], check=True, timeout=8)
+            print("Sidebar compact navigation: all rows fit at normal height; wheel and mouse reach Tools at 880×550.")
+
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"
             assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"

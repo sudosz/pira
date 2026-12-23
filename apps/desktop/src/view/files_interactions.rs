@@ -272,73 +272,75 @@ fn seek(
 }
 
 pub(super) fn scrollbar(handle: ScrollHandle, p: Palette) -> impl IntoElement {
-    div()
-        .id("files-scrollbar")
-        .flex_none()
-        .w(px(RAIL_WIDTH))
-        .h_full()
-        .child(
-            canvas(
-                |bounds, window, cx| {
-                    let state = window.use_keyed_state("thumb-grab", cx, |_, _| {
-                        Rc::new(Cell::new(None::<Pixels>))
-                    });
-                    let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                    (state.read(cx).clone(), hitbox)
-                },
-                move |bounds, (grab, hitbox), window, _| {
-                    let dragging = grab.clone();
-                    window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
-                        if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                            grab.set(None);
+    named_scrollbar("files-scrollbar", handle, p)
+}
+
+pub(super) fn named_scrollbar(
+    id: &'static str,
+    handle: ScrollHandle,
+    p: Palette,
+) -> impl IntoElement {
+    div().id(id).flex_none().w(px(RAIL_WIDTH)).h_full().child(
+        canvas(
+            |bounds, window, cx| {
+                let state = window
+                    .use_keyed_state("thumb-grab", cx, |_, _| Rc::new(Cell::new(None::<Pixels>)));
+                let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                (state.read(cx).clone(), hitbox)
+            },
+            move |bounds, (grab, hitbox), window, _| {
+                let dragging = grab.clone();
+                window.on_mouse_event(move |event: &MouseUpEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
+                        grab.set(None);
+                    }
+                });
+                let Some((top, grip)) = scrollbar_geometry(
+                    bounds.size.height,
+                    handle.max_offset().y,
+                    handle.offset().y,
+                ) else {
+                    return;
+                };
+                let clicking = dragging.clone();
+                let scroll = handle.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && event.button == MouseButton::Left
+                        && hitbox.is_hovered(window)
+                    {
+                        let (offset, inside) =
+                            thumb_grab(event.position.y - bounds.origin.y, top, grip);
+                        clicking.set(Some(offset));
+                        if !inside {
+                            seek(&scroll, bounds, event.position.y, offset, window);
                         }
-                    });
-                    let Some((top, grip)) = scrollbar_geometry(
-                        bounds.size.height,
-                        handle.max_offset().y,
-                        handle.offset().y,
-                    ) else {
+                        cx.stop_propagation();
+                    }
+                });
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
+                    if phase != DispatchPhase::Capture {
                         return;
-                    };
-                    let clicking = dragging.clone();
-                    let scroll = handle.clone();
-                    window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
-                        if phase == DispatchPhase::Bubble
-                            && event.button == MouseButton::Left
-                            && hitbox.is_hovered(window)
-                        {
-                            let (offset, inside) =
-                                thumb_grab(event.position.y - bounds.origin.y, top, grip);
-                            clicking.set(Some(offset));
-                            if !inside {
-                                seek(&scroll, bounds, event.position.y, offset, window);
-                            }
-                            cx.stop_propagation();
-                        }
-                    });
-                    window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, _| {
-                        if phase != DispatchPhase::Capture {
-                            return;
-                        }
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            dragging.set(None);
-                        } else if let Some(offset) = dragging.get() {
-                            seek(&handle, bounds, event.position.y, offset, window);
-                        }
-                    });
-                    let x = bounds.origin.x + px(3.);
-                    window.paint_quad(fill(
-                        Bounds::new(point(x, bounds.origin.y), size(px(6.), bounds.size.height)),
-                        rgb(p.border),
-                    ));
-                    window.paint_quad(fill(
-                        Bounds::new(point(x, bounds.origin.y + top), size(px(6.), grip)),
-                        rgb(p.muted),
-                    ));
-                },
-            )
-            .size_full(),
+                    }
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        dragging.set(None);
+                    } else if let Some(offset) = dragging.get() {
+                        seek(&handle, bounds, event.position.y, offset, window);
+                    }
+                });
+                let x = bounds.origin.x + px(3.);
+                window.paint_quad(fill(
+                    Bounds::new(point(x, bounds.origin.y), size(px(6.), bounds.size.height)),
+                    rgb(p.border),
+                ));
+                window.paint_quad(fill(
+                    Bounds::new(point(x, bounds.origin.y + top), size(px(6.), grip)),
+                    rgb(p.muted),
+                ));
+            },
         )
+        .size_full(),
+    )
 }
 
 #[cfg(test)]

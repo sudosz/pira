@@ -4068,7 +4068,9 @@ impl Render for Workspace {
             .aria_label("Workspace sections")
             .flex_1()
             .min_h_0()
+            .min_w_0()
             .overflow_y_scroll()
+            .track_scroll(&self.navigation_scroll)
             .flex()
             .flex_col()
             .gap_1();
@@ -4093,9 +4095,9 @@ impl Render for Workspace {
                         .focus_visible(move |style| style.border_color(rgb(p.focus)))
                         .flex()
                         .items_center()
-                        .gap_3()
-                        .px_3()
-                        .py(px(if compact { 5. } else { 8. }))
+                        .gap_2()
+                        .px_2()
+                        .h(px(if compact { 32. } else { 36. }))
                         .rounded(px(5.))
                         .cursor_pointer()
                         .bg(rgb(if self.page == page { p.active } else { p.side }))
@@ -4132,16 +4134,32 @@ impl Render for Workspace {
                 );
             }
         }
-        let nav = nav.child(links).child(appearance_controls::render(
-            self,
-            if self.page == Page::Remote {
-                "READ-ONLY SFTP"
-            } else {
-                "LOCAL & PRIVATE"
-            },
-            p,
-            cx,
-        ));
+        // The sidebar has its own scroll rail: compact windows should never
+        // hide Tools without a discoverable way to reach it.
+        let nav = nav
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(links)
+                    .child(files_interactions::named_scrollbar(
+                        "navigation-scrollbar",
+                        self.navigation_scroll.clone(),
+                        p,
+                    )),
+            )
+            .child(appearance_controls::render(
+                self,
+                if self.page == Page::Remote {
+                    "READ-ONLY SFTP"
+                } else {
+                    "LOCAL & PRIVATE"
+                },
+                p,
+                cx,
+            ));
         let files_page = self.page == Page::Files;
         let live_files = files_page && self.browsing_live();
         let files_have_list = files_page && (self.scan.is_some() || live_files);
