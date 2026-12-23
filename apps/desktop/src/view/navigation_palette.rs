@@ -72,7 +72,9 @@ fn aliases(page: Page) -> &'static str {
         Page::Duplicates => "duplicate فایل های تکراری فایلهای تکراری فایل تکراری",
         Page::Compare => "diff مقایسه تفاوت",
         Page::Health => "smart s.m.a.r.t. nvme sata سلامت دیسک دما",
-        Page::Tools => "utilities package packages pacman dpkg ابزار ابزارها بسته بسته‌ها",
+        Page::Tools => {
+            "utilities app apps application applications package packages pacman dpkg ابزار ابزارها بسته بسته‌ها"
+        }
         Page::Catalog => "inventory index فهرست کاتالوگ ایندکس",
         Page::Backups => "backup restic بکاپ پشتیبان پشتیبان گیری پشتیبانگیری",
         Page::Remote => "sftp سرور اتصال راه دور",

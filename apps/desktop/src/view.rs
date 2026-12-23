@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod app_inventory;
 mod appearance_controls;
 mod backup_retention;
 mod cleanup_panel;
@@ -3914,6 +3916,10 @@ impl Workspace {
             if self.page == Page::Cleanup {
                 self.manual_hold.leave();
             }
+            #[cfg(target_os = "linux")]
+            if self.page == Page::Tools {
+                self.app_inventory.clear();
+            }
             if self.page == Page::History {
                 self.space_history.invalidate();
             }
@@ -4671,6 +4677,7 @@ impl Render for Workspace {
             Page::Tools => {
                 #[cfg(target_os = "linux")]
                 {
+                    body = body.child(app_inventory::render(self, p, cx));
                     body = body.child(package_inventory::render(self, p, cx));
                 }
                 body = body.child(

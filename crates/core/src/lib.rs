@@ -9,6 +9,8 @@ pub mod category_rules_store;
 pub mod classify;
 pub mod cleanup_impact;
 pub mod compare;
+#[cfg(target_os = "linux")]
+pub mod desktop_apps;
 pub mod duplicate;
 pub mod file_preview;
 pub mod health;
