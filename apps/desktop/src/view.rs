@@ -194,8 +194,9 @@ fn caption(text: &'static str, p: Palette) -> Div {
         .child(text)
 }
 
-// Only the incoming title or inspector heading moves; controls, table rows and
-// scroll areas stay fixed. Both user and OS reduced motion bypass the animator.
+// Titles may translate a few pixels; a dialog may fade with zero offset.
+// Controls, table rows and scroll hitboxes stay fixed. User and OS reduced
+// motion both bypass the animator.
 fn reveal(
     element: Div,
     id: (&'static str, u64),

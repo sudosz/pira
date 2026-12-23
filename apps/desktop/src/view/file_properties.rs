@@ -498,7 +498,7 @@ pub(super) fn dialog(
                 .max_w(px(580.))
                 .max_h((window_height - px(32.)).max(px(1.)))
                 .overflow_y_scroll()
-                .child(
+                .child(super::reveal(
                     panel(p)
                         .w_full()
                         .shadow_lg()
@@ -549,7 +549,11 @@ pub(super) fn dialog(
                             Tab::General => general(this, details, p, cx),
                             Tab::Permissions => permissions(details, p),
                         }),
-                ),
+                    ("properties-dialog-entrance", this.inspector_epoch),
+                    this.motion && !cx.reduce_motion(),
+                    140,
+                    0.0,
+                )),
         )
 }
 
