@@ -65,8 +65,11 @@ vendored source. A second x64 Windows runner verifies the exact revision, packag
 inventory and extracted executable headers before exercising the extracted CLI
 and the desktop's pre-GUI argument path. The CLI checks a scan and a reviewed
 transfer in disposable directories. Only the verification job retains the
-candidate artifacts. This is not an installer, upgrade, GUI launch, signed
-release, or Windows benchmark, and it does not schedule a macOS job.
+candidate artifacts. On interactive runners the verifier also launches the
+packaged desktop for the scoped Transfer/Verify UI Automation check; a
+noninteractive runner explicitly reports it as not tested. This is not an
+installer, upgrade, full GUI acceptance, signed release, or Windows benchmark,
+and it does not schedule a macOS job.
 
 ### Optional CircleCI desktop smoke
 
@@ -76,8 +79,8 @@ workflow parameters false. Check that the configuration and checkout branches
 both point to the intended experimental revision. The Linux job builds that
 revision and runs separate Explorer, Properties, treemap, Transfer Verify,
 Cut/undo and private transfer report fixtures. It also exercises accessible
-navigation, Cleanup, live folder browsing, backup retention preview, and
-first-run sample/Help. Fixtures use private X11 displays and the relevant
+navigation, Cleanup, live folder browsing, backup retention preview, scan
+coverage, Apps inventory and first-run sample/Help. [Validation #66](https://app.circleci.com/pipelines/circleci/M1sPbQXusraSSUT38BQX9F/535e96f9-e3ba-4e83-a8ce-df217d11b203/66?useNewPipelines=false), job 225 at `255bf16`, passed grouped permission issues, indexed folder shares, exact path copying, rescan and Apps keyboard navigation on synthetic fixtures. Fixtures use private X11 displays and the relevant
 tests use private D-Bus sessions. The retention fixture checks two independent
 groups, paging and exact clipboard values against a synthetic read-only
 provider, not a real repository or pruning. Button roles are compared by
