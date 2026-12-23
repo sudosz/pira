@@ -557,7 +557,7 @@ fn indexed_modified_cell(
             })
             .into()
         })
-        .child(label(short, p.muted).truncate())
+        .child(label(short, p.muted).text_size(px(12.)).truncate())
 }
 
 fn category_chip(
