@@ -430,8 +430,20 @@ mod linux {
             }
             // O_PATH proved regular type before acquiring a readable handle.
             // Access time is never changed; refusal is safer than fallback.
-            let mut data: File = nix::open(
-                format!("/proc/self/fd/{}", self.anchored.as_raw_fd()),
+            let fds = nix::open(
+                "/proc/self/fd",
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            if nix::fstatfs(&fds)?.f_type != nix::PROC_SUPER_MAGIC {
+                return Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "cannot acquire a pinned regular-file descriptor",
+                ));
+            }
+            let mut data: File = nix::openat(
+                &fds,
+                self.anchored.as_raw_fd().to_string(),
                 OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOATIME,
                 Mode::empty(),
             )?
