@@ -319,6 +319,7 @@ pub struct Workspace {
     pub matched_files: Option<Vec<usize>>,
     pub filter_pending: bool,
     filter_task: Option<Task<()>>,
+    filter_cancel: Option<Arc<AtomicBool>>,
     filter_generation: file_filter::Generation,
     pub compare_order: TableOrder<CompareColumn>,
     pub compare_sort_focus: [FocusHandle; 3],
@@ -387,7 +388,8 @@ impl Workspace {
             )
             .detach();
         }
-        let file_query = cx.new(|cx| SearchInput::new(dark, cx));
+        let file_query =
+            cx.new(|cx| SearchInput::new(dark, cx).with_accessible_name("Search indexed files"));
         #[cfg(target_os = "linux")]
         let live_query = cx.new(|cx| {
             SearchInput::with_placeholder(dark, "Filter this folder by name", cx)
@@ -541,6 +543,7 @@ impl Workspace {
             matched_files: None,
             filter_pending: false,
             filter_task: None,
+            filter_cancel: None,
             filter_generation: Default::default(),
             compare_order: TableOrder::new(CompareColumn::Path, Direction::Ascending),
             compare_sort_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1429,6 +1432,9 @@ impl Workspace {
     }
 
     fn invalidate_file_filter(&mut self) -> u64 {
+        if let Some(cancel) = self.filter_cancel.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         self.filter_task = None;
         self.filter_pending = false;
         self.filter_generation.next()
@@ -1463,32 +1469,48 @@ impl Workspace {
         let timer = trigger
             .debounce()
             .map(|delay| cx.background_executor().timer(delay));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.filter_cancel = Some(cancel.clone());
         let job = cx.background_spawn(async move {
             if let Some(timer) = timer {
                 timer.await;
             }
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
             if let Some((path, folders)) = folder {
                 if let Some(folder) = folders.get(&path) {
                     let mut matches = if include_subfolders {
-                        file_filter::matching_candidates(
+                        file_filter::matching_candidates_cancellable(
                             &scan,
                             folders.subtree_file_indices(&path),
                             &query,
                             category,
+                            &cancel,
                         )
                     } else {
-                        file_filter::matching_indices(&scan, Some(&folder.files), &query, category)
-                    };
+                        file_filter::matching_indices_cancellable(
+                            &scan,
+                            Some(&folder.files),
+                            &query,
+                            category,
+                            &cancel,
+                        )
+                    }?;
+                    if cancel.load(Ordering::Relaxed) {
+                        return None;
+                    }
                     table_order::sort_file_subset(&scan.files, &mut matches, column, direction);
-                    return matches;
+                    return (!cancel.load(Ordering::Relaxed)).then_some(matches);
                 }
-                return Vec::new();
+                return Some(Vec::new());
             }
-            file_filter::matching_indices(
+            file_filter::matching_indices_cancellable(
                 &scan,
                 order.as_deref().map(Vec::as_slice),
                 &query,
                 category,
+                &cancel,
             )
         });
         self.filter_task = Some(cx.spawn(async move |weak, cx| {
@@ -1500,6 +1522,11 @@ impl Workspace {
                     return;
                 }
                 this.filter_pending = false;
+                this.filter_cancel = None;
+                let Some(indices) = indices else {
+                    cx.notify();
+                    return;
+                };
                 this.matched_files = Some(indices);
                 this.files_scroll
                     .scroll_to_item_strict(0, ScrollStrategy::Top);
@@ -1545,6 +1572,7 @@ impl Workspace {
         };
         self.file_selection = Default::default();
         self.largest_file_menu = None;
+        self.invalidate_file_filter();
         let direction = self.file_order.next_direction(column, initial);
         self.file_order.pending = true;
         let rows = scan.clone();
