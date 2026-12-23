@@ -2675,3 +2675,63 @@ fn checksum_manifest_cli_reviews_exact_stdin_and_never_writes_members() {
     assert_eq!(fs::read(root.join("گزارش.txt")).unwrap(), b"xyz");
     assert_eq!(fs::read_dir(root).unwrap().count(), 2);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cli_archive_inspect_is_metadata_only_and_refuses_unsupported_archives() {
+    // Real ZIP32 stored abc with exact CRC; no archive comment, 1 member.
+    let mut bytes = vec![];
+    let name = b"abc.txt";
+    let put16 = |out: &mut Vec<u8>, value: u16| out.extend(value.to_le_bytes());
+    let put32 = |out: &mut Vec<u8>, value: u32| out.extend(value.to_le_bytes());
+    bytes.extend(b"PK\x03\x04");
+    for value in [20, 0, 0, 0, 0] {
+        put16(&mut bytes, value);
+    }
+    for value in [0x352441c2, 3, 3] {
+        put32(&mut bytes, value);
+    }
+    put16(&mut bytes, name.len() as u16);
+    put16(&mut bytes, 0);
+    bytes.extend(name);
+    bytes.extend(b"abc");
+    let start = bytes.len() as u32;
+    bytes.extend(b"PK\x01\x02");
+    for value in [0x0314, 20, 0, 0, 0, 0] {
+        put16(&mut bytes, value);
+    }
+    for value in [0x352441c2, 3, 3] {
+        put32(&mut bytes, value);
+    }
+    for value in [name.len() as u16, 0, 0, 0, 0] {
+        put16(&mut bytes, value);
+    }
+    put32(&mut bytes, 0o100644 << 16);
+    put32(&mut bytes, 0);
+    bytes.extend(name);
+    let size = bytes.len() as u32 - start;
+    bytes.extend(b"PK\x05\x06");
+    for value in [0, 0, 1, 1] {
+        put16(&mut bytes, value);
+    }
+    put32(&mut bytes, size);
+    put32(&mut bytes, start);
+    put16(&mut bytes, 0);
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("sample.zip");
+    fs::write(&archive, &bytes).unwrap();
+    let result = json(run(&["archive-inspect", path(&archive)]));
+    assert_eq!(result["mode"], "zip32_central_directory_only");
+    assert_eq!(result["members"][0]["name"], "abc.txt");
+    assert_eq!(result["declared_uncompressed_bytes"], 3);
+    assert_eq!(result["extraction_authorized"], false);
+    assert_eq!(result["integrity_verified"], false);
+    assert_eq!(fs::read(&archive).unwrap(), bytes);
+    let unsupported = dir.path().join("unsupported.zip");
+    let mut malformed = bytes;
+    malformed.push(1);
+    fs::write(&unsupported, malformed).unwrap();
+    let result = run(&["archive-inspect", path(&unsupported)]);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+}

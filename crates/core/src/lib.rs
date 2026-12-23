@@ -37,6 +37,7 @@ pub mod transfer;
 pub mod transfer_plan;
 #[cfg(any(windows, test))]
 pub mod windows_health;
+pub mod zip_inventory;
 #[cfg(windows)]
 pub use pira_windows_apps as windows_apps;
 

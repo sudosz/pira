@@ -80,6 +80,9 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect bounded ZIP32 central-directory metadata, without extracting (Linux).
+    ArchiveInspect { file: PathBuf },
+
     /// Compute or compare a digest for one local regular file without writing.
     Checksum {
         file: PathBuf,
@@ -760,6 +763,9 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 report.review()?
             }
+        }
+        Command::ArchiveInspect { file } => {
+            serde_json::to_value(pira_core::zip_inventory::inspect(&file)?)?
         }
         Command::Checksum {
             file,
