@@ -53,7 +53,14 @@ printf 'Reviewed Pira amd64 package pair: %s -> %s.\n' "$old_version" "$new_vers
 # Preflight checks the exact staged pair without APT or a user lookup.
 umask 077
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+legacy=
+system=
+cleanup() {
+  [[ -z "$legacy" ]] || rm -rf -- "$legacy"
+  [[ -z "$system" ]] || rm -rf -- "$system"
+  rm -rf -- "$work"
+}
+trap cleanup EXIT
 mkdir "$work/packages"
 staged_candidate="$work/packages/${candidate##*/}"
 # Use private copies of the reviewed bytes. The candidate digest is read from
@@ -92,8 +99,12 @@ paths=(usr/bin/pira usr/bin/pira-desktop
 for path in "${paths[@]}"; do
   [[ ! -e "/$path" && ! -L "/$path" ]] || fail "Pira files already exist: /$path"
 done
-mkdir "$work/legacy-user" "$work/system-user"
-chown nobody:nogroup "$work/legacy-user" "$work/system-user"
+# Verify opens every directory in a path for reading. The APT staging
+# directory is search-only for non-root users, so keep both fixture homes
+# directly under /tmp, like the clean-install rehearsal.
+legacy=$(mktemp -d -- /tmp/pira-apt-upgrade-legacy.XXXXXX)
+system=$(mktemp -d -- /tmp/pira-apt-upgrade-system.XXXXXX)
+chown nobody:nogroup "$legacy" "$system"
 chmod 0711 "$work"
 chmod 0755 "$work/packages"
 dpkg_status_version() {
@@ -113,8 +124,6 @@ assert_package_files() {
   python3 "$script/verify-linux-installed-payload.py" "$expected_archive" /
 }
 lifecycle="$script/verify-linux-install.sh"
-legacy="$work/legacy-user"
-system="$work/system-user"
 as_test_user() { runuser -u nobody -- bash "$lifecycle" "$1" "$2"; }
 launch_and_check_preferences() {
   local home
