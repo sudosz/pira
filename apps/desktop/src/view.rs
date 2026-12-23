@@ -3152,9 +3152,72 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             cx,
         ));
     }
+    let mut sizes = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(label("Size", p.dim).w(px(55.)));
+    for (index, (bounds, title)) in [
+        ((None, None), "Any size"),
+        ((None, Some(1024 * 1024 - 1)), "Under 1 MiB"),
+        ((Some(100 * 1024 * 1024), None), "100 MiB+"),
+        ((Some(1024 * 1024 * 1024), None), "1 GiB+"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        sizes = sizes.child(action(
+            ("catalog-size", index),
+            title,
+            p,
+            model.size_bounds == bounds,
+            move |this, _, _, cx| {
+                let model = &mut this.saved_catalog;
+                if !model.pending && model.rules_loading.is_none() && model.refreshing.is_none() {
+                    model.size_bounds = bounds;
+                    model.result = None;
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+    }
+    let mut orders = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_1()
+        .child(label("Order", p.dim).w(px(55.)));
+    for (index, (order, title)) in [
+        (pira_core::catalog::SearchOrder::Largest, "Largest first"),
+        (pira_core::catalog::SearchOrder::Smallest, "Smallest first"),
+        (pira_core::catalog::SearchOrder::Path, "Path A–Z"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        orders = orders.child(action(
+            ("catalog-order", index),
+            title,
+            p,
+            model.order == order,
+            move |this, _, _, cx| {
+                let model = &mut this.saved_catalog;
+                if !model.pending && model.rules_loading.is_none() && model.refreshing.is_none() {
+                    model.order = order;
+                    model.result = None;
+                    cx.notify();
+                }
+            },
+            cx,
+        ));
+    }
     let search = panel(p).child(heading("Search saved files", p))
         .child(model.query.clone())
         .child(filters)
+        .child(sizes)
+        .child(orders)
         .child(div().flex().flex_wrap().gap_2()
             .child(action("catalog-persian", if model.persian { "Persian matching: on" } else { "Persian matching: off" }, p, false,
                 |this, _, _, cx| {
@@ -3167,7 +3230,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 }, cx))
             .when(ready, |row| row.child(action("catalog-search", "Search catalog", p, true, |this, _, _, cx| this.query_saved_catalog(cx), cx)))
             .when(model.pending, |row| row.child(label("Reading saved index…", p.muted))))
-        .child(label("Read-only search. Results are from the last refresh, not live file metadata. Up to 50 results by size.", p.muted));
+        .child(label("Read-only search. The latest saved snapshot is filtered and ordered before the 50-result limit.", p.muted));
     let mut refresh = panel(p).child(heading("Refresh this index", p)).child(label(
         "Scans the selected folder only when you confirm. Saves relative names, categories and sizes in the private store, not file contents.",
         p.muted,
@@ -3398,6 +3461,13 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             for (i, hit) in result.matches.iter().enumerate() {
                 list = list.child(
                     div()
+                        .id(("catalog-result-row", i))
+                        .role(Role::Group)
+                        .aria_label(format!(
+                            "Saved file: {}",
+                            typography::path_label(Path::new(&hit.relative_path))
+                        ))
+                        .aria_description(human_bytes(hit.logical_bytes))
                         .flex()
                         .items_center()
                         .gap_3()
@@ -3413,9 +3483,13 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                         .when_some(
                             catalog_clipboard_path(root, &hit.relative_path),
                             |row, path| {
-                                row.child(action(
+                                row.child(named_action(
                                     ("catalog-copy", i),
                                     "Copy path",
+                                    format!(
+                                        "Copy path: {}",
+                                        typography::path_label(Path::new(&hit.relative_path))
+                                    ),
                                     p,
                                     false,
                                     move |this, _, _, cx| {

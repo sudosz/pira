@@ -160,6 +160,8 @@ pub struct SavedCatalog {
     pub store_pending: bool,
     pub store_notice: Option<&'static str>,
     pub category: Option<Category>,
+    pub size_bounds: (Option<u64>, Option<u64>),
+    pub order: catalog::SearchOrder,
     pub persian: bool,
     pub pending: bool,
     pub refresh_confirm: bool,
@@ -499,6 +501,8 @@ impl Workspace {
                 store_pending: false,
                 store_notice: None,
                 category: None,
+                size_bounds: (None, None),
+                order: catalog::SearchOrder::Largest,
                 persian: false,
                 pending: false,
                 refresh_confirm: false,
@@ -741,14 +745,23 @@ impl Workspace {
         } else {
             catalog::SearchMode::Literal
         };
-        let category = model.category;
+        let options = catalog::SearchOptions {
+            category: model.category,
+            mode,
+            min_bytes: model.size_bounds.0,
+            max_bytes: model.size_bounds.1,
+            order: model.order,
+            ..Default::default()
+        };
         model.result = None;
         model.pending = true;
         let expected_query = query.clone();
+        let expected_root = root.clone();
+        let expected_store = store.clone();
         let job = cx.background_spawn(async move {
             (|| {
                 let root = std::path::absolute(root)?;
-                let found = catalog::search_with_mode(&store, &root, &query, category, 50, mode)?;
+                let found = catalog::search_with_options(&store, &root, &query, options)?;
                 Ok::<_, std::io::Error>((root, found))
             })()
             .map_err(|error| error.to_string())
@@ -758,7 +771,14 @@ impl Workspace {
             let _ = weak.update(cx, |this, cx| {
                 let model = &mut this.saved_catalog;
                 model.pending = false;
-                if model.query.read(cx).query() == expected_query {
+                if model.query.read(cx).query() == expected_query
+                    && model.root.as_ref() == Some(&expected_root)
+                    && model.store.as_ref() == Some(&expected_store)
+                    && model.size_bounds == (options.min_bytes, options.max_bytes)
+                    && model.order == options.order
+                    && model.category == options.category
+                    && model.persian == (options.mode == catalog::SearchMode::Persian)
+                {
                     model.result = Some(outcome);
                 }
                 cx.notify();
