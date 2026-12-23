@@ -505,7 +505,17 @@ and built-in fallback. Edits, selection changes, reloads and saved rule changes
 clear the earlier result. This is scoped classification in Organizer only:
 the original content, metadata, indexed scans, saved catalog categories,
 Cleanup and default CLI remain untouched. No watcher or automatic file move is
-enabled. Saved rule management is not yet supported on Windows or macOS.
+enabled. After an explicit Overview scan, **Compare indexed scan** in the
+loaded Organizer rule panel offers a separate read-only category-impact
+comparison. Its immutable loaded rule and scan snapshots show before/after
+logical bytes and file counts per category, matches versus actual category
+reassignments per rule, partial-scan counts, and up to twelve indexed examples
+with copyable UTF-8 paths. It never opens these paths or reclassifies the
+scan/catalog; logical bytes are not a reclaim estimate and indexed files may
+have changed on disk. A changed scan, rule edit/reload, or leaving Organizer
+invalidates the comparison; cancellation returns no comparison. The next
+explicit scan still uses built-in categories. Saved rule management and
+indexed-rule impact are not yet supported on Windows or macOS.
 
 ### Rename and undo one reviewed file on Linux
 

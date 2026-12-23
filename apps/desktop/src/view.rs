@@ -1722,6 +1722,151 @@ fn manual_hold_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
 }
 
 #[cfg(target_os = "linux")]
+fn category_impact_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use pira_core::category_impact::Totals;
+    let studio = &this.organizer.rule_studio;
+    let loaded = studio.loaded.as_ref().and_then(|rules| rules.as_ref().ok());
+    let mut card = div().flex().flex_col().gap_3().border_t_1().border_color(rgb(p.border)).pt_3()
+        .child(heading("Impact on existing scan", p))
+        .child(label("Compare built-in and proposed category totals using the loaded rule snapshot and existing indexed filenames and logical sizes only. No new scan, content reads, catalog refresh, file actions, or changes to original scan categories.", p.muted));
+    if this.scan.is_none() {
+        return card.child(label(
+            "No existing scan. You can explicitly scan a folder from Overview, then return here.",
+            p.muted,
+        ));
+    }
+    card = card.when(
+        this.cancel.is_none() && !this.organizer.pending && !this.picker_open,
+        |section| {
+            section.child(action(
+                "organizer-compare-impact",
+                "Compare indexed scan",
+                p,
+                false,
+                |this, _, _, cx| this.compare_organizer_rule_impact(cx),
+                cx,
+            ))
+        },
+    );
+    let Some(preview) = studio.impact.as_ref() else {
+        return card;
+    };
+    if !preview.is_current(this.scan.as_ref(), loaded) {
+        return card.child(label(
+            "The scan or loaded rules changed. Compare again for the current indexed results.",
+            p.muted,
+        ));
+    }
+    let report = &preview.report;
+    let totals = |value: Totals| format!("{} files · {} bytes", value.files, value.logical_bytes);
+    let partial = report.cancelled_scan || report.truncated_scan || report.scan_errors > 0;
+    card = card.child(label(typography::path_label(&preview.root), p.muted))
+        .child(label(format!("{} loaded rules · {} indexed files · {} logical bytes", preview.rules.rules().len(), report.indexed.files, report.indexed.logical_bytes), p.text))
+        .child(label(format!("{} scan results · {} errors · {} links skipped · {} directories excluded", if partial { "Partial" } else { "Completed" }, report.scan_errors, report.skipped_links, report.excluded_directories), p.muted))
+        .child(label("Only already indexed rows are counted. Files may since have changed; no freshness or disk-space reclamation is inferred.", p.muted))
+        .child(div().flex().flex_wrap().gap_3()
+            .child(div().flex_1().min_w(px(150.)).child(label("RULE MATCHES", p.dim)).child(heading(totals(report.matched), p)))
+            .child(div().flex_1().min_w(px(150.)).child(label("CATEGORY REASSIGNMENTS", p.dim)).child(heading(totals(report.changed), p))))
+        .child(label("A rule can match a filename without changing its built-in category. Totals below are logical bytes, not reclaimable space.", p.muted))
+        .child(div().flex().flex_wrap().gap_2().pt_2()
+            .child(div().flex_1().min_w(px(105.)).child(label("CATEGORY", p.dim)))
+            .child(div().flex_1().min_w(px(140.)).child(label("BUILT-IN", p.dim)))
+            .child(div().flex_1().min_w(px(140.)).child(label("PROPOSED", p.dim))));
+    for (index, (category, row)) in report.categories.iter().enumerate() {
+        let category = table_order::category_label(*category);
+        let before = totals(row.built_in);
+        let after = totals(row.proposed);
+        card = card.child(
+            div()
+                .id(("rule-impact-category", index))
+                .role(Role::Group)
+                .aria_label(format!("{category}: built-in {before}; proposed {after}"))
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .pt_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(105.))
+                        .child(label(category, p.text)),
+                )
+                .child(div().flex_1().min_w(px(140.)).child(label(before, p.muted)))
+                .child(div().flex_1().min_w(px(140.)).child(label(after, p.text))),
+        );
+    }
+    if !report.rules.is_empty() {
+        card = card.child(heading("Rule contributions", p));
+        for (index, row) in report.rules.iter().enumerate() {
+            let title = format!(
+                ".{} → {}",
+                row.suffix,
+                table_order::category_label(row.category)
+            );
+            let matched = totals(row.matched);
+            let changed = totals(row.changed);
+            card = card.child(
+                div()
+                    .id(("rule-impact-contribution", index))
+                    .role(Role::Group)
+                    .aria_label(format!("{title}: matched {matched}; reassigned {changed}"))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_2()
+                    .child(label(title, p.text))
+                    .child(label(
+                        format!("Matched {matched} · Reassigned {changed}"),
+                        p.muted,
+                    )),
+            );
+        }
+    }
+    if !report.examples.is_empty() {
+        card = card.child(heading("Indexed reassignment examples", p))
+            .child(label("First 12 changed rows in original scan order at most. Copy a path for reference; it is not opened or rechecked.", p.muted));
+        for (index, row) in report.examples.iter().enumerate() {
+            let path = row.path.clone();
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(rgb(p.border))
+                    .pt_2()
+                    .child(label(typography::path_label(&row.path), p.text))
+                    .child(label(
+                        format!(
+                            "{} → {} · {} bytes",
+                            table_order::category_label(row.built_in),
+                            table_order::category_label(row.proposed),
+                            row.logical_bytes
+                        ),
+                        p.muted,
+                    ))
+                    .when(row.path.to_str().is_some(), |section| {
+                        section.child(named_action(
+                            ("organizer-copy-impact-path", index),
+                            "Copy indexed path",
+                            format!("Copy indexed example {} path", index + 1),
+                            p,
+                            false,
+                            move |this, _, _, cx| this.copy_organizer_impact_path(index, &path, cx),
+                            cx,
+                        ))
+                    }),
+            );
+        }
+    }
+    card
+}
+
+#[cfg(target_os = "linux")]
 fn saved_rule_studio_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.organizer;
     let studio = &model.rule_studio;
@@ -1862,6 +2007,7 @@ fn saved_rule_studio_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>
                         );
                 }
             }
+            card = card.child(category_impact_panel(this, p, cx));
         }
     }
     card
@@ -2031,8 +2177,10 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         }
     }
     if model.pending {
-        return body.child(panel(p).child(label(
-            if model.rules_busy() {
+        let status = panel(p).child(label(
+            if model.impact_busy() {
+                "Comparing existing indexed category hints…"
+            } else if model.rules_busy() {
                 "Reading or saving private category rules…"
             } else if model.actions_committing_group() {
                 "Renaming reviewed files one at a time…"
@@ -2040,7 +2188,19 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
                 "Checking the selected files and occupied names…"
             },
             p.muted,
-        )));
+        ));
+        #[cfg(target_os = "linux")]
+        let status = status.when(model.impact_busy(), |section| {
+            section.child(action(
+                "stop-organizer-rule-impact",
+                "Stop comparison",
+                p,
+                false,
+                |this, _, _, cx| this.stop_organizer_rule_impact(cx),
+                cx,
+            ))
+        });
+        return body.child(status);
     }
     {
         use crate::organizer::Mode;

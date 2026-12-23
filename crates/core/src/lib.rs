@@ -3,6 +3,7 @@
 pub mod backup;
 pub mod cargo_cleanup;
 pub mod catalog;
+pub mod category_impact;
 #[cfg(target_os = "linux")]
 pub mod category_rules_store;
 pub mod classify;

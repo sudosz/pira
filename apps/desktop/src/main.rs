@@ -13,6 +13,8 @@ mod organizer;
 mod organizer_actions;
 #[cfg(target_os = "linux")]
 mod organizer_group;
+#[cfg(target_os = "linux")]
+mod organizer_impact;
 mod remote_bookmarks;
 mod remote_browser;
 mod ring_math;

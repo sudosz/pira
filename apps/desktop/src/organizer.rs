@@ -65,7 +65,14 @@ fn preview_rule(names: &[String], raw: &str, category: Category) -> Result<Vec<R
 }
 
 #[cfg(target_os = "linux")]
+use crate::organizer_impact::ImpactPreview;
+#[cfg(target_os = "linux")]
 use pira_core::classify::ExtensionRules;
+#[cfg(target_os = "linux")]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 #[cfg(target_os = "linux")]
 pub struct RuleChange {
@@ -84,6 +91,9 @@ pub struct RuleStudio {
     pub classified: Option<Vec<RuleRow>>,
     pub notice: Option<&'static str>,
     pub busy: bool,
+    pub impact: Option<ImpactPreview>,
+    pub impact_busy: bool,
+    impact_cancel: Option<Arc<AtomicBool>>,
 }
 
 #[cfg(target_os = "linux")]
@@ -229,6 +239,17 @@ impl Organizer {
         })
     }
 
+    pub fn impact_busy(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.rule_studio.impact_busy
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
+
     pub fn rules_busy(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -261,6 +282,10 @@ impl Organizer {
             self.batch_review = None;
             self.rule_studio.change = None;
             self.rule_studio.classified = None;
+            self.rule_studio.impact = None;
+            if let Some(cancel) = &self.rule_studio.impact_cancel {
+                cancel.store(true, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -597,6 +622,7 @@ impl Workspace {
             return;
         };
         studio.classified = None;
+        studio.impact = None;
         studio.notice = None;
         studio.busy = true;
         self.organizer.pending = true;
@@ -643,6 +669,102 @@ impl Workspace {
         model.rule_preview = None;
         model.rule_studio.classified = Some(rows);
         cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn compare_organizer_rule_impact(&mut self, cx: &mut Context<Self>) {
+        if !self.can_manage_rules() || self.cancel.is_some() {
+            return;
+        }
+        let Some(scan) = self.scan.clone() else {
+            return;
+        };
+        let Some(Ok(rules)) = &self.organizer.rule_studio.loaded else {
+            return;
+        };
+        let rules = rules.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker_cancel = cancel.clone();
+        let generation = self.organizer.generation;
+        let studio = &mut self.organizer.rule_studio;
+        studio.impact = None;
+        studio.notice = None;
+        studio.change = None;
+        studio.impact_busy = true;
+        studio.impact_cancel = Some(cancel);
+        self.organizer.pending = true;
+        let work = cx.background_spawn(async move {
+            let result = pira_core::category_impact::compare(&scan, &rules, &worker_cancel);
+            (scan, rules, result)
+        });
+        cx.spawn(async move |weak, cx| {
+            let (scan, rules, result) = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                this.organizer.pending = false;
+                let studio = &mut this.organizer.rule_studio;
+                studio.impact_busy = false;
+                let stopped = studio.impact_cancel.take().is_some_and(|cancel| cancel.load(Ordering::Relaxed));
+                let current = this.page == Page::Organizer && this.organizer.generation == generation
+                    && this.scan.as_ref().is_some_and(|current| Arc::ptr_eq(current, &scan))
+                    && studio.loaded.as_ref().and_then(|loaded| loaded.as_ref().ok()) == Some(&rules);
+                if current {
+                    match result {
+                        _ if stopped => studio.notice = Some("Comparison stopped. Existing scan unchanged."),
+                        Ok(report) => studio.impact = Some(ImpactPreview::new(&scan, rules, report)),
+                        Err(_) => studio.notice = Some("Could not compare these indexed results. Only consistent built-in scans of at most one million files are supported. Existing scan unchanged."),
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn stop_organizer_rule_impact(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Organizer {
+            return;
+        }
+        if let Some(cancel) = &self.organizer.rule_studio.impact_cancel {
+            cancel.store(true, Ordering::Relaxed);
+            cx.notify();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn copy_organizer_impact_path(
+        &mut self,
+        index: usize,
+        expected: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_manage_rules() {
+            return;
+        }
+        let studio = &mut self.organizer.rule_studio;
+        let loaded = studio
+            .loaded
+            .as_ref()
+            .and_then(|loaded| loaded.as_ref().ok());
+        let Some(preview) = studio
+            .impact
+            .as_ref()
+            .filter(|preview| preview.is_current(self.scan.as_ref(), loaded))
+        else {
+            return;
+        };
+        if let Some(path) = preview
+            .report
+            .examples
+            .get(index)
+            .filter(|row| row.path == expected)
+            .and_then(|row| row.path.to_str())
+        {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(path.to_owned()));
+            studio.notice =
+                Some("Copied the indexed example path. It was not opened or rechecked.");
+            cx.notify();
+        }
     }
 
     pub fn preview_organizer_names(&mut self, cx: &mut Context<Self>) {

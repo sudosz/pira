@@ -150,19 +150,39 @@ impl ExtensionRules {
     }
 
     pub fn hint(&self, path: &Path) -> CategoryHint {
-        if let Some(rule) = self.0.iter().find(|rule| {
-            path.extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(&rule.suffix))
-        }) {
-            return rule.hint(path);
-        }
+        self.hint_with_index(path).0
+    }
+
+    /// A bounded, allocation-free lookup into the sorted canonical rules.
+    /// The index refers to the matching rule in rules(), not to a file.
+    pub(crate) fn hint_with_index(&self, path: &Path) -> (CategoryHint, Option<usize>) {
         let default = classify(path);
-        CategoryHint {
-            default,
-            proposed: default,
-            matched: false,
-        }
+        let matched = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .and_then(|ext| {
+                let bytes = ext.as_bytes();
+                if !(1..=32).contains(&bytes.len()) || !bytes.iter().all(u8::is_ascii_alphanumeric)
+                {
+                    return None;
+                }
+                let mut normalized = [0u8; 32];
+                normalized[..bytes.len()].copy_from_slice(bytes);
+                normalized[..bytes.len()].make_ascii_lowercase();
+                let suffix = std::str::from_utf8(&normalized[..bytes.len()]).ok()?;
+                self.0
+                    .binary_search_by(|rule| rule.suffix.as_str().cmp(suffix))
+                    .ok()
+            });
+        let proposed = matched.map_or(default, |index| self.0[index].category);
+        (
+            CategoryHint {
+                default,
+                proposed,
+                matched: matched.is_some(),
+            },
+            matched,
+        )
     }
 
     pub fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
