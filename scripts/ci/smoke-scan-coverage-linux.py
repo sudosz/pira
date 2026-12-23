@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Private non-root native scan coverage and percentage acceptance."""
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT_ENV = "PIRA_TEST_SCAN_COVERAGE_ROOT"
+BIDI = {0x2066: None, 0x2069: None}
+
+
+def drive(binary, stage):
+    assert os.getuid() != 0, "Permission denial needs a non-root test user"
+    assert stage == Path(os.environ[ROOT_ENV])
+    assert Path(os.environ["HOME"]) == stage / "home"
+    assert Path(os.environ["XDG_CONFIG_HOME"]) == stage / "config"
+    assert os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+    assert not os.environ.get("WAYLAND_DISPLAY")
+    assert re.fullmatch(r":\d+(?:\.\d+)?", os.environ["DISPLAY"])
+    import gi
+    gi.require_version("Atspi", "2.0")
+    from gi.repository import Atspi, GLib
+    root = stage / "files"
+    blocked = root / "protected-گزارش"
+    assert not os.access(blocked, os.R_OK)
+    def run(*args, **kwargs):
+        return subprocess.run(args, check=True, timeout=8, **kwargs)
+    run("gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
+        "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
+        "org.a11y.Status", "IsEnabled", "<true>")
+    Atspi.set_timeout(2000, 2000)
+    Atspi.init()
+    desktop = Atspi.get_desktop(0)
+    with (stage / "app.log").open("w+") as log:
+        app = subprocess.Popen([str(binary), str(root)], stdout=log, stderr=subprocess.STDOUT)
+        try:
+            def wait(fn, reason):
+                deadline = time.monotonic() + 20
+                while time.monotonic() < deadline:
+                    assert app.poll() is None, "App exited"
+                    try:
+                        if value := fn():
+                            return value
+                    except GLib.Error:
+                        pass
+                    time.sleep(.15)
+                raise AssertionError("Missing " + reason)
+            def appnode():
+                for i in range(desktop.get_child_count()):
+                    node = desktop.get_child_at_index(i)
+                    if node and node.get_process_id() == app.pid:
+                        return node
+            def tree(node, depth=0):
+                if node is None or depth > 22:
+                    return
+                yield node
+                for i in range(min(node.get_child_count(), 200)):
+                    yield from tree(node.get_child_at_index(i), depth+1)
+            def find(prefix):
+                return [n for n in tree(appnode()) if
+                        (n.get_name() or "").translate(BIDI).startswith(prefix)]
+            def button(prefix):
+                nodes = [n for n in find(prefix) if n.get_role() == Atspi.Role.PUSH_BUTTON]
+                return nodes[0] if len(nodes) == 1 else None
+            wait(appnode, "private accessibility app")
+            def window():
+                result = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(app.pid)],
+                                        capture_output=True, text=True, timeout=5)
+                return result.stdout.strip() if len(result.stdout.splitlines()) == 1 else None
+            win = wait(window, "mapped window")
+            run("xdotool", "windowfocus", "--sync", win)
+            run("xdotool", "windowsize", "--sync", win, "1160", "850")
+            def click(prefix):
+                for _ in range(35):
+                    node = wait(lambda: button(prefix), prefix)
+                    rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                    if rect.width > 0 and rect.height > 0 and 0 <= rect.y and rect.y + rect.height <= 850:
+                        run("xdotool", "mousemove", "--window", win,
+                            str(rect.x + rect.width//2), str(rect.y + rect.height//2), "click", "1")
+                        time.sleep(.25)
+                        return
+                    run("xdotool", "mousemove", "--window", win, "1050", "430",
+                        "click", "5" if rect.y >= 850 else "4")
+                    time.sleep(.15)
+                raise AssertionError("Cannot expose " + prefix)
+            wait(lambda: button("Folder scan details: Partial scan · 1 read issue"), "one permission issue")
+            wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "24.8% folder share")
+            wait(lambda: button("View files in large; 752 B indexed; 75.2% of indexed scan"), "75.2% folder share")
+            assert not button("Copy path: protected-")
+            click("Folder scan details: Partial scan")
+            wait(lambda: button("No read permission: 1 issues"), "grouped cause")
+            wait(lambda: button("Copy path: protected-گزارش"), "copy path control")
+            click("Copy path: protected-گزارش")
+            def clipboard():
+                result = subprocess.run(["xclip", "-selection", "clipboard", "-out"],
+                                        capture_output=True, timeout=5)
+                return result.returncode == 0 and result.stdout == os.fsencode(blocked)
+            wait(clipboard, "exact mixed-script full path in private clipboard")
+            click("No read permission:")
+            wait(lambda: not button("Copy path: protected-"), "collapsed group")
+            click("No read permission:")
+            wait(lambda: button("Copy path: protected-"), "expanded group")
+            click("Hide scan details")
+            wait(lambda: not button("Copy path: protected-"), "closed panel")
+            assert not os.access(blocked, os.R_OK), "App changed fixture permissions"
+            blocked.chmod(0o700)  # fixture-only, to prove stale scan issues clear
+            click("Rescan")
+            wait(lambda: not button("Folder scan details: Partial scan"), "clear stale partial status")
+            wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "rescan share")
+            assert (root/"small/file").read_bytes() == b"a"*248
+            assert (root/"large/file").read_bytes() == b"b"*752
+            print("Native scan coverage: one permission issue, 24.8/75.2% indexed shares, exact full path clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
+        except BaseException:
+            log.seek(0)
+            print(log.read()[-3000:], file=sys.stderr)
+            raise
+        finally:
+            app.terminate()
+            try:
+                app.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                app.kill()
+                app.wait(timeout=5)
+
+
+def main():
+    binary = Path(sys.argv[1]).resolve(strict=True)
+    if len(sys.argv) == 4 and sys.argv[2] == "--inside":
+        drive(binary, Path(sys.argv[3]).resolve(strict=True))
+        return
+    assert os.getuid() != 0
+    with tempfile.TemporaryDirectory(prefix="pira-coverage-", dir=os.getcwd()) as directory:
+        stage = Path(directory).resolve()
+        env = os.environ.copy()
+        for key in ("DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS", "AT_SPI_BUS_ADDRESS"):
+            env.pop(key, None)
+        for key, folder in (("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"),
+                            ("XDG_CACHE_HOME", "cache"), ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
+            (stage/folder).mkdir(mode=0o700)
+            env[key] = str(stage/folder)
+        config = stage/"config/pira"
+        config.mkdir(mode=0o700)
+        (config/"appearance.json").write_text('{"theme_mode":"light","motion":false}')
+        (config/"skip-intro").touch()
+        root = stage/"files"
+        root.mkdir(mode=0o700)
+        for folder, payload in (("small", b"a"*248), ("large", b"b"*752)):
+            (root/folder).mkdir()
+            (root/folder/"file").write_bytes(payload)
+        blocked = root/"protected-گزارش"
+        blocked.mkdir(mode=0o700)
+        blocked.chmod(0)
+        env.update(GSETTINGS_BACKEND="memory", LIBGL_ALWAYS_SOFTWARE="1", **{ROOT_ENV: str(stage)})
+        command = ["dbus-run-session", "--", "xvfb-run", "-a", "-s",
+                   "-screen 0 1280x960x24 -nolisten tcp", sys.executable,
+                   str(Path(__file__).resolve()), str(binary), "--inside", str(stage)]
+        try:
+            with subprocess.Popen(command, env=env, start_new_session=True) as process:
+                try:
+                    code = process.wait(timeout=150)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait(timeout=5)
+                    raise
+                if code:
+                    raise subprocess.CalledProcessError(code, command)
+        finally:
+            blocked.chmod(0o700)
+
+
+if __name__ == "__main__":
+    main()

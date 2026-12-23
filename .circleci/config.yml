@@ -159,6 +159,10 @@ jobs:
               echo 'Explicit indexed checksums, clipboard or stale-file guard did not pass.'
               outcome=1
             fi
+            if ! /usr/bin/python3 scripts/ci/smoke-scan-coverage-linux.py target/debug/pira-desktop; then
+              echo 'Scan coverage groups, clipboard or indexed folder share did not pass.'
+              outcome=1
+            fi
             if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop \
                 --quick-start --screenshots /tmp/pira-smoke-artifacts/quick-start; then
               echo 'First-run sample, keyboard Help or Skip did not pass.'
