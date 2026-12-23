@@ -579,6 +579,19 @@ enum RemoteAction {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let command = Cli::parse().command;
     match command {
+        Command::Scan {
+            root,
+            max_entries,
+            exclude_directories,
+            cross_filesystems,
+        } => run_scan(
+            root,
+            ScanOptions {
+                max_entries,
+                exclude_directories,
+                cross_filesystems,
+            },
+        ),
         Command::Copy { .. }
         | Command::CopyFiles { .. }
         | Command::MoveFile { .. }
@@ -600,6 +613,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         _ => run_other(command),
     }
+}
+
+// Serialize the collected inventory directly instead of duplicating every
+// entry in a generic serde_json::Value tree. Buffer writes to avoid a syscall
+// for each token, and preserve the legacy complete-or-no-output rule for
+// non-UTF-8 paths (JSON cannot represent those paths losslessly).
+#[inline(never)]
+fn run_scan(root: PathBuf, options: ScanOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let scan = scan::scan(&root, &options, &AtomicBool::new(false))?;
+    if scan.root.to_str().is_none() || scan.files.iter().any(|entry| entry.path.to_str().is_none())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "scan includes a path that cannot be represented as exact UTF-8 JSON",
+        )
+        .into());
+    }
+    let mut output = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+    serde_json::to_writer_pretty(&mut output, &scan)?;
+    output.write_all(b"\n")?;
+    output.flush()?;
+    Ok(())
 }
 
 // Keep the transfer and general dispatch frames separate. Unoptimized
@@ -846,20 +881,7 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
         Command::Smart { device, allow_wake } => {
             serde_json::to_value(smart::read_device(&device, allow_wake)?)?
         }
-        Command::Scan {
-            root,
-            max_entries,
-            exclude_directories,
-            cross_filesystems,
-        } => serde_json::to_value(scan::scan(
-            &root,
-            &ScanOptions {
-                max_entries,
-                exclude_directories,
-                cross_filesystems,
-            },
-            &cancel,
-        )?)?,
+        Command::Scan { .. } => unreachable!("scan routed to direct serialization"),
         Command::QuarantineFile {
             folder,
             source,

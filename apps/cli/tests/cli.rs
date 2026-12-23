@@ -1189,6 +1189,50 @@ fn cli_cleanup_holds_refuse_known_protected_scopes_and_leave_no_journal() {
 }
 
 #[test]
+fn cli_direct_scan_json_matches_typed_inventory_and_reports_partial_scan() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, data) in [
+        ("گزارش.txt", b"one".as_slice()),
+        ("Photo.PNG", b"two".as_slice()),
+        ("empty", b"".as_slice()),
+    ] {
+        fs::write(root.path().join(name), data).unwrap();
+    }
+    let opts = pira_core::scan::ScanOptions::default();
+    let expected = serde_json::to_value(
+        pira_core::scan::scan(
+            root.path(),
+            &opts,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(json(run(&["scan", path(root.path())])), expected);
+    let partial = json(run(&["scan", path(root.path()), "--max-entries", "1"]));
+    assert_eq!(partial["truncated"], true);
+    assert_eq!(partial["files"].as_array().unwrap().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_scan_does_not_publish_partial_json_for_non_utf8_names() {
+    use std::os::unix::ffi::OsStringExt;
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("normal.txt"), b"one").unwrap();
+    fs::write(
+        root.path()
+            .join(std::ffi::OsString::from_vec(b"raw-\xff.txt".to_vec())),
+        b"two",
+    )
+    .unwrap();
+    let result = run(&["scan", path(root.path())]);
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("exact UTF-8 JSON"));
+}
+
+#[test]
 fn cli_scan_clean_and_copy() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("hello.txt"), b"hello").unwrap();
