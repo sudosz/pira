@@ -732,6 +732,7 @@ fn chart_folder_list(
     use crate::folder_rings::drill_into;
     let nav = &this.ring_navigation;
     let count = root.children.len();
+    let scan_total = this.scan.as_ref().map_or(0, |scan| scan.logical_bytes);
     let mut section = div()
         .flex()
         .flex_col()
@@ -781,6 +782,7 @@ fn chart_folder_list(
         let title = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
         let full_path = typography::path_label(&root_path.join(path));
         let size = human_bytes(folder.total.bytes);
+        let share = crate::folders::indexed_share(folder.total.bytes, scan_total);
         let target = path.clone();
         section = section.child(
             chart_button(
@@ -795,7 +797,9 @@ fn chart_folder_list(
             .when(index == first, |row| {
                 row.track_focus(&nav.folder_list_first)
             })
-            .aria_label(format!("Open chart for {full_path}; {size} indexed"))
+            .aria_label(format!(
+                "Open chart for {full_path}; {size} indexed; {share} of indexed scan"
+            ))
             .hover(move |style| style.bg(rgb(p.active)))
             .tooltip(move |_, cx| {
                 cx.new(|_| FullPathTip {
@@ -805,7 +809,7 @@ fn chart_folder_list(
                 .into()
             })
             .child(label(title, p.text).truncate().flex_1().min_w_0())
-            .child(label(size, p.muted).flex_none()),
+            .child(label(format!("{size}  ·  {share}"), p.muted).flex_none()),
         );
     }
     if pages > 1 {
@@ -1054,6 +1058,7 @@ fn folder_usage(
                 ))
             },
         );
+    let scan_total = this.scan.as_ref().map_or(0, |scan| scan.logical_bytes);
     let listed_size = root
         .largest
         .iter()
@@ -1067,12 +1072,11 @@ fn folder_usage(
             p.muted,
         ));
     }
-    let mut list = div()
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_w_0()
-        .child(label("TOP FOLDERS", p.dim).px_2().pb_1());
+    let mut list = div().flex().flex_col().flex_1().min_w_0().child(
+        label("TOP FOLDERS · SHARE OF INDEXED SCAN", p.dim)
+            .px_2()
+            .pb_1(),
+    );
     for (index, (path, size)) in root.largest.iter().enumerate() {
         let color = shades[index];
         let caption = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
@@ -1102,9 +1106,16 @@ fn folder_usage(
                 .child(label(caption, p.text).flex_1().min_w_0().truncate())
                 .child(label(format!("{} files", size.files), p.muted).flex_none())
                 .child(
-                    label(human_bytes(size.bytes), p.text)
-                        .flex_none()
-                        .font_weight(FontWeight::SEMIBOLD),
+                    label(
+                        format!(
+                            "{}  ·  {}",
+                            human_bytes(size.bytes),
+                            crate::folders::indexed_share(size.bytes, scan_total)
+                        ),
+                        p.text,
+                    )
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     crate::folder_rings::open_in_files(this, &target, window, cx);
@@ -1131,7 +1142,14 @@ fn folder_usage(
                             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(color)))
                             .child(label(title, p.muted)),
                     )
-                    .child(label(human_bytes(bytes), p.muted)),
+                    .child(label(
+                        format!(
+                            "{}  ·  {}",
+                            human_bytes(bytes),
+                            crate::folders::indexed_share(bytes, scan_total)
+                        ),
+                        p.muted,
+                    )),
             );
         }
     }

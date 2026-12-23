@@ -214,9 +214,40 @@ impl Folders {
     }
 }
 
+/// The denominator is the full scan's indexed logical bytes, even while
+/// drilling into a subfolder. Unknown and empty totals are not percentages.
+pub fn indexed_share(bytes: u64, total: u64) -> String {
+    if total == 0 || bytes > total {
+        return "—".into();
+    }
+    if bytes == 0 {
+        return "0.0%".into();
+    }
+    let tenths = (u128::from(bytes) * 1000 + u128::from(total) / 2) / u128::from(total);
+    if tenths == 0 {
+        return "<0.1%".into();
+    }
+    if tenths == 1000 && bytes < total {
+        return ">99.9%".into();
+    }
+    format!("{}.{}%", tenths / 10, tenths % 10)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_share_uses_full_scan_and_handles_small_or_unknown_values() {
+        assert_eq!(indexed_share(248, 1000), "24.8%");
+        assert_eq!(indexed_share(0, 1000), "0.0%");
+        assert_eq!(indexed_share(0, 0), "—");
+        assert_eq!(indexed_share(2, 1), "—");
+        assert_eq!(indexed_share(1, 10000), "<0.1%");
+        assert_eq!(indexed_share(9999, 10000), ">99.9%");
+        assert_eq!(indexed_share(u64::MAX, u64::MAX), "100.0%");
+    }
+
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
 
