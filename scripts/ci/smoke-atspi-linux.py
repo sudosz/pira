@@ -341,10 +341,35 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 sidebar = wait(lambda: find("Workspace sections"), "named navigation")
                 node = wait(lambda: find(section, under=sidebar), section)
                 if node.get_description() != "Current section":
-                    click(node)
-                active = wait(lambda: find(section, under=find("Workspace sections"))
-                              if current(section) else None, f"{section} active")
-                assert active.get_description() == "Current section"
+                    if width == 880:
+                        # A clipped sidebar item is not a valid pointer target.
+                        # Use the visible keyboard command-palette route.
+                        click(wait(lambda: find("Open command palette (Ctrl+K)"), "command palette"))
+                        dialog = wait(lambda: find("Go to section"), "command palette dialog")
+                        wait(lambda: find("Find a section", under=dialog), "navigation query")
+                        subprocess.run(["xdotool", "windowfocus", "--sync", xid, "type",
+                                        "--clearmodifiers", section], check=True, timeout=8)
+                        def exact_result():
+                            container = find("Matching sections", under=find("Go to section"))
+                            if not container:
+                                return None
+                            result = find(section, under=container)
+                            return result
+                        click(wait(exact_result, f"exact palette result {section}"))
+                    else:
+                        click(node)
+                def scoped_current():
+                    nav = find("Workspace sections")
+                    found = find(section, under=nav) if nav else None
+                    return found if found and found.get_description() == "Current section" else None
+                try:
+                    active = wait(scoped_current, f"{section} active")
+                except RuntimeError:
+                    subprocess.run(["import", "-window", xid, str(screenshots / "failure.png")],
+                                   check=True, timeout=8)
+                    print("Sidebar state:", [(v.get_name(), v.get_description())
+                          for v in tree(find("Workspace sections")) if v.get_role() == Atspi.Role.PUSH_BUTTON])
+                    raise
                 bounds = active.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
                 assert bounds.width > 0 and bounds.height > 0
                 name = f"{mode}-{width}-{section.lower().replace(' ', '-')}.png"
