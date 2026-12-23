@@ -70,12 +70,19 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             die(f"Cannot activate accessible {node.get_name()!r}")
 
     def send_key(key):
-        xid = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
-                              "--pid", str(pid), "--name", "^Pira$"],
-                             capture_output=True, text=True, check=True, timeout=5).stdout.split()
-        if len(xid) != 1:
-            die("Expected exactly one Pira window on the private display")
-        subprocess.run(["xdotool", "windowfocus", "--sync", xid[0], "key", key],
+        def mapped_window():
+            result = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                     "--pid", str(pid), "--name", "^Pira$"],
+                                    capture_output=True, text=True, timeout=5)
+            if result.returncode not in (0, 1):
+                result.check_returncode()
+            windows = result.stdout.split()
+            if len(windows) > 1:
+                die("Expected exactly one Pira window on the private display")
+            return windows[0] if len(windows) == 1 else None
+
+        xid = wait(mapped_window, "the mapped Pira window before keyboard input")
+        subprocess.run(["xdotool", "windowfocus", "--sync", xid, "key", key],
                        check=True, timeout=7)
 
     if quick:
@@ -241,6 +248,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         store = stage / "fixtures" / "catalog-store"
         assert not list(store.iterdir()), "Private fixture store already populated"
+        wait(lambda: find("Open command palette (Ctrl+K)"), "ready Catalog navigation")
         send_key("ctrl+k")
         wait(lambda: find("Find a section"), "command palette")
         subprocess.run(["xdotool", "type", "--clearmodifiers", "Catalog"], check=True, timeout=5)
@@ -366,8 +374,15 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                          and node.get_name() == label), None)
 
         def wait_live(callback, name):
+            def observe():
+                try:
+                    return callback()
+                except GLib.Error:
+                    # AccessKit may retire a node during a live tree update.
+                    # Reacquire on the next bounded poll; never waive the assertion.
+                    return None
             try:
-                return wait(callback, name)
+                return wait(observe, name)
             except RuntimeError:
                 # Only this disposable app tree; prioritize navigation and status nodes.
                 roles = {Atspi.Role.HEADING, Atspi.Role.PUSH_BUTTON, Atspi.Role.STATUS_BAR}
