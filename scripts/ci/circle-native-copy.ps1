@@ -42,5 +42,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows CLI build failed.' }
         & python scripts/ci/smoke-portable-cli-transfer.py target/debug/pira.exe
         if ($LASTEXITCODE -ne 0) { throw 'Native Windows CLI transfer smoke failed.' }
+        & python scripts/ci/smoke-windows-volume-root.py target/debug/pira.exe --disposable-ci
+        if ($LASTEXITCODE -ne 0) { throw 'Native Windows volume-root metadata smoke failed.' }
     }
 } finally { Pop-Location }
