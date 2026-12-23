@@ -401,6 +401,14 @@ def exercise(binary, root, screenshots, cut, report):
                     exercise_report(screen, fixtures, root, screenshots)
                     return
                 screen.want("Verify only", click=True)
+                def chooser_centers():
+                    first = screen.boxes("Choose first file")
+                    second = screen.boxes("Choose second file")
+                    return (first[0], second[0]) if len(first) == len(second) == 1 else None
+                first, second = wait_until(chooser_centers, "Both Verify file picker buttons must be visible")
+                if abs(first[1] - second[1]) > 4 or first[0] >= second[0]:
+                    raise RuntimeError("Verify file picker labels are not on the same centered action column")
+                print("Verify chooser buttons share the same aligned action column.", flush=True)
                 screen.want("Choose first file", click=True)
                 screen.want("first.txt")
                 screen.want("Choose second file", click=True)

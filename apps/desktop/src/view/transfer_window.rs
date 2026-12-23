@@ -349,14 +349,21 @@ impl TransferWindow {
                     .gap_3()
                     .child(selected_row(title, value, p).flex_1().min_w_0())
                     .when(!self.busy(), |row| {
-                        row.child(button(
-                            ("transfer-verify-pick", index),
-                            action,
-                            p,
-                            false,
-                            move |this, _, _, cx| this.pick_verify_file(index, cx),
-                            cx,
-                        ))
+                        row.child(
+                            button(
+                                ("transfer-verify-pick", index),
+                                action,
+                                p,
+                                false,
+                                move |this, _, _, cx| this.pick_verify_file(index, cx),
+                                cx,
+                            )
+                            .w(px(144.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center(),
+                        )
                     }),
             );
         }
@@ -737,7 +744,7 @@ fn button(
     handler: impl Fn(&mut TransferWindow, &ClickEvent, &mut Window, &mut Context<TransferWindow>)
     + 'static,
     cx: &Context<TransferWindow>,
-) -> impl IntoElement {
+) -> gpui::Stateful<Div> {
     div()
         .id(id)
         .role(Role::Button)
