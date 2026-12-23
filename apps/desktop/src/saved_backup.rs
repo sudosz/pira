@@ -3,7 +3,10 @@ use crate::{
     search_input::SearchInput,
     workspace::{Page, Workspace},
 };
-use gpui::{AppContext, Context, Entity, PathPromptOptions};
+use gpui::{
+    AppContext, Context, Entity, FocusHandle, PathPromptOptions, Pixels, Point, ScrollHandle,
+    Window, point, px,
+};
 use pira_core::backup::{self, BackupFailure, Operation};
 use serde_json::Value;
 use std::{
@@ -12,6 +15,7 @@ use std::{
 };
 
 pub mod schedule;
+pub mod snapshot_browser;
 #[cfg(target_os = "linux")]
 pub mod systemd_draft;
 
@@ -325,6 +329,11 @@ pub struct SavedBackup {
     pub source: Entity<SearchInput>,
     pub creating: bool,
     pub schedule: schedule::Draft,
+    pub browser: Option<snapshot_browser::Browser>,
+    pub scroll: ScrollHandle,
+    pub browser_close_focus: FocusHandle,
+    pub browse_row_focus: [FocusHandle; PAGE_SIZE],
+    browser_return: Option<(usize, Point<Pixels>)>,
     pub retention_open: bool,
     pub retention: Option<RetentionPreview>,
     create_review: Option<CreateReview>,
@@ -354,6 +363,11 @@ impl SavedBackup {
             source,
             creating: false,
             schedule: schedule::Draft::new(dark, cx),
+            browser: None,
+            scroll: ScrollHandle::new(),
+            browser_close_focus: cx.focus_handle().tab_stop(true),
+            browse_row_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            browser_return: None,
             retention_open: false,
             retention: None,
             create_review: None,
@@ -382,6 +396,10 @@ impl SavedBackup {
             .map(|review| (review.id, review.repository.as_path()))
     }
     pub fn dismiss_review(&mut self) {
+        self.browser = None;
+        if let Some((_, offset)) = self.browser_return.take() {
+            self.scroll.set_offset(offset);
+        }
         self.review = None;
         self.create_review = None;
         self.check_review = None;
@@ -463,11 +481,109 @@ fn check_notice(result: io::Result<()>) -> &'static str {
 }
 
 impl Workspace {
+    pub fn open_snapshot_browser(
+        &mut self,
+        snapshot: String,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups
+            || self.picker_open
+            || model.busy.is_some()
+            || model.review.is_some()
+            || model.check_review.is_some()
+            || model.creating
+            || model.schedule.open
+            || model.retention_open
+            || model.browser.is_some()
+            || model.repository.is_none()
+            || model.password.is_none()
+            || !model
+                .results
+                .as_ref()
+                .is_some_and(|list| list.get(index).is_some_and(|row| row.id == snapshot))
+            || index / PAGE_SIZE != model.page
+        {
+            return;
+        }
+        model.browser_return = Some((index % PAGE_SIZE, model.scroll.offset()));
+        model.browser = Some(snapshot_browser::Browser::new(snapshot));
+        self.request_snapshot_browse(snapshot_browser::Action::Initial, window, cx);
+    }
+
+    pub fn request_snapshot_browse(
+        &mut self,
+        action: snapshot_browser::Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let model = &mut self.saved_backup;
+        if self.page != Page::Backups || self.picker_open || model.busy.is_some() {
+            return;
+        }
+        let (Some(repository), Some(password), Some(browser)) = (
+            model.repository.clone(),
+            model.password.clone(),
+            model.browser.as_mut(),
+        ) else {
+            return;
+        };
+        let Some((token, folder)) = browser.begin(action) else {
+            return;
+        };
+        let snapshot = browser.snapshot.clone();
+        model.busy = Some("Reading snapshot folder metadata…");
+        model.scroll.set_offset(point(px(0.), px(0.)));
+        window.focus(&model.browser_close_focus, cx);
+        let expected_repository = repository.clone();
+        let expected_password = password.clone();
+        let work = cx.background_spawn(async move {
+            backup::browse_snapshot(&repository, &password, &snapshot, &folder)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                // The shared busy lease prevents another backup command from
+                // overlapping even if the user leaves the page/browser.
+                model.busy = None;
+                if this.page == Page::Backups
+                    && model.repository.as_ref() == Some(&expected_repository)
+                    && model.password.as_ref() == Some(&expected_password)
+                    && let Some(browser) = model.browser.as_mut()
+                {
+                    browser.finish(&token, result);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn close_snapshot_browser(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let model = &mut self.saved_backup;
+        if model.browser.take().is_some() {
+            if let Some((row, offset)) = model.browser_return.take() {
+                model.scroll.set_offset(offset);
+                if model.busy.is_none() {
+                    window.focus(&model.browse_row_focus[row], cx);
+                } else {
+                    window.focus(&self.navigation_focus[Page::Backups as usize], cx);
+                }
+            }
+            cx.notify();
+        }
+    }
+
     pub fn open_backup_schedule(&mut self, cx: &mut Context<Self>) {
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
@@ -496,6 +612,7 @@ impl Workspace {
     pub fn choose_backup_location(&mut self, location: Location, cx: &mut Context<Self>) {
         if self.picker_open
             || self.saved_backup.busy.is_some()
+            || self.saved_backup.browser.is_some()
             || self.saved_backup.review.is_some()
             || self.saved_backup.create_review.is_some()
             || self.saved_backup.check_review.is_some()
@@ -562,6 +679,7 @@ impl Workspace {
         let model = &mut self.saved_backup;
         if self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
@@ -604,6 +722,7 @@ impl Workspace {
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.creating
@@ -675,6 +794,7 @@ impl Workspace {
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.schedule.open
@@ -736,6 +856,7 @@ impl Workspace {
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.schedule.open
@@ -818,6 +939,7 @@ impl Workspace {
         if self.page != Page::Backups
             || self.picker_open
             || model.busy.is_some()
+            || model.browser.is_some()
             || model.review.is_some()
             || model.check_review.is_some()
             || model.schedule.open

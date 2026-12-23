@@ -29,6 +29,7 @@ mod scan_activity;
 mod sidebar_icon;
 #[cfg(target_os = "linux")]
 mod smart_panel;
+mod snapshot_browser;
 mod start_routes;
 pub(crate) mod transfer_window;
 #[cfg(windows)]
@@ -2601,6 +2602,9 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
 fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     use crate::saved_backup::{Location, PAGE_SIZE, RETENTION_PRESETS};
     let model = &this.saved_backup;
+    if let Some(browser) = &model.browser {
+        return snapshot_browser::browse(browser, &model.browser_close_focus, p, cx);
+    }
     if model.schedule.open {
         return backup_schedule_panel(this, p, cx);
     }
@@ -2828,6 +2832,7 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         {
             let selected = model.selected.as_deref() == Some(&snapshot.id);
             let id = snapshot.id.clone();
+            let browse_id = snapshot.id.clone();
             listing = listing.child(
                 div()
                     .flex()
@@ -2842,23 +2847,52 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
                         p.text,
                     ))
                     .when(editable, |row| {
-                        row.child(action(
-                            ("backup-snapshot", index),
-                            if selected {
-                                "Selected"
-                            } else {
-                                "Select snapshot"
-                            },
-                            p,
-                            selected,
-                            move |this, _, _, cx| {
-                                this.saved_backup.selected = Some(id.clone());
-                                this.saved_backup.notice = None;
-                                this.saved_backup.verified = None;
-                                cx.notify();
-                            },
-                            cx,
-                        ))
+                        row.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .child(
+                                    named_action(
+                                        ("backup-snapshot-browse", index),
+                                        "Browse snapshot",
+                                        format!("Browse snapshot: {browse_id}"),
+                                        p,
+                                        false,
+                                        move |this, _, window, cx| {
+                                            this.open_snapshot_browser(
+                                                browse_id.clone(),
+                                                index,
+                                                window,
+                                                cx,
+                                            );
+                                        },
+                                        cx,
+                                    )
+                                    .track_focus(&model.browse_row_focus[index % PAGE_SIZE]),
+                                )
+                                .child(action(
+                                    ("backup-snapshot", index),
+                                    if selected {
+                                        "Selected"
+                                    } else {
+                                        "Select snapshot"
+                                    },
+                                    p,
+                                    selected,
+                                    move |this, _, _, cx| {
+                                        if this.saved_backup.browser.is_none()
+                                            && this.saved_backup.busy.is_none()
+                                        {
+                                            this.saved_backup.selected = Some(id.clone());
+                                            this.saved_backup.notice = None;
+                                            this.saved_backup.verified = None;
+                                            cx.notify();
+                                        }
+                                    },
+                                    cx,
+                                )),
+                        )
                     }),
             );
         }
@@ -4993,6 +5027,7 @@ impl Render for Workspace {
         let page_rail = match self.page {
             Page::Overview => Some(&self.overview_scroll),
             Page::Catalog => Some(&self.catalog_scroll),
+            Page::Backups => Some(&self.saved_backup.scroll),
             Page::Cleanup => Some(&self.cleanup_scroll),
             _ => None,
         };

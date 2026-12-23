@@ -242,6 +242,13 @@ folder, and review the full snapshot ID and destination before restoring. Pira n
 a trusted restic executable on your PATH. It does not save the password-file path in
 settings or start background backups.
 
+Choose **Browse snapshot** on an existing snapshot row to read the metadata of
+its root directory. Open only listed folders, go back or up, or refresh a folder.
+Each request lists one folder, with a maximum of 4,096 entries; pages do not
+reread the repository. Files and links are not opened. This is not recovery
+verification, file preview or restore authorization. Return to the existing
+snapshot list without changing its selection or starting a new scan.
+
 To save a snapshot, select **New backup**, choose a source folder and review the
 source and repository before confirming. It stays on the source filesystem.
 If restic saves a partial snapshot because it could not read some items, Pira
