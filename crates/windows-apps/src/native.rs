@@ -33,6 +33,40 @@ fn error(code: u32) -> ReadError {
     }
 }
 
+// MS-RRP §3.1.1.11 specifies that OPEN_LINK returns the source and
+// SymbolicLinkValue names the target. It also prohibits subkeys on link
+// sources. Refuse even a present marker of the wrong registry type, and
+// refuse ambiguity; never obtain or interpret the target data.
+fn marker_status(status: u32) -> Result<(), ReadError> {
+    match status {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        ERROR_SUCCESS => Err(ReadError::Invalid),
+        _ => Err(ReadError::Unavailable),
+    }
+}
+
+fn require_unlinked(key: &Key) -> Result<(), ReadError> {
+    let name = "SymbolicLinkValue"
+        .encode_utf16()
+        .chain([0])
+        .collect::<Vec<_>>();
+    let mut ignored_len = 0;
+    // SAFETY: key owns a live handle with KEY_QUERY_VALUE, name is valid and
+    // terminated, ignored_len is writable. Null type and data pointers
+    // request only existence/length metadata, never the link target bytes.
+    let status = unsafe {
+        RegQueryValueExW(
+            key.0,
+            name.as_ptr(),
+            null(),
+            null_mut(),
+            null_mut(),
+            &mut ignored_len,
+        )
+    };
+    marker_status(status)
+}
+
 fn open(parent: HKEY, name: &[u16], flags: u32, access: u32) -> Result<Key, ReadError> {
     if key_id(name).is_none() {
         return Err(ReadError::Invalid);
@@ -49,7 +83,7 @@ fn open(parent: HKEY, name: &[u16], flags: u32, access: u32) -> Result<Key, Read
             parent,
             path.as_ptr(),
             REG_OPTION_OPEN_LINK,
-            access | flags,
+            access | flags | KEY_QUERY_VALUE,
             &mut handle,
         )
     };
@@ -59,7 +93,9 @@ fn open(parent: HKEY, name: &[u16], flags: u32, access: u32) -> Result<Key, Read
     if handle.is_null() {
         return Err(ReadError::Unavailable);
     }
-    Ok(Key(handle))
+    let key = Key(handle);
+    require_unlinked(&key)?;
+    Ok(key)
 }
 
 pub(super) struct View {
@@ -76,8 +112,8 @@ impl Registry for Native {
             Source::Machine64 => (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
             Source::Machine32 => (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
         };
-        // Open a single fixed component at a time to avoid following a link in
-        // an intermediate component; preserve the same view flag every time.
+        // Open a single fixed component at a time, require absent link marker
+        // before using each handle, and preserve the same view flag every time.
         let mut key: Option<Key> = None;
         for leaf in [
             "Software",
@@ -170,5 +206,25 @@ impl EntryReader for Entry {
             kind,
             bytes: data.to_vec(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
+    #[test]
+    fn link_marker_probe_requires_explicit_absence_only() {
+        assert_eq!(marker_status(ERROR_FILE_NOT_FOUND), Ok(()));
+        assert_eq!(marker_status(ERROR_SUCCESS), Err(ReadError::Invalid));
+        for ambiguous in [
+            ERROR_ACCESS_DENIED,
+            ERROR_MORE_DATA,
+            ERROR_PATH_NOT_FOUND,
+            ERROR_NO_MORE_ITEMS,
+        ] {
+            assert_eq!(marker_status(ambiguous), Err(ReadError::Unavailable));
+        }
     }
 }
