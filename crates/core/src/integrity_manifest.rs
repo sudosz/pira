@@ -15,12 +15,60 @@ const MAX_ITEMS: usize = 64;
 const MAX_PATH_BYTES: usize = 1024;
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 const MAX_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+pub const MAX_INDEXED_CHECKSUM_BYTES: u64 = MAX_TOTAL_BYTES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Algorithm {
     Sha256,
     Blake3,
+}
+
+/// Digest of bytes explicitly read from one indexed file, not a signature,
+/// preserved snapshot, durability check, or proof of historic file contents.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub struct IndexedChecksum {
+    pub algorithm: Algorithm,
+    pub bytes: u64,
+    pub digest: String,
+}
+
+pub fn indexed_checksum_available(entry: &crate::scan::Entry) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        entry.path.is_absolute()
+            && entry.path.to_str().is_some_and(safe_display)
+            && entry.path.file_name().is_some()
+            && entry.bytes <= MAX_INDEXED_CHECKSUM_BYTES
+            && entry.preview_stamp.is_some()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = entry;
+        false
+    }
+}
+
+pub fn checksum_indexed(
+    entry: &crate::scan::Entry,
+    algorithm: Algorithm,
+    cancel: &AtomicBool,
+) -> io::Result<IndexedChecksum> {
+    if !indexed_checksum_available(entry) {
+        return Err(invalid("a fresh eligible Linux file scan is required"));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux::checksum_indexed(entry, algorithm, cancel)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (algorithm, cancel);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "indexed checksum is Linux only",
+        ))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -496,6 +544,46 @@ mod linux {
         }
     }
 
+    pub(super) fn checksum_indexed(
+        entry: &crate::scan::Entry,
+        algorithm: Algorithm,
+        cancel: &AtomicBool,
+    ) -> io::Result<IndexedChecksum> {
+        check(cancel)?;
+        let parent = entry
+            .path
+            .parent()
+            .ok_or_else(|| invalid("choose an indexed regular file"))?;
+        let name = entry
+            .path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid("choose an exact UTF-8 indexed file name"))?;
+        let root = Root::open(parent)?;
+        let input = Input::open(&root, name)?;
+        // Before issuing a readable descriptor or opening file contents, match
+        // the ephemeral metadata stamp on the exact pinned O_PATH handle.
+        // A stamp is not a historical content identity or cryptographic proof.
+        if input.stamp.bytes != entry.bytes
+            || !crate::file_preview::matches_scan_stamp(entry, &input.anchored.metadata()?)
+        {
+            return Err(invalid("current file metadata differs from the live scan"));
+        }
+        input.validate(&root, name)?;
+        check(cancel)?;
+        let digest = input.digest(algorithm, cancel)?;
+        input.validate(&root, name)?;
+        if !crate::file_preview::matches_scan_stamp(entry, &input.anchored.metadata()?) {
+            return Err(changed());
+        }
+        check(cancel)?;
+        Ok(IndexedChecksum {
+            algorithm,
+            bytes: input.stamp.bytes,
+            digest,
+        })
+    }
+
     pub(super) fn create(
         path: &Path,
         names: &[String],
@@ -637,6 +725,124 @@ mod tests {
                 })
                 .collect(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_checksum_exact_both_algorithms_without_atime_or_persistent_guard() {
+        use std::{fs, os::unix::fs::MetadataExt, sync::atomic::Ordering, time::UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("گزارش.bin");
+        fs::write(&file, b"abc").unwrap();
+        let handle = fs::File::open(&file).unwrap();
+        handle
+            .set_times(fs::FileTimes::new().set_accessed(UNIX_EPOCH))
+            .unwrap();
+        let identity = |m: fs::Metadata| {
+            (
+                m.dev(),
+                m.ino(),
+                m.mode(),
+                m.nlink(),
+                m.len(),
+                m.atime(),
+                m.atime_nsec(),
+                m.mtime(),
+                m.mtime_nsec(),
+                m.ctime(),
+                m.ctime_nsec(),
+            )
+        };
+        let before = identity(handle.metadata().unwrap());
+        let cancel = AtomicBool::new(false);
+        let scan =
+            crate::scan::scan(dir.path(), &crate::scan::ScanOptions::default(), &cancel).unwrap();
+        let entry = scan.files.iter().find(|e| e.path == file).unwrap();
+        assert!(indexed_checksum_available(entry));
+        for (algorithm, digest) in [
+            (
+                Algorithm::Sha256,
+                "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
+            ),
+            (Algorithm::Blake3, blake3::hash(b"abc").to_hex().to_string()),
+        ] {
+            let result = checksum_indexed(entry, algorithm, &cancel).unwrap();
+            assert_eq!(
+                result,
+                IndexedChecksum {
+                    algorithm,
+                    bytes: 3,
+                    digest
+                }
+            );
+            assert_eq!(identity(handle.metadata().unwrap()), before);
+        }
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            checksum_indexed(entry, Algorithm::Sha256, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::Interrupted
+        );
+        cancel.store(false, Ordering::Relaxed);
+        let persisted: crate::scan::Entry =
+            serde_json::from_value(serde_json::to_value(entry).unwrap()).unwrap();
+        assert!(!indexed_checksum_available(&persisted));
+        assert!(checksum_indexed(&persisted, Algorithm::Sha256, &cancel).is_err());
+        let mut oversize = entry.clone();
+        oversize.bytes = MAX_INDEXED_CHECKSUM_BYTES + 1;
+        assert!(!indexed_checksum_available(&oversize));
+        assert!(checksum_indexed(&oversize, Algorithm::Sha256, &cancel).is_err());
+        assert_eq!(identity(handle.metadata().unwrap()), before);
+        assert_eq!(fs::read(&file).unwrap(), b"abc");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_checksum_rejects_same_size_replacement_links_and_special_files() {
+        use std::{fs, os::unix::fs::symlink, time::UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("sample.bin");
+        fs::write(&file, b"abc").unwrap();
+        let cancel = AtomicBool::new(false);
+        let scan =
+            crate::scan::scan(dir.path(), &crate::scan::ScanOptions::default(), &cancel).unwrap();
+        let entry = scan.files.iter().find(|e| e.path == file).unwrap();
+        let modified = fs::metadata(&file).unwrap().modified().unwrap();
+        let replacement = dir.path().join("replacement");
+        fs::write(&replacement, b"xyz").unwrap();
+        fs::File::open(&replacement)
+            .unwrap()
+            .set_times(
+                fs::FileTimes::new()
+                    .set_modified(modified)
+                    .set_accessed(UNIX_EPOCH),
+            )
+            .unwrap();
+        fs::rename(&replacement, &file).unwrap();
+        assert_eq!(
+            checksum_indexed(entry, Algorithm::Sha256, &cancel)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(fs::metadata(&file).unwrap().accessed().unwrap(), UNIX_EPOCH);
+        let new_scan =
+            crate::scan::scan(dir.path(), &crate::scan::ScanOptions::default(), &cancel).unwrap();
+        let new_entry = new_scan.files.iter().find(|e| e.path == file).unwrap();
+        let hard = dir.path().join("hard.bin");
+        fs::hard_link(&file, &hard).unwrap();
+        assert!(checksum_indexed(new_entry, Algorithm::Sha256, &cancel).is_err());
+        fs::remove_file(&hard).unwrap();
+        fs::remove_file(&file).unwrap();
+        let outside = dir.path().join("outside");
+        fs::write(&outside, b"abc").unwrap();
+        symlink(&outside, &file).unwrap();
+        assert!(checksum_indexed(new_entry, Algorithm::Sha256, &cancel).is_err());
+        fs::remove_file(&file).unwrap();
+        rustix::fs::mkfifoat(rustix::fs::CWD, &file, rustix::fs::Mode::RUSR).unwrap();
+        assert!(checksum_indexed(new_entry, Algorithm::Sha256, &cancel).is_err());
+        assert_eq!(fs::read(&outside).unwrap(), b"abc");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Shared Properties for indexed folders and files.
 mod archive_preview;
+mod checksum_preview;
 mod facts;
 use super::{FullPathTip, Palette, heading, health_capacity, indexed_modified, label, panel};
 use crate::{
@@ -19,6 +20,7 @@ pub(crate) struct FileInspection {
     copied: bool,
     preview: FilePreview,
     archive: archive_preview::State,
+    checksum: checksum_preview::State,
     tab: Tab,
     metadata: Option<Option<facts::Facts>>,
 }
@@ -166,6 +168,7 @@ fn open_item(
         copied: false,
         preview: FilePreview::Idle,
         archive: Default::default(),
+        checksum: checksum_preview::State::new(cx),
         tab: Tab::General,
         metadata: None,
     });
@@ -276,6 +279,11 @@ pub(super) fn cycle_focus(
         if next {
             controls.push(&this.inspector_archive_page_focus[1]);
         }
+    }
+    if details.tab == Tab::General
+        && let Item::File(entry) = &details.item
+    {
+        controls.extend(details.checksum.controls(entry).into_iter().flatten());
     }
     let next = match controls.iter().position(|handle| handle.is_focused(window)) {
         Some(index) if previous => (index + controls.len() - 1) % controls.len(),
@@ -717,11 +725,12 @@ fn general(
                 Item::Folder { .. } => None,
             },
             |item, entry| {
-                if pira_core::zip_inventory::zip_extension(&entry.path) {
+                let item = if pira_core::zip_inventory::zip_extension(&entry.path) {
                     item.child(archive_preview::render(this, details, entry, p, cx))
                 } else {
                     item.child(preview_panel(this, details, entry, p, cx))
-                }
+                };
+                item.child(checksum_preview::render(details, entry, p, cx))
             },
         )
 }
