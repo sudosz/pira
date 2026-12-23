@@ -320,6 +320,7 @@ pub struct Workspace {
     pub navigation_focus: [FocusHandle; 12],
     pub files_scroll: UniformListScrollHandle,
     pub overview_scroll: gpui::ScrollHandle,
+    pub catalog_scroll: gpui::ScrollHandle,
     pub cleanup_scroll: gpui::ScrollHandle,
     pub file_selection: crate::view::files_interactions::Selection,
     #[cfg(target_os = "linux")]
@@ -537,6 +538,7 @@ impl Workspace {
             navigation_focus,
             files_scroll: UniformListScrollHandle::new(),
             overview_scroll: Default::default(),
+            catalog_scroll: Default::default(),
             cleanup_scroll: Default::default(),
             file_selection: Default::default(),
             #[cfg(target_os = "linux")]
@@ -781,6 +783,7 @@ impl Workspace {
         }
         model.dismiss_refresh_review();
         model.refresh_result = None;
+        self.catalog_scroll.set_offset(gpui::point(px(0.), px(0.)));
         let token = Arc::new(());
         model.rules_loading = Some(token.clone());
         let job = cx.background_spawn(async {

@@ -313,6 +313,41 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         import json
         import sqlite3
 
+        def click_visible(name):
+            def window_id():
+                ids = subprocess.run(["xdotool", "search", "--onlyvisible", "--pid", str(pid),
+                                      "--name", "^Pira$"], capture_output=True, text=True, timeout=5)
+                if ids.returncode not in (0, 1):
+                    ids.check_returncode()
+                windows = ids.stdout.split()
+                if len(windows) > 1:
+                    die("Expected one private Catalog window")
+                return windows[0] if windows else None
+            xid = wait(window_id, "mapped Catalog window")
+            geometry = dict(line.split("=", 1) for line in subprocess.run(
+                ["xdotool", "getwindowgeometry", "--shell", xid], capture_output=True,
+                text=True, check=True, timeout=5).stdout.splitlines() if "=" in line)
+            width, height = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
+            for _ in range(24):
+                node = wait(lambda: find(name), name)
+                try:
+                    rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                except GLib.Error:
+                    continue
+                if (0 < rect.x < width and rect.x + rect.width <= width and
+                        rect.width > 0 and rect.height > 0 and
+                        0 < rect.y and rect.y + rect.height < height - 20):
+                    subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                    str(rect.x + rect.width // 2), str(rect.y + rect.height // 2),
+                                    "click", "1"], check=True, timeout=5)
+                    return
+                subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                str(width * 3 // 4), str(height // 2),
+                                "click", "5" if rect.y + rect.height >= height - 20 else "4"],
+                               check=True, timeout=5)
+                time.sleep(.12)
+            die("Catalog action did not become visible: " + name)
+
         store = stage / "fixtures" / "catalog-store"
         assert not list(store.iterdir()), "Private fixture store already populated"
         wait(lambda: find("Open command palette (Ctrl+K)"), "ready Catalog navigation")
@@ -329,14 +364,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         click(wait(lambda: find("Choose private store"), "private store picker"))
         wait(lambda: find("Review refresh"), "explicit refresh review action")
         assert not list(store.iterdir()), "Selecting locations built an index"
-        click(wait(lambda: find("Review refresh"), "review exact refresh"))
+        click_visible("Review refresh")
         wait(lambda: find("Scan and save index"), "refresh confirmation")
         assert not list(store.iterdir()), "Review wrote a database"
-        click(wait(lambda: find("Not now"), "dismiss review"))
+        click_visible("Not now")
         wait(lambda: find("Review refresh"), "dismissed refresh review")
         assert not list(store.iterdir()), "Dismissed review wrote a database"
-        click(wait(lambda: find("Review refresh"), "review again"))
-        click(wait(lambda: find("Scan and save index"), "approve fixture-only refresh"))
+        click_visible("Review refresh")
+        click_visible("Scan and save index")
         wait(lambda: find("Index updated · 2 files"), "accessible exact completed count")
         dbs = list(store.glob("*.sqlite3"))
         assert len(dbs) == 1, "Expected one private catalog database"
@@ -347,7 +382,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         assert [(path, cat, int.from_bytes(size, "big")) for path, cat, size in rows] == [
             ("photo.png", "image", 5), ("گزارش.txt", "document", 3)]
         assert (count, errors, truncated) == (2, 0, 0)
-        click(wait(lambda: find("Search catalog"), "read-only saved catalog search"))
+        click_visible("Search catalog")
         wait(lambda: find("2 shown · 2 indexed"), "accessible saved result summary")
         assert not find("Scan activity"), "Catalog search started an ordinary scan"
         assert [json.loads(row) for row in (stage / "picks.jsonl").read_text().splitlines()] == [
@@ -359,24 +394,24 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         expected_rule = b'{"version":1,"rules":[{"suffix":"png","category":"source"}]}'
         assert rule_file.read_bytes() == expected_rule
         before = hashlib.sha256(dbs[0].read_bytes()).hexdigest()
-        click(wait(lambda: find("Review with saved rules"), "explicit saved-rule review"))
+        click_visible("Review with saved rules")
         wait(lambda: find(".png → Source"), "exact saved category override")
         wait(lambda: find("Scan and save index"), "rule-aware confirmation")
         assert hashlib.sha256(dbs[0].read_bytes()).hexdigest() == before, "Review changed mutable index"
-        click(wait(lambda: find("Not now"), "dismiss reviewed category rules"))
+        click_visible("Not now")
         wait(lambda: find("Review with saved rules"), "rule review dismissed")
         assert hashlib.sha256(dbs[0].read_bytes()).hexdigest() == before
-        click(wait(lambda: find("Review with saved rules"), "review saved rules again"))
+        click_visible("Review with saved rules")
         wait(lambda: find(".png → Source"), "reloaded exact review")
-        click(wait(lambda: find("Scan and save index"), "confirm rule-aware refresh"))
+        click_visible("Scan and save index")
         wait(lambda: find("Index updated · 2 files"), "completed rule-aware refresh")
         with sqlite3.connect(dbs[0].as_uri() + "?mode=ro", uri=True) as conn:
             assert conn.execute("PRAGMA user_version").fetchone() == (2,)
             assert conn.execute("SELECT category_rules FROM state").fetchone() == (expected_rule,)
             assert conn.execute("SELECT path, category FROM files ORDER BY path").fetchall() == [
                 ("photo.png", "source"), ("گزارش.txt", "document")]
-        click(wait(lambda: find("Source"), "source category filter"))
-        click(wait(lambda: find("Search catalog"), "search user-assigned category"))
+        click_visible("Source")
+        click_visible("Search catalog")
         wait(lambda: find("1 shown · 2 indexed"), "exact user-assigned category search")
         wait(lambda: find("User rules at last refresh: 1"), "visible provenance of rule-aware index")
         assert rule_file.read_bytes() == expected_rule, "Saved rule fixture was changed"

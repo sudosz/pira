@@ -3079,7 +3079,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             cx,
         ));
     }
-    body = body.child(panel(p).child(heading("Search saved files", p))
+    let search = panel(p).child(heading("Search saved files", p))
         .child(model.query.clone())
         .child(filters)
         .child(div().flex().flex_wrap().gap_2()
@@ -3094,7 +3094,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 }, cx))
             .when(ready, |row| row.child(action("catalog-search", "Search catalog", p, true, |this, _, _, cx| this.query_saved_catalog(cx), cx)))
             .when(model.pending, |row| row.child(label("Reading saved index…", p.muted))))
-        .child(label("Read-only search. Results are from the last refresh, not live file metadata. Up to 50 results by size.", p.muted)));
+        .child(label("Read-only search. Results are from the last refresh, not live file metadata. Up to 50 results by size.", p.muted));
     let mut refresh = panel(p).child(heading("Refresh this index", p)).child(label(
         "Scans the selected folder only when you confirm. Saves relative names, categories and sizes in the private store, not file contents.",
         p.muted,
@@ -3224,6 +3224,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 this.saved_catalog.dismiss_refresh_review();
                 this.saved_catalog.refresh_confirm = true;
                 this.saved_catalog.refresh_result = None;
+                this.catalog_scroll.set_offset(gpui::point(px(0.), px(0.)));
                 cx.notify();
             },
             cx,
@@ -3259,7 +3260,13 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 .aria_label(message),
         );
     }
-    body = body.child(refresh);
+    // A deliberate refresh review is a task, not a hidden panel below the
+    // search results. Keep the decision near the selected locations.
+    body = if model.refresh_confirm || model.rules_loading.is_some() || model.refreshing.is_some() {
+        body.child(refresh).child(search)
+    } else {
+        body.child(search).child(refresh)
+    };
     match &model.result {
         None => body,
         Some(Err(error)) => body.child(
@@ -4985,6 +4992,7 @@ impl Render for Workspace {
         // scrolled Overview can hide the title and controls on entry to Files.
         let page_rail = match self.page {
             Page::Overview => Some(&self.overview_scroll),
+            Page::Catalog => Some(&self.catalog_scroll),
             Page::Cleanup => Some(&self.cleanup_scroll),
             _ => None,
         };
