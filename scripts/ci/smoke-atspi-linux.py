@@ -435,6 +435,40 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             wait(lambda: target("Path copied", file.name), f"Copied acknowledgement for {file.name}")
             wait(lambda: clipboard_is(os.fsencode(file)), "exact path in clipboard")
 
+        # Ctrl+F belongs to the live pane, not the hidden indexed search.
+        wait(lambda: find("Filter live folder"), "named live name filter")
+        send_key("ctrl+f")
+        wait(lambda: (field if (field := find("Filter live folder")) and
+                      field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+             "Ctrl+F focused the live filter")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "2026"],
+                       check=True, timeout=5)
+        wait(lambda: find("1 of 6 entries"), "matching mixed-script file only")
+        assert target("Copy path", file.name)
+        assert not find(f"Open folder \u2066{name}\u2069")
+        click(wait(lambda: nav_button("Refresh"), "refresh filtered folder"))
+        wait(lambda: find("1 of 6 entries"), "refresh preserved name filter")
+        click(wait(lambda: find("Clear filter"), "clear live search"))
+        wait(lambda: find("6 of 6 entries"), "clear restored all loaded names")
+        click(wait(lambda: find("Hide dotfiles"), "hide dotfiles"))
+        wait(lambda: find("5 of 6 entries"), "hide dotfiles updated only presentation")
+        assert not target("Copy path", ".hidden")
+        click(wait(lambda: find("Show dotfiles"), "restore dotfiles"))
+        wait(lambda: target("Copy path", ".hidden"), "hidden entry restored")
+        click(wait(lambda: find("Name A–Z"), "reverse live name order"))
+        wait(lambda: find("Name Z–A"), "reverse order indicator")
+        click(wait(lambda: find("Name Z–A"), "restore live name order"))
+        wait(lambda: find("Name A–Z"), "ascending indicator")
+        send_key("ctrl+f")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "not-in-fixture"],
+                       check=True, timeout=5)
+        wait(lambda: find("No matching entries. Clear the filter or show dotfiles."),
+             "distinct no-match guidance")
+        click(wait(lambda: find("Clear filter"), "restore the visible listing"))
+        wait(lambda: find("6 of 6 entries"), "restored live entries")
+        assert_live_controls()
+        print("Live Files name filter: explicit Ctrl+F, refresh preserved query, clear, dotfile toggle, name order and no-match recovery.")
+
         copy_path(file)
         assert not any(nav_button(command) for command in ("Back", "Forward", "Up"))
         click(wait(lambda: find(f"Open folder \u2066{name}\u2069"), "actionable subfolder row"))
@@ -850,6 +884,7 @@ def main():
         (fixture / "گزارش-2026.txt").write_bytes(b"synthetic mixed-script file")
         (fixture / "link to folder").symlink_to("nested fixture", target_is_directory=True)
         (fixture / "invalid-\udcff.txt").write_bytes(b"synthetic non-UTF-8 name")
+        (fixture / ".hidden").write_bytes(b"synthetic dotfile")
     elif args.catalog:
         (fixture / "گزارش.txt").write_bytes(b"abc")
         (fixture / "photo.png").write_bytes(b"image")

@@ -324,6 +324,8 @@ pub struct Workspace {
     pub file_selection: crate::view::files_interactions::Selection,
     #[cfg(target_os = "linux")]
     pub live_browse: crate::view::live_browse::Browse,
+    #[cfg(target_os = "linux")]
+    pub live_query: Entity<SearchInput>,
     pub compare_scroll: UniformListScrollHandle,
     pub tools: Vec<providers::Provider>,
     #[cfg(target_os = "linux")]
@@ -378,6 +380,17 @@ impl Workspace {
             .detach();
         }
         let file_query = cx.new(|cx| SearchInput::new(dark, cx));
+        #[cfg(target_os = "linux")]
+        let live_query = cx.new(|cx| {
+            SearchInput::with_placeholder(dark, "Filter this folder by name", cx)
+                .with_accessible_name("Filter live folder")
+        });
+        #[cfg(target_os = "linux")]
+        cx.observe(&live_query, |this, field, cx| {
+            this.live_browse.filter_changed(field.read(cx).query());
+            cx.notify();
+        })
+        .detach();
         #[cfg(target_os = "linux")]
         let overview_delete_input =
             cx.new(|cx| SearchInput::with_path_placeholder(dark, "Exact confirmation text", cx));
@@ -525,6 +538,8 @@ impl Workspace {
             file_selection: Default::default(),
             #[cfg(target_os = "linux")]
             live_browse: Default::default(),
+            #[cfg(target_os = "linux")]
+            live_query,
             compare_scroll: UniformListScrollHandle::new(),
             tools: providers::discover(),
             #[cfg(target_os = "linux")]
@@ -1604,6 +1619,8 @@ impl Workspace {
         }
         for input in [
             &self.file_query,
+            #[cfg(target_os = "linux")]
+            &self.live_query,
             &self.remote.input,
             &self.remote.bookmark_name,
             &self.remote.listing_query,

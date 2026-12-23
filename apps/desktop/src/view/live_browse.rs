@@ -5,8 +5,10 @@ use crate::{
     typography,
     workspace::{Page, Workspace},
 };
-use gpui::{Context, Div, PathPromptOptions, ScrollHandle, Window, div, prelude::*, px, rgb};
-use pira_core::live_browse::{Kind, Listing, ROW_LIMIT, Root};
+use gpui::{
+    Context, Div, Focusable, PathPromptOptions, ScrollHandle, Window, div, prelude::*, px, rgb,
+};
+use pira_core::live_browse::{Item, Kind, Listing, ROW_LIMIT, Root};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -24,11 +26,31 @@ pub(crate) struct Browse {
     list_serial: u64,
     scroll: ScrollHandle,
     copied_path: Option<PathBuf>,
+    descending: bool,
+    hide_dotfiles: bool,
+    last_filter: String,
 }
 
 impl Browse {
     pub(crate) fn active(&self) -> bool {
         self.location.is_some()
+    }
+
+    pub(crate) fn filter_changed(&mut self, query: &str) {
+        if self.last_filter != query {
+            self.last_filter = query.to_owned();
+            self.reset_scroll();
+        }
+    }
+
+    pub(crate) fn can_filter(&self) -> bool {
+        self.listing
+            .as_ref()
+            .is_some_and(|listing| !listing.items.is_empty())
+    }
+
+    fn reset_scroll(&mut self) {
+        self.scroll.set_offset(gpui::point(px(0.), px(0.)));
     }
 
     pub(crate) fn close(&mut self) {
@@ -96,6 +118,9 @@ fn open(this: &mut Workspace, path: PathBuf, cx: &mut Context<Workspace>) {
                     browse.scroll = ScrollHandle::new();
                     browse.copied_path = None;
                     browse.listing = Some(listing);
+                    this.live_query.update(cx, |input, cx| {
+                        input.set_exact_line("", cx);
+                    });
                 }
                 Err(_) => browse.unavailable = true,
             }
@@ -188,6 +213,9 @@ fn navigate(
                         }
                         browse.list_serial = browse.list_serial.wrapping_add(1);
                         browse.scroll = ScrollHandle::new();
+                        this.live_query.update(cx, |input, cx| {
+                            input.set_exact_line("", cx);
+                        });
                     }
                     browse.relative = relative;
                     browse.copied_path = None;
@@ -352,6 +380,45 @@ fn row(
     )
 }
 
+// Filtering and sorting operate only on the already-enumerated names. Never
+// read metadata, traverse another directory, or imply a complete search of a capped listing.
+fn visible_indices(
+    items: &[Item],
+    query: &str,
+    descending: bool,
+    hide_dotfiles: bool,
+) -> Vec<usize> {
+    use std::os::unix::ffi::OsStrExt;
+    let query = query.trim().to_lowercase();
+    let mut indices: Vec<_> = items
+        .iter()
+        .enumerate()
+        .filter_map(|(i, item)| {
+            if hide_dotfiles && item.name.as_bytes().starts_with(b".") {
+                return None;
+            }
+            if !query.is_empty() && !item.name.to_string_lossy().to_lowercase().contains(&query) {
+                return None;
+            }
+            Some(i)
+        })
+        .collect();
+    indices.sort_unstable_by(|&a, &b| {
+        let a = &items[a];
+        let b = &items[b];
+        (a.kind != Kind::Folder)
+            .cmp(&(b.kind != Kind::Folder))
+            .then_with(|| {
+                if descending {
+                    b.name.cmp(&a.name)
+                } else {
+                    a.name.cmp(&b.name)
+                }
+            })
+    });
+    indices
+}
+
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let browse = &this.live_browse;
     let Some((path, _)) = &browse.location else {
@@ -387,6 +454,9 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     false,
                     |this, _, window, cx| {
                         this.live_browse.close();
+                        this.live_query.update(cx, |input, cx| {
+                            input.set_exact_line("", cx);
+                        });
                         window.focus(&this.focus, cx);
                         cx.notify();
                     },
@@ -446,39 +516,156 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         if listing.items.is_empty() {
             return surface.child(status("files-live-list-status", "This folder is empty.", p));
         }
-        surface = surface.when(listing.limited, |panel| {
-            panel.child(status(
-                "files-live-list-status",
-                format!("Showing {ROW_LIMIT} entries. This folder contains more."),
-                p,
-            ))
-        });
-        surface = surface.child(
-            div()
-                .flex()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    div()
-                        .id(("live-files-list", browse.list_serial as usize))
-                        .overflow_y_scroll()
-                        .track_scroll(&browse.scroll)
-                        .min_w_0()
-                        .flex_1()
-                        .min_h_0()
-                        .children(
-                            listing
-                                .items
-                                .iter()
-                                .enumerate()
-                                .map(|(index, item)| row(browse, path, index, item, p, cx)),
-                        ),
-                )
-                .child(super::files_interactions::scrollbar(
-                    browse.scroll.clone(),
-                    p,
-                )),
+        let query = this.live_query.read(cx).query();
+        let visible = visible_indices(
+            &listing.items,
+            query,
+            browse.descending,
+            browse.hide_dotfiles,
         );
+        let count = if listing.limited {
+            format!(
+                "{} of {} loaded entries · more in this folder",
+                visible.len(),
+                listing.items.len()
+            )
+        } else {
+            format!("{} of {} entries", visible.len(), listing.items.len())
+        };
+        surface = surface
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .min_w(px(180.))
+                            .flex_1()
+                            .child(this.live_query.clone()),
+                    )
+                    .when(!query.is_empty(), |bar| {
+                        bar.child(action(
+                            "live-filter-clear",
+                            "Clear filter",
+                            p,
+                            false,
+                            |this, _, window, cx| {
+                                this.live_query.update(cx, |input, cx| {
+                                    input.set_exact_line("", cx);
+                                });
+                                window.focus(&this.live_query.read(cx).focus_handle(cx), cx);
+                            },
+                            cx,
+                        ))
+                    })
+                    .child(action(
+                        "live-name-order",
+                        if browse.descending {
+                            "Name Z–A"
+                        } else {
+                            "Name A–Z"
+                        },
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.live_browse.descending = !this.live_browse.descending;
+                            this.live_browse.reset_scroll();
+                            cx.notify();
+                        },
+                        cx,
+                    ))
+                    .child(action(
+                        "live-dotfiles",
+                        if browse.hide_dotfiles {
+                            "Show dotfiles"
+                        } else {
+                            "Hide dotfiles"
+                        },
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.live_browse.hide_dotfiles = !this.live_browse.hide_dotfiles;
+                            this.live_browse.reset_scroll();
+                            cx.notify();
+                        },
+                        cx,
+                    )),
+            )
+            .child(status("files-live-list-status", count, p));
+        if visible.is_empty() {
+            return surface.child(status(
+                "files-live-filter-empty",
+                if listing.limited {
+                    "No matches in the loaded entries. More entries may exist."
+                } else {
+                    "No matching entries. Clear the filter or show dotfiles."
+                },
+                p,
+            ));
+        }
+        surface =
+            surface.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id(("live-files-list", browse.list_serial as usize))
+                            .overflow_y_scroll()
+                            .track_scroll(&browse.scroll)
+                            .min_w_0()
+                            .flex_1()
+                            .min_h_0()
+                            .children(visible.into_iter().map(|index| {
+                                row(browse, path, index, &listing.items[index], p, cx)
+                            })),
+                    )
+                    .child(super::files_interactions::scrollbar(
+                        browse.scroll.clone(),
+                        p,
+                    )),
+            );
     }
     surface
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn scoped_filter_and_order_never_hide_folders_under_reverse_sort() {
+        let items = [
+            (".cache", Kind::Folder),
+            ("Alpha", Kind::Folder),
+            ("Zeta", Kind::Folder),
+            ("a.TXT", Kind::File),
+            ("گزارش.txt", Kind::File),
+            (".secret", Kind::File),
+        ]
+        .into_iter()
+        .map(|(name, kind)| Item {
+            name: name.into(),
+            kind,
+        })
+        .collect::<Vec<_>>();
+        assert_eq!(
+            visible_indices(&items, "", false, false),
+            [0, 1, 2, 5, 3, 4]
+        );
+        assert_eq!(visible_indices(&items, "", true, true), [2, 1, 4, 3]);
+        assert_eq!(visible_indices(&items, " TXT ", false, true), [3, 4]);
+        assert_eq!(visible_indices(&items, "گزارش", false, false), [4]);
+        assert!(visible_indices(&items, "unloaded", false, false).is_empty());
+        let raw = Item {
+            name: OsString::from_vec(vec![b'.', 0xff]),
+            kind: Kind::File,
+        };
+        assert!(visible_indices(&[raw], "", false, true).is_empty());
+    }
 }

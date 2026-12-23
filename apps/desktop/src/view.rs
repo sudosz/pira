@@ -112,7 +112,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("down", NextNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("enter", OpenNavigationResult, Some("NavigationPalette")),
         KeyBinding::new("escape", CloseNavigationPalette, Some("NavigationPalette")),
-        KeyBinding::new(find, FocusFileSearch, Some("PiraFiles")),
+        KeyBinding::new(find, FocusFileSearch, browsing),
         KeyBinding::new(back, GoBackInFiles, browsing),
         KeyBinding::new(forward, GoForwardInFiles, browsing),
         KeyBinding::new(parent, GoToParentFolder, browsing),
@@ -5070,6 +5070,13 @@ impl Render for Workspace {
                 crate::folder_rings::drill_up(this, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusFileSearch, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.browsing_live() {
+                    if this.live_browse.can_filter() {
+                        window.focus(&this.live_query.read(cx).focus_handle(cx), cx);
+                    }
+                    return;
+                }
                 window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
             }))
             .on_action(cx.listener(|this, _: &GoToParentFolder, window, cx| {

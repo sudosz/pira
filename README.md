@@ -18,7 +18,7 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## What you can do
 
-- **Explore storage.** Drill into rings or a treemap, sort the largest files, and inspect categories, sizes and properties. On Linux, browse a folder without scanning it first. [Explore files](docs/usage.md#try-the-alpha)
+- **Explore storage.** Drill into rings or a treemap, sort the largest files, and inspect categories, sizes and properties. On Linux, browse a folder without scanning it first, filter its loaded names, sort folders first, and toggle dotfiles. [Explore files](docs/usage.md#try-the-alpha)
 - **Find what changed.** Compare folders, review duplicate candidates, or keep opt-in space history and a searchable local catalog. A size match isn't proof that two files are identical. [Byte-check duplicate candidates](docs/usage.md#byte-check-a-duplicate-group-before-choosing-what-to-keep)
 - **Copy and verify.** Review a mix of files and folders, copy without overwriting, or compare two existing files by content. On Linux, explicitly move and undo one eligible file on the same filesystem. [Transfers](docs/usage.md#copy-selected-files-without-overwriting)
 - **Inspect and verify files.** On Linux, inspect declared ZIP member metadata in Properties without extracting data, and generate or verify bounded SHA-256/BLAKE3 manifests through the CLI. [Checksum manifests](docs/usage.md#check-a-set-of-files-against-a-manifest-linux)
