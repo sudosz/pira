@@ -17,7 +17,10 @@ pub fn inspect(
 ) -> Option<SpaceImpact> {
     if !matches!(
         kind,
-        CandidateKind::Cargo | CandidateKind::PythonBytecode | CandidateKind::NpmContent
+        CandidateKind::Cargo
+            | CandidateKind::PythonBytecode
+            | CandidateKind::NpmContent
+            | CandidateKind::VitePrebundle
     ) {
         return None;
     }

@@ -3,7 +3,7 @@ use pira_core::plan::{Candidate, CandidateKind, CleanupPlan};
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 const LIMIT: usize = 50;
-pub const FILTERS: [&str; 4] = ["All suggestions", "Cargo", "CPython", "npm"];
+pub const FILTERS: [&str; 5] = ["All suggestions", "Cargo", "CPython", "npm", "Vite"];
 
 /// Explain the planner's recorded match, without inspecting the file again.
 /// Neither the evidence nor the size is authorization to remove the file.
@@ -14,6 +14,9 @@ pub fn candidate_evidence(candidate: &Candidate) -> &'static str {
         }
         CandidateKind::PythonBytecode => "CPython .pyc filename in __pycache__.",
         CandidateKind::NpmContent => "Digest-shaped path in npm’s _cacache/content-v2 layout.",
+        CandidateKind::VitePrebundle => {
+            "Direct .js/.js.map in default Vite deps cache; project package.json, cache package.json and _metadata.json were indexed, not read."
+        }
         // Not desktop suggestions. Keep the planner's cautious wording if the
         // presentation is ever reused for another review.
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => candidate.reason,
@@ -25,6 +28,7 @@ fn group(kind: CandidateKind) -> Option<usize> {
         CandidateKind::Cargo => Some(1),
         CandidateKind::PythonBytecode => Some(2),
         CandidateKind::NpmContent => Some(3),
+        CandidateKind::VitePrebundle => Some(4),
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => None,
     }
 }

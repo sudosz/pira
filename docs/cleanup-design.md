@@ -18,3 +18,8 @@ Pira's ordinary Cleanup view and `pira clean` propose possible generated files. 
 - **Next:** Expand read-only detection only when there is positive platform or project evidence. Show why an item was skipped. Before enabling an action, add an exact per-item plan and explicit approval, current identity and active-use checks where reliable, a durable recovery receipt, and post-action reporting. Keep unsupported cases blocked, not silently permanent.
 
 [Media sanitization](https://csrc.nist.gov/pubs/sp/800/88/r2/final) is separate from storage cleanup, ordinary permanent deletion, and moving to Trash. Pira Cleanup neither sends drive erase commands nor promises secure erasure or recovery. Copy-on-write, flash wear-leveling and inaccessible device regions make overwrite-based claims inappropriate for a generic cleaner.
+
+
+## Vite dependency prebundle review
+
+The [Vite dependency optimizer guide](https://vite.dev/guide/dep-pre-bundling#file-system-cache) documents the default dependency cache. Pira suggests individual direct JavaScript and source-map files in `node_modules/.vite/deps` only when the same scan includes the adjacent project manifest, optimizer cache package manifest and optimizer metadata marker. These are names observed in the index, not validated contents. No additional filesystem probe is needed, custom cache locations and protected paths are ignored, and nothing is selected or moved. Stop the development server before reviewing; rebuilding can affect offline work and development time.

@@ -15,6 +15,7 @@ pub enum CandidateKind {
     Cargo,
     PythonBytecode,
     NpmContent,
+    VitePrebundle,
     FirefoxHttp,
     /// Legacy filter retained for callers; arbitrary cache directories no longer yield candidates.
     CacheDirectory,
@@ -133,6 +134,78 @@ fn npm_content_entry(path: &Path) -> bool {
         && parts.next() == Some(OsStr::new("content-v2"))
         && parts.next() == Some(OsStr::new("_cacache"))
         && parts.next() == Some(OsStr::new(".npm"))
+}
+
+/// Vite's default client dependency cache (not arbitrary .vite folders).
+/// Only direct .js/.js.map files, and only with lexical project/optimizer
+/// markers already observed in this scan. No new I/O or content reads.
+fn vite_cache_project(cache: &Path) -> Option<&Path> {
+    if cache.file_name()? != "deps" {
+        return None;
+    }
+    let vite = cache.parent()?;
+    if vite.file_name()? != ".vite" {
+        return None;
+    }
+    let modules = vite.parent()?;
+    if modules.file_name()? != "node_modules" {
+        return None;
+    }
+    modules.parent()
+}
+
+fn vite_project(path: &Path) -> Option<&Path> {
+    let name = path.file_name()?.to_str()?;
+    let stem = name
+        .strip_suffix(".js")
+        .or_else(|| name.strip_suffix(".js.map"))?;
+    if stem.is_empty() {
+        return None;
+    }
+    vite_cache_project(path.parent()?)
+}
+
+fn vite_evidence(scan: &Scan, filter: ProposalFilter) -> HashMap<&Path, u8> {
+    let mut projects = HashMap::new();
+    if filter
+        .kind
+        .is_some_and(|kind| kind != CandidateKind::VitePrebundle)
+    {
+        return projects;
+    }
+    for entry in &scan.files {
+        if let Some(project) = vite_project(&entry.path)
+            && project.starts_with(&scan.root)
+            && !is_protected_cleanup_path(&entry.path, false)
+        {
+            projects.entry(project).or_insert(0);
+        }
+    }
+    if projects.is_empty() {
+        return projects;
+    }
+    for entry in &scan.files {
+        let Some(parent) = entry.path.parent() else {
+            continue;
+        };
+        let name = entry.path.file_name();
+        if name == Some(OsStr::new("package.json")) {
+            if let Some(bits) = projects.get_mut(parent) {
+                *bits |= 1;
+            }
+            if let Some(project) = vite_cache_project(parent)
+                && let Some(bits) = projects.get_mut(project)
+            {
+                *bits |= 2;
+            }
+        } else if name == Some(OsStr::new("_metadata.json"))
+            && let Some(project) = vite_cache_project(parent)
+            && let Some(bits) = projects.get_mut(project)
+        {
+            *bits |= 4;
+        }
+    }
+    projects
 }
 
 fn cargo_project(path: &Path) -> Option<&Path> {
@@ -280,6 +353,7 @@ fn propose_with_probe(
         return plan;
     }
     let mut project_hints = HashMap::<&Path, bool>::new();
+    let vite = vite_evidence(scan, filter);
     for entry in &scan.files {
         if filter
             .file_category
@@ -315,6 +389,14 @@ fn propose_with_probe(
             (
                 CandidateKind::NpmContent,
                 "Possible npm content entry; package-manager activity has not been checked",
+            )
+        } else if let Some(project) = vite_project(&entry.path) {
+            if vite.get(project) != Some(&7) {
+                continue;
+            }
+            (
+                CandidateKind::VitePrebundle,
+                "Possible Vite dependency prebundle; project and optimizer markers were indexed, not read. Stop the dev server before reviewing.",
             )
         } else if let Some(project) = cargo_project(&entry.path) {
             if filter.kind.is_some_and(|kind| kind != CandidateKind::Cargo)
@@ -354,6 +436,95 @@ mod tests {
     use super::*;
     use crate::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn vite_review_requires_all_indexed_markers_without_any_new_probe() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |relative: &str| {
+            let path = root.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"metadata fixture, not parsed").unwrap();
+        };
+        for project in [
+            "work/app",
+            "work/missing",
+            "work/no-package",
+            "work/.git/app",
+        ] {
+            put(&format!("{project}/node_modules/.vite/deps/chunk-A.js"));
+            put(&format!("{project}/node_modules/.vite/deps/chunk-A.js.map"));
+            put(&format!("{project}/node_modules/.vite/deps/keep.txt"));
+            if project != "work/no-package" {
+                put(&format!("{project}/package.json"));
+            }
+            put(&format!("{project}/node_modules/.vite/deps/package.json"));
+            if project != "work/missing" {
+                put(&format!("{project}/node_modules/.vite/deps/_metadata.json"));
+            }
+        }
+        put("work/app/node_modules/.vite/other/chunk-B.js");
+        put("work/app/node_modules/.vite/deps/subdir/chunk-B.js");
+        let snapshot = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let filter = ProposalFilter {
+            kind: Some(CandidateKind::VitePrebundle),
+            file_category: None,
+        };
+        let plan = propose_with_probe(&snapshot, filter, |_| {
+            panic!("Vite must not probe files after scan")
+        });
+        let mut paths: Vec<_> = plan
+            .candidates
+            .iter()
+            .map(|candidate| candidate.path.strip_prefix(root.path()).unwrap())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                Path::new("work/app/node_modules/.vite/deps/chunk-A.js"),
+                Path::new("work/app/node_modules/.vite/deps/chunk-A.js.map")
+            ]
+        );
+        assert!(
+            plan.candidates
+                .iter()
+                .all(|candidate| !candidate.selected && candidate.risk == "unverified")
+        );
+        assert!(!plan.executable);
+        let nested = scan(
+            &root.path().join("work/app/node_modules"),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(propose_filtered(&nested, filter).candidates.is_empty());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let marker = root
+                .path()
+                .join("work/app/node_modules/.vite/deps/_metadata.json");
+            fs::remove_file(&marker).unwrap();
+            symlink(
+                root.path()
+                    .join("work/.git/app/node_modules/.vite/deps/_metadata.json"),
+                marker,
+            )
+            .unwrap();
+            let snapshot = scan(
+                root.path(),
+                &ScanOptions::default(),
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert!(propose_filtered(&snapshot, filter).candidates.is_empty());
+        }
+    }
 
     #[test]
     fn home_trash_matches_layout_but_not_an_unrelated_folder_name() {

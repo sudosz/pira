@@ -52,6 +52,7 @@ enum CleanupKind {
     Cargo,
     PythonBytecode,
     NpmContent,
+    VitePrebundle,
     FirefoxHttp,
     CacheDirectory,
 }
@@ -62,6 +63,7 @@ impl From<CleanupKind> for plan::CandidateKind {
             CleanupKind::Cargo => Self::Cargo,
             CleanupKind::PythonBytecode => Self::PythonBytecode,
             CleanupKind::NpmContent => Self::NpmContent,
+            CleanupKind::VitePrebundle => Self::VitePrebundle,
             CleanupKind::FirefoxHttp => Self::FirefoxHttp,
             CleanupKind::CacheDirectory => Self::CacheDirectory,
         }

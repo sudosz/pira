@@ -636,6 +636,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
             return result.returncode == 0 and result.stdout == expected
 
+        click(wait(lambda: find("CPython · 2"), "exact CPython candidate group"))
         for folder in ("نمونه-Beta", "نمونه-Alpha"):
             relative = f"{folder}/__pycache__/module.cpython-312.pyc"
             def row_button():
@@ -667,6 +668,22 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         assert all(any(name in path for name in ("نمونه-Alpha", "نمونه-Beta"))
                    for path in rendered_paths), f"Protected path suggested: {rendered_paths!r}"
         print("Cleanup excluded protected paths; named controls copied both exact paths.")
+        click(wait(lambda: find("Vite · 1"), "one indexed Vite prebundle candidate"))
+        def vite_candidate():
+            return next((node for node in tree(app()) if node.get_name() == "Show full path" and
+                         "vite-fixture" in (node.get_description() or "") and
+                         "chunk.js" in (node.get_description() or "") and
+                         "indexed, not read" in (node.get_description() or "") and
+                         "Unverified for removal" in (node.get_description() or "")), None)
+        click(wait(vite_candidate, "exact Vite artifact with indexed-marker evidence"))
+        wait(lambda: find("Copy path"), "copy reviewed Vite path")
+        click(wait(lambda: find("Copy path"), "copy exact Vite path"))
+        wait(lambda: clipboard_is(os.fsencode(fixture / "vite-fixture/node_modules/.vite/deps/chunk.js")),
+             "exact Vite artifact path")
+        visible = [node.get_description() or "" for node in tree(app())
+                   if node.get_name() in ("Show full path", "Hide full path")]
+        assert len(visible) == 1 and "vite-fixture" in visible[0], "Unexpected Vite suggestions"
+        print("Cleanup Vite: exact indexed-marker review, incomplete/protected lookalikes absent, no selected or removed files.")
         return
 
     def theme(mode):
@@ -969,6 +986,15 @@ def main():
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
             file.parent.mkdir(parents=True)
             file.write_bytes(b"synthetic protected fixture\n")
+        for project in ("vite-fixture", "vite-lookalike", ".config/google-chrome/vite-protected"):
+            for relative in ("package.json", "node_modules/.vite/deps/package.json",
+                             "node_modules/.vite/deps/chunk.js", "node_modules/.vite/deps/keep.txt",
+                             "node_modules/.vite/deps/_metadata.json"):
+                if project == "vite-lookalike" and relative.endswith("_metadata.json"):
+                    continue
+                file = fixture / project / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic Vite marker or artifact")
     else:
         (fixture / "read-only.txt").write_bytes(b"not a user file\n")
     expected = fixture_state(fixture)

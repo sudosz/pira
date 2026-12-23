@@ -21,6 +21,9 @@ fn removal_effect(kind: CandidateKind) -> &'static str {
         CandidateKind::NpmContent => {
             "npm may need to download this again. Offline installs can lose access to it."
         }
+        CandidateKind::VitePrebundle => {
+            "Vite may rebundle dependencies. Stop the dev server before review. Pira does not offer removal for these files."
+        }
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => {
             "Pira does not offer a cleanup action for this item."
         }
