@@ -2620,3 +2620,58 @@ fn cli_backup_restore_preview_refuses_occupied_targets_without_starting_restic()
     assert_eq!(fs::read(repo.join("config")).unwrap(), invalid_config);
     assert_eq!(fs::read_dir(&repo).unwrap().count(), 1);
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn checksum_manifest_cli_reviews_exact_stdin_and_never_writes_members() {
+    use std::{io::Write, process::Stdio};
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    fs::write(root.join("گزارش.txt"), b"abc").unwrap();
+    fs::write(root.join("empty.txt"), b"").unwrap();
+    let created = run(&[
+        "checksum-manifest",
+        "create",
+        path(root),
+        "گزارش.txt",
+        "empty.txt",
+    ]);
+    assert!(
+        created.status.success(),
+        "{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let data = created.stdout;
+    let invoke = |args: &[&str], input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pira"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let review = json(invoke(&["checksum-manifest", "review", path(root)], &data));
+    assert_eq!(review["member_content_read"], false);
+    assert_eq!(review["maximum_read_bytes"], 3);
+    let token = review["approval"].as_str().unwrap();
+    let args = [
+        "checksum-manifest",
+        "verify",
+        path(root),
+        "--approve",
+        token,
+    ];
+    assert_eq!(json(invoke(&args, &data))["matches"], true);
+    fs::write(root.join("گزارش.txt"), b"xyz").unwrap(); // same file, same size, changed contents
+    let failed = invoke(&args, &data);
+    assert!(!failed.status.success());
+    let report: serde_json::Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(report["matches"], false);
+    assert_eq!(report["files"][0]["status"], "digest_mismatch");
+    assert_eq!(report["files"][1]["status"], "match");
+    assert_eq!(fs::read(root.join("گزارش.txt")).unwrap(), b"xyz");
+    assert_eq!(fs::read_dir(root).unwrap().count(), 2);
+}

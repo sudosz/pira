@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, health_status, history, organize, packages, permanent_delete, plan,
-    providers, python_cache, remote,
+    compare, duplicate, health_status, history, integrity_manifest, organize, packages,
+    permanent_delete, plan, providers, python_cache, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -19,6 +19,26 @@ enum ChecksumKind {
     Sha256,
     #[value(name = "blake3")]
     Blake3,
+}
+
+#[derive(Subcommand)]
+enum ManifestAction {
+    /// Hash 1–64 explicit relative files in the selected local folder, emitting JSON.
+    Create {
+        root: PathBuf,
+        #[arg(long, value_enum, default_value = "sha256")]
+        algorithm: ChecksumKind,
+        #[arg(required = true, num_args = 1..=64)]
+        files: Vec<String>,
+    },
+    /// Validate the JSON manifest on stdin and show exact scope without reading members.
+    Review { root: PathBuf },
+    /// Read the same reviewed manifest on stdin; refuses a changed approval.
+    Verify {
+        root: PathBuf,
+        #[arg(long)]
+        approve: String,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -68,6 +88,12 @@ enum Command {
         /// Match a 64-digit hexadecimal digest. A mismatch emits JSON and exits nonzero.
         #[arg(long)]
         expect: Option<String>,
+    },
+
+    /// Create or review a bounded checksum manifest; no file writes (Linux).
+    ChecksumManifest {
+        #[command(subcommand)]
+        action: ManifestAction,
     },
 
     /// Scan a directory without following links.
@@ -748,6 +774,31 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             complete = report.matches != Some(false);
             serde_json::to_value(report)?
         }
+        Command::ChecksumManifest { action } => match action {
+            ManifestAction::Create {
+                root,
+                algorithm,
+                files,
+            } => {
+                let algorithm = match algorithm {
+                    ChecksumKind::Sha256 => integrity_manifest::Algorithm::Sha256,
+                    ChecksumKind::Blake3 => integrity_manifest::Algorithm::Blake3,
+                };
+                serde_json::to_value(integrity_manifest::create(
+                    &root, &files, algorithm, &cancel,
+                )?)?
+            }
+            ManifestAction::Review { root } => {
+                let manifest = integrity_manifest::Manifest::inspect(std::io::stdin().lock())?;
+                serde_json::to_value(integrity_manifest::review(&root, manifest)?)?
+            }
+            ManifestAction::Verify { root, approve } => {
+                let manifest = integrity_manifest::Manifest::inspect(std::io::stdin().lock())?;
+                let report = integrity_manifest::verify(&root, manifest, &approve, &cancel)?;
+                complete = report.matches;
+                serde_json::to_value(report)?
+            }
+        },
         Command::HealthStatus { format } => {
             let mut out = std::io::stdout().lock();
             match format {

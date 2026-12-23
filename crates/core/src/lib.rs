@@ -17,6 +17,7 @@ pub mod health;
 pub mod health_status;
 pub mod history;
 pub mod home_trash;
+pub mod integrity_manifest;
 #[cfg(target_os = "linux")]
 pub mod live_browse;
 #[cfg(any(target_os = "macos", test))]

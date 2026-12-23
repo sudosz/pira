@@ -143,6 +143,35 @@ prints a JSON comparison and exits nonzero if the digests differ. This reads
 the selected file without creating sidecars; it does not authenticate the
 source of a digest.
 
+### Check a set of files against a manifest (Linux)
+
+Create a versioned JSON checksum manifest for 1–64 explicitly named files,
+relative to one selected folder. It reads at most 8 GiB of logical data, never
+recurses, follows links or crosses a mount, and does not write any member.
+Keep the manifest private and outside the selected folder; names and digests
+are included. With an unsupported filesystem or a file that cannot be safely
+read without changing its access time, Pira refuses rather than elevating.
+Today's implementation accepts singly linked regular files and strict UTF-8
+relative paths; ambiguous portable names are rejected.
+
+```sh
+(umask 077; set -C; pira checksum-manifest create /path/to/folder report.txt images/photo.png > checksums.json)
+pira checksum-manifest review /path/to/folder < checksums.json
+pira checksum-manifest verify /path/to/folder --approve TOKEN_FROM_REVIEW < checksums.json
+```
+
+Add `--algorithm blake3` to Create for BLAKE3 instead of SHA-256. Review
+validates the bounded input and displays exact paths, sizes and a token tied
+to the selected directory identity and manifest, without opening members.
+Verify needs the same manifest and root. A changed top-level directory
+requires a fresh review. It reports digest or size mismatch, missing or
+unavailable members, and exits nonzero if any member fails. A size mismatch
+does not read the larger or smaller file. Cancellation or a file identity
+change interrupts the verification without publishing a success verdict.
+Checksums are not signatures, backups, or a simultaneous filesystem snapshot.
+This is an explicit Linux CLI workflow; no GUI, periodic hashing, repair, or
+automatic action is enabled.
+
 On Linux, choose **Save private report…** after a copy attempt returns to
 record which files were verified, skipped, failed or cancelled. The report
 contains exact paths and verified BLAKE3 digests, so keep it private. Inspect it
