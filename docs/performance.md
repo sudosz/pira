@@ -52,4 +52,12 @@ In a same-host, Linux 6.18.64 x86-64 tmpfs fixture (200,000 files, 1,280,000 log
 | Peak RSS | 44.24 MiB | 16.04 MiB |
 | Final SQLite database | 33.92 MiB | 60.03 MiB |
 
-[Raw paired results](benchmarks/catalog-streaming-200k.json). The initial streaming variant lowered measured peak RSS by 63.7% on this fixture, but produced a 77% larger database from random B-tree insertion. That is a storage regression, not a blanket improvement. The subsequent implementation stages rows in SQLite and builds ordered, compact indexes in bulk with cancellation; its optimized binary still needs an equivalent rerun. These are metadata operations in RAM-backed scratch, not a claim about physical-disk speed, cold-cache behavior or a desktop memory budget.
+[Raw paired results](benchmarks/catalog-streaming-200k.json). The initial streaming variant lowered measured peak RSS by 63.7% on this fixture, but produced a 77% larger database from random B-tree insertion. That is a storage regression, not a blanket improvement. A second same-host comparison against the collected baseline, using exact verified optimized CLI `d87902a` from CircleCI #59, measures the compact staged implementation below. It retains the same sorted row digest for all six runs (identical 200,000 path/category/size records).
+
+| Median | Collected baseline (rerun) | Compact streaming |
+| --- | ---: | ---: |
+| Refresh wall time | 1.056 s | 0.681 s |
+| Peak RSS | 44.23 MiB | 16.04 MiB |
+| Final SQLite database | 33.92 MiB | 32.44 MiB |
+
+[Raw compact paired results](benchmarks/catalog-compact-200k.json). On this synthetic run the compact candidate reduced median wall time by 35.5%, peak RSS by 63.7% and final SQLite bytes by 4.4% relative to the collected rerun. The compact final database is also 46% smaller than the earlier streaming implementation (separate run, same deterministic fixture). SQLite temporary staging and journaling may need additional scratch space during refresh; the benchmark reports only final database bytes, not peak disk usage. These are metadata operations in RAM-backed scratch, not a claim about physical-disk speed, cold-cache behavior or a desktop memory budget.

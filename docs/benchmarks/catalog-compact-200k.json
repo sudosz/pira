@@ -1,0 +1,83 @@
+{
+  "files": 200000,
+  "logical_bytes": 1280000,
+  "runs": 3,
+  "kernel": "6.18.64",
+  "architecture": "x86_64",
+  "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+  "records": [
+    {
+      "seconds": 1.197454,
+      "max_rss_kib": 45164,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 1
+    },
+    {
+      "seconds": 0.862134,
+      "max_rss_kib": 16412,
+      "db_bytes": 34017280,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 1
+    },
+    {
+      "seconds": 0.681093,
+      "max_rss_kib": 16424,
+      "db_bytes": 34017280,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 2
+    },
+    {
+      "seconds": 0.968487,
+      "max_rss_kib": 45288,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 2
+    },
+    {
+      "seconds": 1.056074,
+      "max_rss_kib": 45288,
+      "db_bytes": 35569664,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "baseline",
+      "run": 3
+    },
+    {
+      "seconds": 0.539511,
+      "max_rss_kib": 16424,
+      "db_bytes": 34017280,
+      "files": 200000,
+      "logical_bytes": 1280000,
+      "row_sha256": "1ae310632ba1e16e5ea5a811dfcf5eb2dcf20ad5b05e083b9132457d555bc3ee",
+      "label": "candidate",
+      "run": 3
+    }
+  ],
+  "medians": {
+    "baseline": {
+      "seconds": 1.056074,
+      "max_rss_kib": 45288,
+      "db_bytes": 35569664
+    },
+    "candidate": {
+      "seconds": 0.681093,
+      "max_rss_kib": 16424,
+      "db_bytes": 34017280
+    }
+  },
+  "rss_reduction_pct": 63.73
+}
