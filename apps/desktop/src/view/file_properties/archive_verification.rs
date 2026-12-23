@@ -246,14 +246,17 @@ pub(super) fn member_section(
                             report.actual_crc32.as_deref().unwrap_or("Unavailable")
                         )),
                     )
-                    .child(label(
-                        format!(
-                            "Expected {} bytes · read {} uncompressed bytes",
+                    .child({
+                        let length = format!(
+                            "Expected {} bytes · checked {} uncompressed bytes",
                             report.declared_uncompressed_bytes,
                             report.actual_uncompressed_bytes.unwrap_or(0)
-                        ),
-                        p.muted,
-                    )),
+                        );
+                        label(length.clone(), p.muted)
+                            .id("archive-member-length-result")
+                            .role(Role::Group)
+                            .aria_label(length)
+                    }),
                 Err(error) => card.child(status(*error, p)),
             };
             "Dismiss member check"
