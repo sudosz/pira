@@ -4093,6 +4093,42 @@ pub(crate) fn navigation_child_index(page: Page) -> Option<usize> {
 }
 
 impl Workspace {
+    pub(crate) fn reveal_sidebar_focus(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let Some(page) = STORAGE_PAGES
+            .into_iter()
+            .chain(MORE_PAGES)
+            .find(|page| self.navigation_focus[*page as usize].is_focused(window))
+        else {
+            return;
+        };
+        let Some(index) = navigation_child_index(page) else {
+            return;
+        };
+        let scroll = &self.navigation_scroll;
+        if page == Page::Tools {
+            // The terminal row is guaranteed by the scroll rail's actual
+            // maximum, independently of stale per-child layout bounds.
+            scroll.scroll_to_bottom();
+            cx.notify();
+            return;
+        }
+        if let Some(child) = scroll.bounds_for_item(index) {
+            let region = scroll.bounds();
+            let offset = scroll.offset();
+            let top = child.top() + offset.y;
+            let bottom = child.bottom() + offset.y;
+            if top < region.top() || bottom > region.bottom() {
+                // The last row must align inside the clipped viewport, not
+                // leave a focused row immediately below it. Top alignment
+                // clamps at the real content end and also works in reverse.
+                scroll.scroll_to_top_of_item(index);
+            }
+        } else {
+            scroll.scroll_to_item(index);
+        }
+        cx.notify();
+    }
+
     fn navigate_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.page != page && !self.add_server_open() {
             #[cfg(target_os = "linux")]
@@ -5252,6 +5288,7 @@ impl Render for Workspace {
                     this.focus_add_server_control(false, window, cx);
                 } else {
                     window.focus_next(cx);
+                    this.reveal_sidebar_focus(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
@@ -5268,6 +5305,7 @@ impl Render for Workspace {
                     this.focus_add_server_control(true, window, cx);
                 } else {
                     window.focus_prev(cx);
+                    this.reveal_sidebar_focus(window, cx);
                 }
             }))
             .relative()

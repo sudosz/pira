@@ -370,14 +370,12 @@ impl Workspace {
             .into_iter()
             .chain(crate::view::MORE_PAGES)
         {
-            let index = crate::view::navigation_child_index(page);
             cx.on_focus(
                 &navigation_focus[page as usize],
                 window,
-                move |this, _, cx| {
-                    if let Some(index) = index {
-                        this.navigation_scroll.scroll_to_item(index);
-                        cx.notify();
+                move |this, window, cx| {
+                    if this.navigation_focus[page as usize].is_focused(window) {
+                        this.reveal_sidebar_focus(window, cx);
                     }
                 },
             )
