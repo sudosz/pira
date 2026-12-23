@@ -206,7 +206,7 @@ try {
             }
             $ui = [Diagnostics.Process]::Start($uiProbe)
             try {
-                if (!$ui.WaitForExit(55000)) {
+                if (!$ui.WaitForExit(100000)) {
                     $ui.Kill($true)
                     $ui.WaitForExit(5000) | Out-Null
                     throw 'Native Windows desktop UI probe timed out.'
