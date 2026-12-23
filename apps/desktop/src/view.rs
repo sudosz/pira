@@ -1480,6 +1480,100 @@ fn organizer_action_notice(
 }
 
 #[cfg(target_os = "linux")]
+fn organizer_group_rows(
+    report: &crate::organizer_group::GroupReport,
+    inspect_children: bool,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    let mut rows = div().flex().flex_col().gap_2();
+    for (index, row) in report.rows.iter().enumerate() {
+        let receipt = row.receipt.clone();
+        let batch_id = report.batch_receipt.clone();
+        rows = rows.child(
+            div()
+                .border_t_1()
+                .border_color(rgb(p.border))
+                .pt_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(label(
+                    format!("File {} · {}", index + 1, row.state.label()),
+                    p.text,
+                ))
+                .child(label(
+                    format!(
+                        "Original: {}",
+                        typography::path_label(Path::new(&row.original))
+                    ),
+                    p.muted,
+                ))
+                .child(label(
+                    format!(
+                        "Proposed: {}",
+                        typography::path_label(Path::new(&row.proposed))
+                    ),
+                    p.text,
+                ))
+                .when(inspect_children && row.state.inspectable(), |section| {
+                    section.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(named_action(
+                                ("group-copy-child", index),
+                                "Copy receipt",
+                                format!("Copy file {} receipt", index + 1),
+                                p,
+                                false,
+                                move |_, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        receipt.clone(),
+                                    ))
+                                },
+                                cx,
+                            ))
+                            .child(named_action(
+                                ("group-inspect-child", index),
+                                "Open receipt",
+                                format!("Open file {} receipt", index + 1),
+                                p,
+                                false,
+                                move |this, _, _, cx| {
+                                    this.open_group_child_receipt(&batch_id, index, cx)
+                                },
+                                cx,
+                            )),
+                    )
+                }),
+        );
+    }
+    rows
+}
+
+#[cfg(target_os = "linux")]
+fn organizer_group_notice(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Option<Div> {
+    let notice = this.organizer.batch_notice.as_ref()?;
+    let id = notice.reviewed.batch_receipt.clone();
+    Some(panel(p)
+        .child(heading(notice.title(), p))
+        .child(label(typography::path_label(&notice.reviewed.folder), p.muted))
+        .child(label("Outcome immediately after the attempt. No automatic retry or rollback. Inspect the receipt for current names and individual undo.", p.muted))
+        .child(label(format!("Batch receipt: {}", notice.reviewed.batch_receipt), p.text))
+        .when_some(notice.outcome.as_ref(), |section, report| section.child(organizer_group_rows(report, false, p, cx)))
+        .when(notice.outcome.is_none(), |section| section.child(label(
+            "The review ID is retained; a durable receipt may not have been created. Inspect before starting any new rename.", p.text)))
+        .child(div().flex().flex_wrap().gap_2()
+            .child(action("group-notice-copy-id", "Copy batch receipt", p, false,
+                move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())), cx))
+            .when(!this.organizer.pending && !this.picker_open && this.organizer.actions.editable(), |row| row.child(action(
+                "group-notice-open", "Inspect batch receipt", p, true,
+                |this, _, _, cx| this.open_group_notice_receipt(cx), cx)))))
+}
+
+#[cfg(target_os = "linux")]
 fn organizer_action_panel(
     this: &Workspace,
     purpose: crate::organizer_actions::Purpose,
@@ -1551,6 +1645,16 @@ fn organizer_action_panel(
             .gap_4()
             .child(organizer_action_notice(this, purpose, p, cx))
             .child(entry)
+            .when_some(flow.inspected_group.as_ref(), |layout, report| {
+                let id = report.batch_receipt.clone();
+                layout.child(panel(p)
+                    .child(heading("Observed batch receipt", p))
+                    .child(label(format!("Batch receipt: {}", report.batch_receipt), p.text))
+                    .child(action("copy-observed-group", "Copy batch receipt", p, false,
+                        move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(id.clone())), cx))
+                    .child(label("Each state is independently observed. Open a file receipt for a fresh undo review where available. No operation is resumed.", p.muted))
+                    .child(organizer_group_rows(report, ready, p, cx)))
+            })
             .when_some(flow.inspected.as_ref(), |layout, receipt| {
                 layout.child(
                     panel(p)
@@ -1752,7 +1856,12 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
                     }),
             )
         });
-    let mut body = div().flex().flex_col().gap_4().child(picker);
+    let mut body = div().flex().flex_col().gap_4();
+    #[cfg(target_os = "linux")]
+    if let Some(notice) = organizer_group_notice(this, p, cx) {
+        body = body.child(notice);
+    }
+    body = body.child(picker);
     #[cfg(target_os = "linux")]
     {
         if model.actions.notice.is_some() || model.actions.problem.is_some() {
@@ -1766,7 +1875,11 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     }
     if model.pending {
         return body.child(panel(p).child(label(
-            "Checking the selected files and occupied names…",
+            if model.actions_committing_group() {
+                "Renaming reviewed files one at a time…"
+            } else {
+                "Checking the selected files and occupied names…"
+            },
             p.muted,
         )));
     }
@@ -1953,19 +2066,38 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         });
         body = body.child(panel(p)
              .child(heading("Rename review", p))
-            .child(label("Review a one-file rename before applying. Group checks read 2–4 selected files (up to 16 MiB each) to verify identity, without renaming or saving a receipt. Larger groups are preview-only.", p.muted))
-            .when_some(model.batch_review.as_ref(), |section, report| section.child(label(
-                match report {
-                    Ok(()) => "Group check passed. No files were renamed.",
-                    Err(message) => message.as_str(),
-                }.to_owned(), p.text,
-            )))
+            .child(label("Review before applying. Group checks read 2–4 selected files (up to 16 MiB each) to verify identity, without renaming or saving a receipt. Larger groups are preview-only.", p.muted))
+            .when_some(model.batch_review.as_ref(), |section, review| match review {
+                Err(message) => section.child(label(message.clone(), p.text)),
+                Ok(review) => {
+                    let report = &review.report;
+                    let batch_id = report.batch_receipt.clone();
+                    section.child(heading("Group check passed. No files were renamed.", p))
+                        .child(label(typography::path_label(&report.folder), p.muted))
+                        .child(organizer_group_rows(report, false, p, cx))
+                        .child(label("Renames run one at a time. Existing files are never replaced. If interrupted or any file changes, the group may stop partway; no automatic rollback. Stop other apps editing this folder before continuing.", p.text))
+                        .child(label(format!("Review ID (also the batch receipt ID if applied): {}", report.batch_receipt), p.muted))
+                        .when(!this.native_organizer_can_commit(), |row| row.child(label("Wait for the active file or catalog operation before confirming.", p.muted)))
+                        .child(div().flex().flex_wrap().gap_2()
+                            .when(this.native_organizer_can_commit() && ready, |row| row.child(action(
+                                "organizer-confirm-group", match report.rows.len() {
+                                    2 => "Rename 2 files",
+                                    3 => "Rename 3 files",
+                                    _ => "Rename 4 files",
+                                }, p, true,
+                                |this, _, _, cx| this.confirm_organizer_group(cx), cx)))
+                            .child(action("group-review-copy", "Copy review ID", p, false,
+                                move |_, _, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(batch_id.clone())), cx))
+                            .child(action("group-review-cancel", "Cancel group review", p, false,
+                                |this, _, _, cx| { this.organizer.batch_review = None; cx.notify(); }, cx)))
+                }
+            })
             .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
                 .when(one_proposal, |row| row.child(action("organizer-native-review", "Check one-file rename", p, false,
                     |this, _, _, cx| this.prepare_native_rename(cx), cx)))
-                .when(model.can_review_group(), |row| row.child(action("organizer-group-review", "Check group rename", p, false,
+                .when(model.can_review_group() && !matches!(&model.batch_review, Some(Ok(_))), |row| row.child(action("organizer-group-review", "Check group rename", p, false,
                     |this, _, _, cx| this.review_organizer_group(cx), cx)))
-                .child(action("organizer-native-receipt", "Inspect a rename receipt", p, false,
+                .child(action("organizer-native-receipt", "Inspect a rename or batch receipt", p, false,
                     |this, _, _, cx| this.open_native_receipt(crate::organizer_actions::Purpose::Rename, false, cx), cx)))));
     }
     body

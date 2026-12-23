@@ -203,6 +203,7 @@ pub struct Flow {
     pub receipt_input: Entity<SearchInput>,
     pub open: bool,
     pub inspected: Option<Receipt>,
+    pub inspected_group: Option<crate::organizer_group::GroupReport>,
     pub review: Option<Review>,
     pub notice: Option<Notice>,
     pub problem: Option<&'static str>,
@@ -216,6 +217,7 @@ impl Flow {
     pub fn new(dark: bool, purpose: Purpose, cx: &mut Context<Workspace>) -> Self {
         let receipt_input = cx.new(|cx| {
             SearchInput::with_path_placeholder(dark, "Paste a 64-character receipt ID", cx)
+                .with_accessible_name("Receipt ID")
         });
         cx.observe(&receipt_input, move |this, field, cx| {
             let value = field.read(cx).query();
@@ -233,6 +235,7 @@ impl Flow {
             receipt_input,
             open: false,
             inspected: None,
+            inspected_group: None,
             review: None,
             notice: None,
             problem: None,
@@ -246,6 +249,7 @@ impl Flow {
         self.generation = self.generation.wrapping_add(1);
         self.review = None;
         self.inspected = None;
+        self.inspected_group = None;
         self.problem = None;
     }
     pub fn leave(&mut self) {
@@ -587,6 +591,9 @@ impl Workspace {
         {
             return;
         }
+        if purpose == Purpose::Rename {
+            self.organizer.batch_review = None;
+        }
         let default_folder = match purpose {
             Purpose::Rename => self
                 .organizer
@@ -654,6 +661,62 @@ impl Workspace {
         cx.notify();
     }
 
+    pub fn open_group_notice_receipt(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Organizer
+            || self.picker_open
+            || self.organizer.pending
+            || self.organizer.actions.open
+            || !self.organizer.actions.editable()
+        {
+            return;
+        }
+        let Some(notice) = &self.organizer.batch_notice else {
+            return;
+        };
+        let folder = notice.reviewed.folder.clone();
+        let id = notice.reviewed.batch_receipt.clone();
+        self.organizer.batch_review = None;
+        self.prefill_group_receipt(folder, &id, cx);
+    }
+
+    pub fn open_group_child_receipt(
+        &mut self,
+        batch_id: &str,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if self.page != Page::Organizer
+            || self.picker_open
+            || self.organizer.pending
+            || !self.organizer.actions.open
+            || !self.organizer.actions.editable()
+        {
+            return;
+        }
+        let Some(report) = &self.organizer.actions.inspected_group else {
+            return;
+        };
+        if report.batch_receipt != batch_id {
+            return;
+        }
+        let Some(row) = report.rows.get(index).filter(|row| row.state.inspectable()) else {
+            return;
+        };
+        let folder = report.folder.clone();
+        let id = row.receipt.clone();
+        self.prefill_group_receipt(folder, &id, cx);
+    }
+
+    fn prefill_group_receipt(&mut self, folder: PathBuf, id: &str, cx: &mut Context<Self>) {
+        let flow = &mut self.organizer.actions;
+        flow.clear_inspection();
+        flow.open = true;
+        flow.receipt_folder = Some(folder);
+        flow.receipt_input
+            .update(cx, |field, cx| field.set_exact_line(id, cx));
+        cx.notify();
+    }
+
     pub fn inspect_native_receipt(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
         if self.page != purpose.page() || self.picker_open {
             return;
@@ -673,9 +736,17 @@ impl Workspace {
         flow.busy = Some("Inspecting the receipt and the two current names…");
         let generation = flow.generation;
         let work = cx.background_spawn(async move {
-            purpose
+            match purpose
                 .inspect(&folder, &id, None)
                 .and_then(|raw| decode_receipt(raw, &folder, &id, purpose))
+            {
+                Ok(receipt) => Ok((Some(receipt), None)),
+                Err(_) if purpose == Purpose::Rename => {
+                    crate::organizer_group::GroupReport::inspect(&folder, &id)
+                        .map(|report| (None, Some(report)))
+                }
+                Err(error) => Err(error),
+            }
         });
         cx.spawn(async move |weak, cx| {
             let outcome = work.await;
@@ -685,7 +756,7 @@ impl Workspace {
                 flow.busy = None;
                 if on_page && flow.open && flow.generation == generation {
                     match outcome {
-                        Ok(receipt) => flow.inspected = Some(receipt),
+                        Ok((receipt, group)) => { flow.inspected = receipt; flow.inspected_group = group; },
                         Err(_) => flow.problem = Some("Could not verify this receipt. Check the exact ID and its original private folder. No move was attempted."),
                     }
                 }

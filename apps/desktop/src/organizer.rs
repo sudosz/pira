@@ -77,7 +77,9 @@ pub struct Organizer {
     pub pending: bool,
     pub result: Option<Result<Preview, String>>,
     #[cfg(target_os = "linux")]
-    pub batch_review: Option<Result<(), String>>,
+    pub batch_review: Option<Result<crate::organizer_group::GroupReview, String>>,
+    #[cfg(target_os = "linux")]
+    pub batch_notice: Option<crate::organizer_group::GroupNotice>,
     prefix_value: String,
     first_value: String,
     pub(crate) generation: u64,
@@ -87,10 +89,13 @@ pub struct Organizer {
 
 impl Organizer {
     pub fn new(dark: bool, cx: &mut Context<Workspace>) -> Self {
-        let prefix =
-            cx.new(|cx| SearchInput::with_path_placeholder(dark, "e.g. Trip or گزارش", cx));
+        let prefix = cx.new(|cx| {
+            SearchInput::with_path_placeholder(dark, "e.g. Trip or گزارش", cx)
+                .with_accessible_name("Filename prefix")
+        });
         let first = cx.new(|cx| {
-            let mut input = SearchInput::with_path_placeholder(dark, "First number", cx);
+            let mut input = SearchInput::with_path_placeholder(dark, "First number", cx)
+                .with_accessible_name("First number");
             input.set_exact_line("1", cx);
             input
         });
@@ -137,6 +142,8 @@ impl Organizer {
             result: None,
             #[cfg(target_os = "linux")]
             batch_review: None,
+            #[cfg(target_os = "linux")]
+            batch_notice: None,
             prefix_value: String::new(),
             first_value: "1".into(),
             generation: 0,
@@ -181,6 +188,17 @@ impl Organizer {
                         .all(|row| row.status == organize::Status::Proposed)
             })
         })
+    }
+
+    pub fn actions_committing_group(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.actions.committing
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
     }
 
     pub fn clear_preview(&mut self) {
@@ -273,34 +291,17 @@ impl Workspace {
         model.batch_review = None;
         model.pending = true;
         let work = cx.background_spawn(async move {
-            let reply = organize::rename_batch(
-                &folder,
-                &files,
-                &organize::Options {
-                    prefix: &prefix,
-                    start,
-                    digits: 3,
-                    order,
-                },
-                None,
-            );
-            let report = match reply {
-                Ok((report, true)) => report,
-                Ok(_) => {
-                    return Err(
-                        "Group check did not finish. Preview the names and check again.".into(),
-                    );
-                }
-                Err(error) => return Err(group_review_error(&error).into()),
-            };
-            if group_review_matches(&report, &expected) {
-                Ok(())
-            } else {
-                Err(
+            crate::organizer_group::GroupReview::prepare(
+                &folder, files, prefix, start, order, &expected,
+            )
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::InvalidData {
                     "The reviewed names no longer match the preview. Preview the names again."
-                        .into(),
-                )
-            }
+                        .into()
+                } else {
+                    group_review_error(&error).into()
+                }
+            })
         });
         cx.spawn(async move |weak, cx| {
             let result = work.await;
@@ -309,6 +310,60 @@ impl Workspace {
                 if this.page == Page::Organizer && this.organizer.generation == generation {
                     this.organizer.batch_review = Some(result);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn confirm_organizer_group(&mut self, cx: &mut Context<Self>) {
+        if self.page != Page::Organizer
+            || self.picker_open
+            || self.organizer.pending
+            || self.organizer.actions.open
+            || !self.organizer.actions.editable()
+            || !self.native_organizer_can_commit()
+            || !self.organizer.can_review_group()
+        {
+            return;
+        }
+        let Some(Ok(review)) = self.organizer.batch_review.take() else {
+            return;
+        };
+        if !self.organizer.selection.as_ref().is_some_and(|selection| {
+            review.matches_current(
+                &selection.folder,
+                &selection.files,
+                self.organizer.prefix.read(cx).query(),
+                self.organizer.first.read(cx).query(),
+                self.organizer.order,
+            )
+        }) {
+            self.organizer.clear_preview();
+            self.organizer.batch_review = Some(Err(
+                "Selection or rename options changed. Preview and check again.".into(),
+            ));
+            cx.notify();
+            return;
+        }
+        self.organizer.pending = true;
+        // Reuse the existing commit/navigation fence.
+        self.organizer.actions.committing = true;
+        self.organizer.batch_notice = None;
+        let work = cx.background_spawn(async move { review.apply() });
+        cx.spawn(async move |weak, cx| {
+            let notice = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                // Conservatively invalidate every possibly stale path result,
+                // including uncertain/partial outcomes. Do not start any scans.
+                this.invalidate_organizer_paths(true, true, true);
+                this.organizer.clear_preview();
+                this.organizer.selection = None;
+                this.organizer.pending = false;
+                this.organizer.actions.committing = false;
+                this.organizer.batch_notice = Some(notice);
                 cx.notify();
             });
         })
@@ -444,20 +499,6 @@ fn group_review_error(error: &std::io::Error) -> &'static str {
     }
 }
 
-#[cfg(target_os = "linux")]
-fn group_review_matches(report: &serde_json::Value, expected: &[(String, String)]) -> bool {
-    (2..=4).contains(&expected.len())
-        && report["state"] == "review_only"
-        && report["rows"].as_array().is_some_and(|rows| {
-            rows.len() == expected.len()
-                && rows.iter().zip(expected).all(|(row, (old, new))| {
-                    row["state"] == "review_only"
-                        && row["original"].as_str() == Some(old.as_str())
-                        && row["proposed"].as_str() == Some(new.as_str())
-                })
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,49 +543,6 @@ mod tests {
         let private = Error::new(ErrorKind::PermissionDenied, "/private/sensitive/path");
         assert!(group_review_error(&private).contains("couldn't read"));
         assert!(!group_review_error(&private).contains("/private"));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn group_review_matches_live_names_without_moving_or_journaling() {
-        use std::{fs, os::unix::fs::PermissionsExt};
-
-        let fixture = tempfile::Builder::new()
-            .prefix("pira-group-review-fixture-")
-            .tempdir_in(std::env::current_dir().unwrap())
-            .unwrap();
-        fs::set_permissions(fixture.path(), fs::Permissions::from_mode(0o700)).unwrap();
-        let files = ["گزارش.txt".to_owned(), "B.jpg".to_owned()];
-        for file in &files {
-            fs::write(fixture.path().join(file), file.as_bytes()).unwrap();
-        }
-        let options = organize::Options {
-            prefix: "مرتب",
-            start: 1,
-            digits: 3,
-            order: Order::Selection,
-        };
-        let preview = organize::preview(fixture.path(), &files, &options).unwrap();
-        let mut expected = preview
-            .rows
-            .into_iter()
-            .map(|row| (row.source, row.proposed_name))
-            .collect::<Vec<_>>();
-        let (mut report, accepted) =
-            organize::rename_batch(fixture.path(), &files, &options, None).unwrap();
-        assert!(accepted && group_review_matches(&report, &expected));
-        expected.swap(0, 1);
-        assert!(!group_review_matches(&report, &expected));
-        expected.swap(0, 1);
-        report["state"] = serde_json::json!("stopped");
-        assert!(!group_review_matches(&report, &expected));
-        assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), files.len());
-        for file in &files {
-            assert_eq!(
-                fs::read(fixture.path().join(file)).unwrap(),
-                file.as_bytes()
-            );
-        }
     }
 
     #[test]

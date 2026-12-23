@@ -11,6 +11,8 @@ mod folders;
 mod organizer;
 #[cfg(target_os = "linux")]
 mod organizer_actions;
+#[cfg(target_os = "linux")]
+mod organizer_group;
 mod remote_bookmarks;
 mod remote_browser;
 mod ring_math;

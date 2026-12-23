@@ -510,9 +510,16 @@ ordered names against the Linux batch rules. Unlike the filename-only
 preview, the check reads the selected files (up to 16 MiB each) to verify
 identity. It requires an owner-only folder on ext-family, XFS, Btrfs or
 OverlayFS; unsupported filesystems still allow name previews. It does not
-rename anything, change permissions, or save a receipt. To apply a reviewed
-batch, use the CLI steps below.
-Larger groups stay preview-only.
+rename anything, change permissions, or save a receipt. Review every original
+and proposed name; copy the review ID before proceeding, then explicitly choose
+**Rename N files**. Larger groups stay preview-only. Changing the selection or
+rename options invalidates the review. Inspect the batch receipt after applying,
+or enter the exact batch ID and original folder in **Inspect a rename or batch
+receipt** after restarting. Results distinguish completed, stopped, and
+unconfirmed outcomes. Open individual file receipts to review undo separately.
+Do not retry an uncertain operation until you have inspected its receipt.
+
+The equivalent CLI workflow is:
 
 
 ```sh
@@ -534,7 +541,7 @@ subset renamed. Pira stops at the first problem without resuming or rolling
 back automatically. Reopen the batch receipt to inspect each observed state.
 To undo a moved file, use its individual receipt and the fresh undo
 fingerprint, if available. Undo never replaces an occupied name. Refresh
-saved catalogs separately. Desktop multi-file operations remain preview-only.
+saved catalogs separately.
 
 ### Manually hold one reviewed file on Linux
 
