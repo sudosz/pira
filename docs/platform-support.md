@@ -17,13 +17,15 @@ On macOS, **Health** can list physical disks and read one whole disk's operating
 
 On Windows, **Health** can request Windows Storage reliability counters for one reviewed physical disk using the current account. The provider may not report temperature, power-on hours, wear or uncorrected read/write error counts, or may deny access; Pira reports those cases without elevation, a retry, or a health estimate. Reading is explicit and may wake a sleeping device. No counters are reset. Support on physical Windows systems and across storage providers has not been verified.
 
-**Apps in Tools:** Linux lists bounded desktop descriptors only after an explicit request; this does not establish installed size or package ownership. Windows can read bounded installed-program registry metadata using the current account's access, with separate source views and unknown or installer-reported sizes. The Windows native registry and desktop UI path has not yet passed a runtime acceptance test. macOS Apps inventory is unavailable. Neither provider launches or removes software.
+**Apps in Tools:** Linux lists bounded desktop descriptors only after an explicit request; this does not establish installed size or package ownership. Windows can read bounded installed-program registry metadata using the current account's access, with separate source views and unknown or installer-reported sizes. A disposable native Windows runner verified three bounded registry views and 889 named records in [validation #64](https://app.circleci.com/pipelines/circleci/M1sPbQXusraSSUT38BQX9F/535e96f9-e3ba-4e83-a8ce-df217d11b203/64?useNewPipelines=false), job 212 at `a458b55`. The desktop UI path and real-user configurations are still unverified. macOS Apps inventory is unavailable. Neither provider launches or removes software.
 
 **Archive and integrity:** Bounded ZIP32 central metadata inspection (CLI and indexed Properties), reviewed single-member ZIP CRC32 checks (CLI and indexed Properties), and scoped checksum manifests (CLI) are currently Linux-only. Other platforms report unsupported rather than falling back to path-based or unbounded content reads. None of these paths writes user files or extracts archive members.
 
 **Windows Live Files (experimental CLI boundary):** an explicit first-page
 listing is limited to one fixed NTFS volume root, on a retained read-only
 directory handle with verified mapping. No child opens or generic path
-fallback. Synthetic parser tests do not establish native mounted-volume
-behavior or desktop Live Files support; a real disposable Windows volume
-acceptance test remains pending.
+fallback. In job 212 of the same native Windows validation, the disposable runner returned
+26 bounded exact UTF-16 names from its fixed NTFS system root, including an
+independently observed system-directory witness. This does not establish
+support on other filesystem types, removable volumes, user devices, child
+traversal, or the desktop Live Files UI.
