@@ -98,7 +98,6 @@ pub(super) fn row(
     id: usize,
     index: usize,
     entry: &Entry,
-    show_modified: bool,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -217,13 +216,11 @@ pub(super) fn row(
             }
         }),
     )
-    .when(show_modified, |row| {
-        row.child(super::indexed_modified_cell(
-            ("file-modified", id),
-            entry.modified_secs,
-            p,
-        ))
-    })
+    .child(super::indexed_modified_cell(
+        ("file-modified", id),
+        entry.modified_secs,
+        p,
+    ))
     .child(
         div()
             .w(px(72.))

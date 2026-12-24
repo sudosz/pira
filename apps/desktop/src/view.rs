@@ -3856,7 +3856,6 @@ fn indexed_folder_row(
     path: &Path,
     bytes: u64,
     index: usize,
-    show_modified: bool,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -3871,9 +3870,7 @@ fn indexed_folder_row(
         .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
         .cursor_pointer()
         .hover(move |style| style.bg(rgb(p.active)))
-        .when(show_modified, |row| {
-            row.child(indexed_modified_cell(("folder-modified", index), None, p))
-        })
+        .child(indexed_modified_cell(("folder-modified", index), None, p))
         .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
         .on_click(cx.listener(move |this, _, window, cx| {
             window.focus(&this.focus, cx);
@@ -4911,9 +4908,8 @@ impl Render for Workspace {
                         .files_in_folder()
                         .map_or(0, |folder| folder.children.len());
                     let rows = folders.saturating_add(count);
-                    // Keep an active date sort visible when a large window is resized.
-                    let show_modified = viewport.width >= px(1080.)
-                        || self.file_order.column == FileColumn::Modified;
+                    // Keep every indexed sort reachable at the minimum window size;
+                    // the name cell flexes and the date uses a short UTC format.
                     let file_columns = [
                         (FileColumn::Path, "NAME / PATH", None, false),
                         (FileColumn::Category, "CATEGORY", Some(105.), false),
@@ -4959,7 +4955,7 @@ impl Render for Workspace {
                             .when(!s.files.is_empty(), |panel| {
                                 panel.child(
                                     sort_header(
-                                        &file_columns[..if show_modified { 4 } else { 3 }],
+                                        &file_columns,
                                         "files-sort",
                                         &self.file_order,
                                         &self.file_sort_focus,
@@ -5006,14 +5002,13 @@ impl Render for Workspace {
                                                         if row < folders {
                                                             let path = folder?.children.get(row)?;
                                                             let info = this.folders.as_ref()?.get(path)?;
-                                                            return Some(indexed_folder_row(path, info.total.bytes, row, show_modified, p, cx).into_any_element());
+                                                            return Some(indexed_folder_row(path, info.total.bytes, row, p, cx).into_any_element());
                                                         }
                                                         let index = row - folders;
                                                         let id = this.visible_file_index(index)?;
                                                         let entry = s.files.get(id)?;
                                                         Some(files_interactions::row(
-                                                            this, id, index, entry,
-                                                            show_modified, p, cx,
+                                                            this, id, index, entry, p, cx,
                                                         ).into_any_element())
                                                     })
                                                     .collect::<Vec<_>>()

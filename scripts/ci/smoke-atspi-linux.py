@@ -846,9 +846,29 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: find("Sort by MODIFIED: ascending"), "active modified sort stays visible in compact window")
     click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "switch to size sort at compact width"))
     wait(lambda: find("Sort by LOGICAL SIZE: descending"), "size sort active")
-    wait(lambda: not find("Sort by MODIFIED: not sorted"), "inactive modified column hidden at compact width")
+    wait(lambda: find("Sort by MODIFIED: not sorted"), "inactive modified sort stays reachable at compact width")
+    def compact_headers_fit():
+        name_node = find("Sort by NAME / PATH: not sorted")
+        date_node = find("Sort by MODIFIED: not sorted")
+        if name_node is None or date_node is None:
+            return False
+        # GPUI's private X11 backend reports window-relative SCREEN extents.
+        try:
+            name = name_node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            date = date_node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        except GLib.Error:
+            return False
+        return (name.width >= 100 and date.width >= 85 and
+                name.x + name.width <= date.x and date.x + date.width <= 880)
+    wait(compact_headers_fit, "compact name and modified headers fit without overlap")
+    click(wait(lambda: find("Sort by MODIFIED: not sorted"), "compact modified sort"))
+    wait(lambda: find("Sort by MODIFIED: descending"), "modified sorting available at compact width")
+    wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "compact newest-first rows")
     subprocess.run(["xdotool", "windowsize", "--sync", xid[0], "1160", "800"], check=True, timeout=5)
-    wait(lambda: find("Sort by MODIFIED: not sorted"), "modified column returns at wide width")
+    wait(lambda: find("Sort by MODIFIED: descending"), "modified sort preserved at wide width")
+    click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "restore size sorting before search"))
+    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "largest-first sort restored")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "largest-first order restored")
     send_key("ctrl+f")
     wait(lambda: (field if (field := find("Search indexed files")) and
                   field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),

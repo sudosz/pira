@@ -229,17 +229,14 @@ try {
     $null = Wait-Button $window 'Sort by LOGICAL SIZE: ascending'
     Wait-SortOrder $window 'smaller.txt|larger.txt'
     Write-Output 'Windows desktop file sorting UI: PASS (actual two-file size order via named UIA Invoke).'
-    if (Find-Button $window 'Sort by MODIFIED: not sorted') {
-        Invoke-Button $window 'Sort by MODIFIED: not sorted'
-        $null = Wait-Button $window 'Sort by MODIFIED: descending'
-        Wait-SortOrder $window 'smaller.txt|larger.txt'
-        Invoke-Button $window 'Sort by MODIFIED: descending'
-        $null = Wait-Button $window 'Sort by MODIFIED: ascending'
-        Wait-SortOrder $window 'larger.txt|smaller.txt'
-        Write-Output 'Windows desktop modified sorting: PASS (actual indexed timestamp order via UIA).'
-    } else {
-        Write-Output 'Windows desktop modified sorting: NOT TESTED (optional wide-layout header not exposed).'
-    }
+    $null = Wait-Button $window 'Sort by MODIFIED: not sorted'
+    Invoke-Button $window 'Sort by MODIFIED: not sorted'
+    $null = Wait-Button $window 'Sort by MODIFIED: descending'
+    Wait-SortOrder $window 'smaller.txt|larger.txt'
+    Invoke-Button $window 'Sort by MODIFIED: descending'
+    $null = Wait-Button $window 'Sort by MODIFIED: ascending'
+    Wait-SortOrder $window 'larger.txt|smaller.txt'
+    Write-Output 'Windows desktop modified sorting: PASS (actual indexed timestamp order via UIA).'
     if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($large)) -cne $largeBytes -or
         [Convert]::ToBase64String([IO.File]::ReadAllBytes($small)) -cne $smallBytes -or
         [IO.File]::GetLastWriteTimeUtc($large) -ne $older -or
