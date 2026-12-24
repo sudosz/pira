@@ -3507,14 +3507,17 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     .child(label("These categories use the rules saved with this index, not current preferences.", p.muted));
             }
             if result.matches.is_empty() {
-                list = list.child(label(
-                    if summary.entries == 0 {
-                        "No files in this saved index. Review the source folder, then refresh the index."
-                    } else {
-                        "No saved files match. Change the search or filters, then select Search catalog."
-                    },
-                    p.muted,
-                ));
+                let message = if summary.entries == 0 {
+                    "No files in this saved index. Review the source folder, then refresh the index."
+                } else {
+                    "No saved files match. Change the search or filters, then select Search catalog."
+                };
+                list = list.child(
+                    label(message, p.muted)
+                        .id("catalog-empty-results")
+                        .role(Role::Status)
+                        .aria_label(message),
+                );
             }
             for (i, hit) in result.matches.iter().enumerate() {
                 list = list.child(

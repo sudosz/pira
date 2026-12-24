@@ -139,6 +139,37 @@ def click_overview_sidebar(window, image):
     raise RuntimeError("Expected Overview in the rendered sidebar")
 
 
+def wait_for_palette_empty(window, image):
+    """Require the empty-state message in the dialog, not Files results behind it."""
+    expire = time.monotonic() + 18
+    while time.monotonic() < expire:
+        rows = words(window, image)
+        section = find(rows, "section", region=lambda row: int(row["left"]) > 300)
+        if section:
+            top = int(section["top"])
+            left = int(section["left"])
+            dialog_rows = [
+                row for row in rows
+                if left - 95 <= int(row["left"]) <= left + 410
+                and top + 45 <= int(row["top"]) <= top + 180
+            ]
+            # Match a contiguous OCR line; the background Files hint says
+            # 'No matches among indexed files', not 'No sections match'.
+            for row in dialog_rows:
+                if normalize(row["text"] or "") != "no":
+                    continue
+                y, x = int(row["top"]), int(row["left"])
+                same_line = sorted(
+                    (item for item in dialog_rows if abs(int(item["top"]) - y) <= 6 and int(item["left"]) >= x),
+                    key=lambda item: int(item["left"]),
+                )
+                line = [normalize(item["text"] or "") for item in same_line]
+                if line[:3] == ["no", "sections", "match"]:
+                    return
+        time.sleep(.18)
+    raise RuntimeError("Expected 'No sections match' in the Go to dialog")
+
+
 def wait_for_palette_result(window, image, word):
     """Read the result below the dialog heading, never the sidebar label."""
     expire = time.monotonic() + 18
@@ -757,7 +788,7 @@ def main():
                     wait_for_palette_result(window, image, "Health")
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     run("xdotool", "type", "zzzzaliasmiss")
-                    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 300)
+                    wait_for_palette_empty(window, image)
                     run("xdotool", "key", "ctrl+a")
                     run("xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-i",
                         input="سلامت دیسک".encode())
@@ -773,7 +804,7 @@ def main():
                     run("xdotool", "key", "ctrl+k")
                     wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
                     run("xdotool", "type", "zzzznomatch")
-                    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 300)
+                    wait_for_palette_empty(window, image)
                     run("xdotool", "key", "Escape")
                     wait_for(window, image, "South.txt")
                     run("xdotool", "key", "ctrl+k")
