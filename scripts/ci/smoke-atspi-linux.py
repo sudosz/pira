@@ -5,6 +5,7 @@ from contextlib import ExitStack
 import hashlib
 from itertools import islice
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
