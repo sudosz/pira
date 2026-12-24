@@ -35,6 +35,7 @@ pub mod remote;
 pub mod scan;
 pub mod smart;
 pub mod snapshot;
+pub mod storage_roles;
 pub mod sync;
 pub mod transfer;
 pub mod transfer_plan;
