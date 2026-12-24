@@ -1092,17 +1092,21 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: find(clear_name) and find(f"{unclassified_count} of {len(indexed_files)} files"),
              "purpose filter persists across sections")
         send_key("ctrl+f")
+        wait(lambda: (field if (field := find("Search indexed files")) and
+                      field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+             "Ctrl+F focuses indexed purpose search")
         subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".rustup-other"],
                        check=True, timeout=5)
-        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select unrelated"),
+        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select \u2066.rustup-other/unrelated\u2069"),
              "unrelated tool-looking path remains in Other")
         send_key("ctrl+a")
         subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".nvm/.git/config"],
                        check=True, timeout=5)
-        wait(lambda: find("No matching unclassified files. Change the search or clear the purpose filter."),
-             "protected version-control path excluded from Other")
+        wait(lambda: find(f"0 of {len(indexed_files)} files") and find(clear_name)
+             and not find("Select \u2066.nvm/.git/config\u2069"),
+             "zero matches with purpose filter and protected path excluded from Other")
         click(wait(lambda: find(clear_name), "clear only the purpose filter"))
-        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select config"),
+        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select \u2066.nvm/.git/config\u2069"),
              "clearing purpose restores protected indexed path without clearing search")
         assert not find(clear_name)
         click(wait(lambda: find("Clear"), "clear test query"))
