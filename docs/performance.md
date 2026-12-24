@@ -55,6 +55,74 @@ cold-cache, or file-copy throughput claim. Peak RSS comes from a standalone
 Linux `wait4` helper; no other user directories were scanned. [Raw paired
 samples and exact binary digests](benchmarks/scan-buffered-200k.json).
 
+## Faster full inventory and storage-purpose analysis
+
+The full scan still uses bounded, serial, no-follow metadata enumeration. Two
+CPU-side changes preserve the existing output and policy: compare paths only
+when file sizes tie, and match the exact protected browser/Trash namespaces
+with a bounded stack lookup and one lexical component pass. Neither change
+adds filesystem calls, opens file contents, follows new links, changes
+permissions, or increases traffic to a disk.
+
+A same-host A/B compared release source `f06b7b2` with `b950389`, built
+locally with Rust 1.100.1 using the same locked release profile. On Linux
+7.0.0-1018-aws x86-64, Xeon Platinum 8488C (two available CPUs), nine paired
+warm runs used private RAM-backed synthetic trees. The real full CLI includes
+process launch and JSON serialization to /dev/null; both fixtures have
+100,000 sparse files and 789 directories excluding the root. Full report
+equality and the static hardlink, symlink, permission-denied and entry-limit
+checks passed before timing.
+
+| Real full CLI | Before | After | Median time reduction |
+| --- | ---: | ---: | ---: |
+| Mixed extensions | 292.6 ms | 233.7 ms | 20.1% |
+| Unrecognized extension | 281.4 ms | 226.4 ms | 19.5% |
+| Mixed peak RSS | 29.91 MiB | 30.18 MiB | — |
+| Unrecognized peak RSS | 29.94 MiB | 30.23 MiB | — |
+
+A separate core example measures the real walk (finished progress event),
+full inventory including sort, and immutable purpose/cleanup analysis
+without timing JSON serialization/digests. The mixed tree includes ordinary,
+personal, browser, Trash and Git namespaces; the ordinary tree excludes the
+last three. Each has 100,000 sparse files in deeply nested directories plus
+two bytecode-suggestion fixtures, and nine counterbalanced pairs. Inventory,
+purpose summary and cleanup-plan digests matched on every run.
+
+| Core stage | Mixed before → after | Ordinary before → after |
+| --- | ---: | ---: |
+| Metadata walk | 181.2 → 182.1 ms | 179.4 → 178.2 ms |
+| Full inventory | 293.0 → 222.9 ms | 296.3 → 217.3 ms |
+| Purpose + cleanup | 359.6 → 204.0 ms | 406.0 → 228.9 ms |
+| Combined per-run median | 652.5 → 431.3 ms | 700.0 → 446.8 ms |
+
+The combined path reduced median elapsed time by 33.9% and 36.2%
+respectively. Metadata enumeration itself was unchanged: CPU post-processing
+is where the gains came from. This is not a cold HDD/SSD, actual desktop
+rendering, or Windows/macOS performance claim. The ordinary/core lane also
+does not include desktop history capture, folder-tree preparation or
+interaction latency. Native device-specific acceleration and a bounded
+concurrency policy require separate cross-platform correctness and physical
+media measurements; high thread counts can hurt HDD seek latency and power.
+
+Reproduce with two separately built release CLIs and the *same*
+`crates/core/examples/scan-stages.rs` example source copied into both source
+revisions before building:
+
+```sh
+cargo build --release --locked -p pira-core --example scan-stages
+python3 scripts/benchmark-scan-stages.py /path/to/baseline/scan-stages \
+  /path/to/candidate/scan-stages --files 100000 --runs 9
+# Add --ordinary for the ordinary namespace fixture; on a RAM-backed host
+# pass --scratch /dev/shm with at least 1024 MiB free reserve.
+python3 scripts/benchmark-scan.py /path/to/candidate/pira \
+  --against /path/to/baseline/pira --files 100000 --runs 9
+```
+
+Raw samples and exact independent binary digests:
+[full CLI](benchmarks/scan-lazy-sort-100k.json),
+[mixed core stages](benchmarks/scan-analysis-mixed-100k.json),
+[ordinary core stages](benchmarks/scan-analysis-ordinary-100k.json).
+
 ## Desktop startup and idle
 
 Measure the checked release binary on a Linux desktop host with Xvfb,

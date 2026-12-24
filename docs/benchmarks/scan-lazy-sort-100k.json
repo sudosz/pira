@@ -1,0 +1,282 @@
+{
+  "resource_accounting": "standalone Linux wait4 wrapper",
+  "usage_wrapper_sha256": "0fdb20d65e26cc5ae540b41b6ebdc7c0d000224b8af7aa3542f8e32d05b91dd7",
+  "binary_sha256": {
+    "primary": "0e0bc40bcb3a24ee4e4c578204ac8c0b053fb0d4919e32e639f0b292d421f990",
+    "against": "5dcce8dd1576ae0ce21240c38b549df530aac76a716341634a8631b1b99d6087"
+  },
+  "host": {
+    "os": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+    "cpu": "Intel(R) Xeon(R) Platinum 8488C",
+    "available_cpu_count": 2,
+    "filesystem_stat_type": "tmpfs"
+  },
+  "method": "pre-warmed synthetic sparse fixture; timed CLI with JSON sent to /dev/null; primary_summary is logical-only when enabled",
+  "files_per_fixture": 100000,
+  "directories_per_fixture_excluding_root": 789,
+  "runs_per_binary": 9,
+  "binaries": {
+    "primary": "pira 0.1.0-alpha.2",
+    "against": "pira 0.1.0-alpha.2"
+  },
+  "fixtures": {
+    "mixed_extensions": {
+      "primary": {
+        "median_ms": 233.7,
+        "min_ms": 225.9,
+        "max_ms": 364.9,
+        "files_per_second_at_median": 427941,
+        "peak_rss_mib_median": 30.18,
+        "samples": [
+          {
+            "seconds": 0.22869547782465816,
+            "peak_rss_kib": 31060,
+            "user_seconds": 0.111319,
+            "system_seconds": 0.116333
+          },
+          {
+            "seconds": 0.22588508599437773,
+            "peak_rss_kib": 31064,
+            "user_seconds": 0.101878,
+            "system_seconds": 0.122854
+          },
+          {
+            "seconds": 0.2285966461058706,
+            "peak_rss_kib": 30756,
+            "user_seconds": 0.106255,
+            "system_seconds": 0.121291
+          },
+          {
+            "seconds": 0.2424216507934034,
+            "peak_rss_kib": 30872,
+            "user_seconds": 0.110217,
+            "system_seconds": 0.13026
+          },
+          {
+            "seconds": 0.23367703682743013,
+            "peak_rss_kib": 30804,
+            "user_seconds": 0.109845,
+            "system_seconds": 0.122847
+          },
+          {
+            "seconds": 0.29806975298561156,
+            "peak_rss_kib": 30832,
+            "user_seconds": 0.124926,
+            "system_seconds": 0.149318
+          },
+          {
+            "seconds": 0.3649147560354322,
+            "peak_rss_kib": 31016,
+            "user_seconds": 0.175323,
+            "system_seconds": 0.163627
+          },
+          {
+            "seconds": 0.23181248898617923,
+            "peak_rss_kib": 30904,
+            "user_seconds": 0.110886,
+            "system_seconds": 0.119877
+          },
+          {
+            "seconds": 0.23528206394985318,
+            "peak_rss_kib": 31004,
+            "user_seconds": 0.122062,
+            "system_seconds": 0.112057
+          }
+        ]
+      },
+      "against": {
+        "median_ms": 292.6,
+        "min_ms": 281.2,
+        "max_ms": 460.2,
+        "files_per_second_at_median": 341762,
+        "peak_rss_mib_median": 29.91,
+        "samples": [
+          {
+            "seconds": 0.2812054918613285,
+            "peak_rss_kib": 30768,
+            "user_seconds": 0.154943,
+            "system_seconds": 0.124954
+          },
+          {
+            "seconds": 0.28888295986689627,
+            "peak_rss_kib": 30632,
+            "user_seconds": 0.169305,
+            "system_seconds": 0.118202
+          },
+          {
+            "seconds": 0.2880256671924144,
+            "peak_rss_kib": 30636,
+            "user_seconds": 0.171415,
+            "system_seconds": 0.115605
+          },
+          {
+            "seconds": 0.2968612920958549,
+            "peak_rss_kib": 30632,
+            "user_seconds": 0.168594,
+            "system_seconds": 0.124699
+          },
+          {
+            "seconds": 0.3001825700048357,
+            "peak_rss_kib": 30772,
+            "user_seconds": 0.179087,
+            "system_seconds": 0.120058
+          },
+          {
+            "seconds": 0.29260128596797585,
+            "peak_rss_kib": 30556,
+            "user_seconds": 0.17133,
+            "system_seconds": 0.119533
+          },
+          {
+            "seconds": 0.46018486679531634,
+            "peak_rss_kib": 30608,
+            "user_seconds": 0.262049,
+            "system_seconds": 0.179033
+          },
+          {
+            "seconds": 0.36831052508205175,
+            "peak_rss_kib": 30636,
+            "user_seconds": 0.192682,
+            "system_seconds": 0.168721
+          },
+          {
+            "seconds": 0.2870474299415946,
+            "peak_rss_kib": 30576,
+            "user_seconds": 0.170043,
+            "system_seconds": 0.116029
+          }
+        ]
+      }
+    },
+    "uniform_unknown_extension": {
+      "primary": {
+        "median_ms": 226.4,
+        "min_ms": 224.2,
+        "max_ms": 227.8,
+        "files_per_second_at_median": 441765,
+        "peak_rss_mib_median": 30.23,
+        "samples": [
+          {
+            "seconds": 0.22422862309031188,
+            "peak_rss_kib": 30920,
+            "user_seconds": 0.108013,
+            "system_seconds": 0.115013
+          },
+          {
+            "seconds": 0.2278323220089078,
+            "peak_rss_kib": 30956,
+            "user_seconds": 0.122924,
+            "system_seconds": 0.103936
+          },
+          {
+            "seconds": 0.22685662703588605,
+            "peak_rss_kib": 30768,
+            "user_seconds": 0.106915,
+            "system_seconds": 0.118905
+          },
+          {
+            "seconds": 0.22665620991028845,
+            "peak_rss_kib": 31040,
+            "user_seconds": 0.111826,
+            "system_seconds": 0.113822
+          },
+          {
+            "seconds": 0.22636485588736832,
+            "peak_rss_kib": 31084,
+            "user_seconds": 0.108176,
+            "system_seconds": 0.117191
+          },
+          {
+            "seconds": 0.22507446398958564,
+            "peak_rss_kib": 31088,
+            "user_seconds": 0.100607,
+            "system_seconds": 0.123517
+          },
+          {
+            "seconds": 0.2264205280225724,
+            "peak_rss_kib": 30784,
+            "user_seconds": 0.106103,
+            "system_seconds": 0.119116
+          },
+          {
+            "seconds": 0.22554022585973144,
+            "peak_rss_kib": 30904,
+            "user_seconds": 0.103017,
+            "system_seconds": 0.120894
+          },
+          {
+            "seconds": 0.22548241703771055,
+            "peak_rss_kib": 31052,
+            "user_seconds": 0.110771,
+            "system_seconds": 0.113764
+          }
+        ]
+      },
+      "against": {
+        "median_ms": 281.4,
+        "min_ms": 278.4,
+        "max_ms": 296.0,
+        "files_per_second_at_median": 355347,
+        "peak_rss_mib_median": 29.94,
+        "samples": [
+          {
+            "seconds": 0.2830248021055013,
+            "peak_rss_kib": 30632,
+            "user_seconds": 0.16299,
+            "system_seconds": 0.118992
+          },
+          {
+            "seconds": 0.28141513001173735,
+            "peak_rss_kib": 30660,
+            "user_seconds": 0.166242,
+            "system_seconds": 0.114166
+          },
+          {
+            "seconds": 0.27840505819767714,
+            "peak_rss_kib": 30776,
+            "user_seconds": 0.159664,
+            "system_seconds": 0.117752
+          },
+          {
+            "seconds": 0.2804374929983169,
+            "peak_rss_kib": 30468,
+            "user_seconds": 0.165174,
+            "system_seconds": 0.11412
+          },
+          {
+            "seconds": 0.28172085294499993,
+            "peak_rss_kib": 30696,
+            "user_seconds": 0.153746,
+            "system_seconds": 0.12679
+          },
+          {
+            "seconds": 0.29601383209228516,
+            "peak_rss_kib": 30696,
+            "user_seconds": 0.176957,
+            "system_seconds": 0.117971
+          },
+          {
+            "seconds": 0.2893480849452317,
+            "peak_rss_kib": 30632,
+            "user_seconds": 0.165195,
+            "system_seconds": 0.123145
+          },
+          {
+            "seconds": 0.27993514109402895,
+            "peak_rss_kib": 30772,
+            "user_seconds": 0.159135,
+            "system_seconds": 0.119101
+          },
+          {
+            "seconds": 0.28096933104097843,
+            "peak_rss_kib": 30632,
+            "user_seconds": 0.175962,
+            "system_seconds": 0.103978
+          }
+        ]
+      }
+    }
+  },
+  "summary_lane": false,
+  "semantics": "static directory/file/dangling symlink skips, hardlink accounting, mixed-case categories, permission-denied errors, truncation, and rejection of incomplete comparison"
+}
