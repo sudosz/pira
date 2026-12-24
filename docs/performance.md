@@ -123,6 +123,38 @@ Raw samples and exact independent binary digests:
 [mixed core stages](benchmarks/scan-analysis-mixed-100k.json),
 [ordinary core stages](benchmarks/scan-analysis-ordinary-100k.json).
 
+### Next traversal experiments (not implemented)
+
+The metadata walk depends on filesystem and device characteristics. A future
+backend must preserve exact scope, no-follow behavior, coverage, allocation
+identity, cancellation, and the entry budget before it replaces the existing
+walker. Compare first-pass and warmed fixtures separately; keep the full
+inventory and analysis outputs equivalent. Never drop global caches or read
+file bodies to manufacture a faster metadata benchmark.
+
+- Linux: evaluate descriptor-relative metadata lookups using
+  [statx](https://man7.org/linux/man-pages/man2/statx.2.html) and
+  [readdir](https://man7.org/linux/man-pages/man3/readdir.3.html).
+  Directory entry type can be unknown; cached or approximate metadata must
+  not silently replace the current checks. [Gdu's upstream experiment](https://github.com/dundee/gdu/pull/829)
+  measured 585 → 483 ms sequentially and 160 → 112 ms in its parallel
+  Linux workload. Those are not Pira results.
+- Physical media: compare 1, 2, 4 and 8 bounded directory workers on the same
+  SSD and HDD fixtures, including first-result latency and cancellation.
+  HDD seek overhead can make serial traversal preferable. A
+  [Linux rotational-device hint](https://docs.kernel.org/block/queue-sysfs.html)
+  is not a performance guarantee; unresolved/network devices remain conservative.
+- Windows: evaluate handle-based batched
+  [directory metadata](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_extd_dir_info)
+  with file identity, raw UTF-16, and reparse-point checks. Do not use raw MFT or
+  privileged USN enumeration as a default scanning path.
+- macOS: evaluate [getattrlistbulk](https://github.com/apple/darwin-xnu/blob/master/bsd/man/man2/getattrlistbulk.2)
+  with validated record bounds, returned-attribute masks and explicit fallback.
+- Incremental indexes are a future optimization, not live ground truth:
+  [inotify](https://man7.org/linux/man-pages/man7/inotify.7.html) and
+  [FSEvents](https://developer.apple.com/library/archive/documentation/Darwin/Conceptual/FSEvents_ProgGuide/UsingtheFSEventsFramework/UsingtheFSEventsFramework.html)
+  require invalidation/rescan after overflow or missed events.
+
 ## Desktop startup and idle
 
 Measure the checked release binary on a Linux desktop host with Xvfb,
