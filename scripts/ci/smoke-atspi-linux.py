@@ -800,7 +800,9 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         names = []
         for node in tree(app()):
             name = (node.get_name() or "").replace("\u2066", "").replace("\u2069", "")
-            if node.get_role() == Atspi.Role.PUSH_BUTTON and name in (
+            # Selection rows are buttons with aria_toggled, exposed by
+            # AccessKit/AT-SPI as toggle buttons (not ordinary push buttons).
+            if node.get_role() == Atspi.Role.TOGGLE_BUTTON and name in (
                 "Select read-only.txt", "Select small-sort.txt"
             ):
                 names.append(name.removeprefix("Select "))
