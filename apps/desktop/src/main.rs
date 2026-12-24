@@ -25,6 +25,7 @@ mod smart_discovery;
 #[cfg(target_os = "linux")]
 mod smart_review;
 mod space_history;
+mod storage_purpose;
 mod table_order;
 mod treemap;
 mod typography;

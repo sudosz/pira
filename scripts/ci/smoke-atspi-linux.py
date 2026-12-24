@@ -1045,6 +1045,19 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         click(wait(lambda: find(label), label))
         wait(lambda: theme(mode), f"{mode} appearance recorded in the isolated profile")
     wait(lambda: current("Overview"), "the current Overview button")
+    wait(lambda: find("Space by purpose"), "purpose breakdown separate from file category")
+    total = sum((stage / "fixture" / name).stat().st_size
+                for name in ("read-only.txt", "small-sort.txt"))
+    def exact_purpose_row():
+        node = find("Other / unclassified")
+        description = node.get_description() or "" if node else ""
+        return node if (f"{total} logical bytes across 2 indexed files." in description
+                        and "100.0% of indexed logical size." in description) else None
+    wait(exact_purpose_row, "unclassified purpose row accounts for exact synthetic inventory")
+    assert not find("Personal folders"), "Purpose invented a native user anchor for fixture"
+    assert not find("Trash location"), "Purpose invented a native Trash anchor for fixture"
+    assert not find("Cache locations"), "Purpose invented a native cache anchor for fixture"
+    print("Purpose: exact observed logical size and 100% share; unsupported locations omitted.")
     click(wait(lambda: find("Files"), "the Files button"))
     wait(lambda: current("Files"), "Files becoming the current section")
     def file_order():

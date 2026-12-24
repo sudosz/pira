@@ -258,6 +258,7 @@ pub struct Workspace {
     pub modal_motion_epoch: u64,
     pub root: Option<PathBuf>,
     pub scan: Option<Arc<Scan>>,
+    pub storage_purpose: Option<crate::storage_purpose::PurposeState>,
     pub folders: Option<Arc<Folders>>,
     pub folder_path: Option<PathBuf>,
     pub folder_trail: FolderTrail,
@@ -488,6 +489,7 @@ impl Workspace {
             modal_motion_epoch: 0,
             root: None,
             scan: None,
+            storage_purpose: None,
             folders: None,
             folder_path: None,
             folder_trail: FolderTrail::default(),
@@ -1062,6 +1064,7 @@ impl Workspace {
     pub fn invalidate_organizer_paths(&mut self, local: bool, compare: bool, catalog: bool) {
         if local {
             self.scan = None;
+            self.storage_purpose = None;
             self.file_size_band = None;
             self.history_capture = None;
             self.folders = None;
@@ -1154,6 +1157,7 @@ impl Workspace {
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);
         self.scan = None;
+        self.storage_purpose = None;
         self.file_size_band = None;
         #[cfg(target_os = "linux")]
         {
@@ -1209,11 +1213,39 @@ impl Workspace {
             )
             .map(|s| (s, ()));
             scanned.map(|(s, capture)| {
-                let p = prepare_cleanup(&s, &cancel, |scan| {
-                    crate::cleanup_review::CleanupReview::new(plan::propose(scan))
-                });
+                use crate::storage_purpose::{PurposeState, native_scope};
+                let (purpose, p) = if s.cancelled || cancel.load(Ordering::Relaxed) {
+                    (PurposeState::Stopped, None)
+                } else {
+                    match pira_core::storage_roles::role_summary_and_plan(&s, &native_scope()) {
+                        Ok((summary, cleanup_plan)) => {
+                            let ready = prepare_cleanup(&s, &cancel, |_| {
+                                crate::cleanup_review::CleanupReview::new(cleanup_plan)
+                            });
+                            let state = if ready.is_some() {
+                                PurposeState::Ready(summary.into())
+                            } else {
+                                PurposeState::Stopped
+                            };
+                            (state, ready)
+                        }
+                        Err(_) => {
+                            let ready = prepare_cleanup(&s, &cancel, |scan| {
+                                crate::cleanup_review::CleanupReview::new(plan::propose(scan))
+                            });
+                            (
+                                if ready.is_some() {
+                                    PurposeState::Unavailable
+                                } else {
+                                    PurposeState::Stopped
+                                },
+                                ready,
+                            )
+                        }
+                    }
+                };
                 let folders = Arc::new(Folders::from_scan(&s));
-                (Arc::new(s), p, folders, capture)
+                (Arc::new(s), p, folders, capture, purpose)
             })
         });
         cx.spawn(async move |this, cx| {
@@ -1222,7 +1254,7 @@ impl Workspace {
                 this.cancel = None;
                 this.scan_activity = None;
                 match result {
-                    Ok((s, p, folders, capture)) => {
+                    Ok((s, p, folders, capture, purpose)) => {
                         #[cfg(target_os = "linux")]
                         {
                             this.history_capture = capture.map(Arc::new);
@@ -1249,6 +1281,7 @@ impl Workspace {
                             )
                         };
                         this.scan = Some(s);
+                        this.storage_purpose = Some(purpose);
                         this.folders = Some(folders);
                         this.filter_files(cx);
                         this.cleanup = p;

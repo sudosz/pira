@@ -37,6 +37,7 @@ mod size_distribution;
 mod smart_panel;
 mod snapshot_browser;
 mod start_routes;
+mod storage_purpose;
 pub(crate) mod transfer_window;
 #[cfg(windows)]
 pub(crate) mod windows_health;
@@ -5056,6 +5057,7 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
+                    body = body.child(storage_purpose::render(self.storage_purpose.as_ref(), p));
                     if let Some(folders) = &self.folders {
                         body = body.child(size_distribution::render(self, folders, s, p, cx));
                     }
