@@ -6,6 +6,7 @@ pub(crate) mod app_inventory;
 mod appearance_controls;
 mod backup_retention;
 mod cleanup_panel;
+pub(crate) mod compare_scope;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
 pub(crate) mod file_properties;
@@ -4483,7 +4484,7 @@ impl Workspace {
     }
 
     fn navigate_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page != page && !self.add_server_open() {
+        if self.page != page && !self.add_server_open() && self.compare_scope_dialog.is_none() {
             #[cfg(target_os = "linux")]
             if self.organizer.actions.committing || self.manual_hold.committing {
                 return;
@@ -4704,6 +4705,7 @@ impl Render for Workspace {
                             let _ = accessible_workspace.update(app, |this, cx| {
                                 if this.quick_start.is_some()
                                     || this.scan_coverage_dialog.is_some()
+                                    || this.compare_scope_dialog.is_some()
                                     || this.navigation_palette.is_some()
                                     || this.file_inspection.is_some()
                                     || this.add_server_open()
@@ -5292,6 +5294,12 @@ impl Render for Workspace {
                                     .child(label("SECOND FOLDER", p.dim))
                                     .child(div().truncate().child(right)),
                             )
+                            .when(
+                                self.cancel.is_none()
+                                    && !self.picker_open
+                                    && self.compare_right.is_some(),
+                                |panel| panel.child(compare_scope::trigger(self, p, cx)),
+                            )
                             .when(self.cancel.is_none() && !self.picker_open, |panel| {
                                 panel.child(action(
                                     "compare-folder",
@@ -5320,6 +5328,23 @@ impl Render for Workspace {
                             .role(Role::Status)
                             .aria_label(scope_label),
                     );
+                    if scope.requested_exclusions > 0 {
+                        let excluded = format!(
+                            "Excluded paths: {} · Files skipped: {} first / {} second · Folders skipped: {} first / {} second",
+                            scope.requested_exclusions,
+                            scope.first.excluded_file_paths,
+                            scope.second.excluded_file_paths,
+                            scope.first.excluded_directories,
+                            scope.second.excluded_directories
+                        );
+                        body = body.child(
+                            label(excluded.clone(), p.muted)
+                                .whitespace_normal()
+                                .id("compare-scope-excluded")
+                                .role(Role::Status)
+                                .aria_label(excluded),
+                        );
+                    }
                     body = body.child(compare_results(self, rows, p, cx));
                 } else if self.root.is_none() {
                     body = body.child(start_routes::scan_card(self.page, scan_idle, p, cx));
@@ -5491,6 +5516,20 @@ impl Render for Workspace {
         let rendered = div()
             .id("pira")
             .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if this.compare_scope_dialog.is_some() {
+                    match event.keystroke.key.as_str() {
+                        "escape" => compare_scope::close(this, window, cx),
+                        "tab" => compare_scope::cycle_focus(
+                            this,
+                            event.keystroke.modifiers.shift,
+                            window,
+                            cx,
+                        ),
+                        _ => return,
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if this.scan_coverage_dialog.is_some() {
                     match event.keystroke.key.as_str() {
                         "escape" => overview_files::close_coverage(this, window, cx),
@@ -5584,7 +5623,9 @@ impl Render for Workspace {
                     cx.notify();
                 }
             }))
-            .key_context(if self.scan_coverage_dialog.is_some() {
+            .key_context(if self.compare_scope_dialog.is_some() {
+                "CompareScope"
+            } else if self.scan_coverage_dialog.is_some() {
                 "ScanCoverage"
             } else if trash_open {
                 "PiraOverviewTrash"
@@ -5820,6 +5861,9 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .when_some(self.compare_scope_dialog.as_ref(), |root, state| {
+                root.child(compare_scope::dialog(self, state, viewport.height, p, cx))
+            })
             .when_some(self.scan_coverage_dialog.as_ref(), |root, state| {
                 root.children(self.scan.as_ref().map(|scan| {
                     overview_files::coverage_dialog(self, state, scan, viewport.height, p, cx)

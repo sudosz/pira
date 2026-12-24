@@ -470,6 +470,7 @@ fn coverage_control(
 
 fn open_coverage(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     if this.scan_coverage_dialog.is_some()
+        || this.compare_scope_dialog.is_some()
         || this.cancel.is_some()
         || this.picker_open
         || this.quick_start.is_some()

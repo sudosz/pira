@@ -117,6 +117,7 @@ pub(super) fn toggle(this: &mut Workspace, window: &mut Window, cx: &mut Context
         return;
     }
     if this.scan_coverage_dialog.is_some()
+        || this.compare_scope_dialog.is_some()
         || this.file_inspection.is_some()
         || this.add_server_open()
         || this.picker_open

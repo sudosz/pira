@@ -364,6 +364,76 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: find("4 file paths") and len(compared_paths()) == 4, "same card toggles back to all")
         for name in expected_labels:
             wait(lambda name=name: find(name), "exact original total " + name)
+        # Exclusions are a staged, exact scope edit. Cancel/invalid drafts
+        # must not change the current four-row report or its selected sort.
+        def open_exclusions(name):
+            click(wait(lambda: find(name), name))
+            wait(lambda: find("Exclude paths from comparison"), "named comparison scope dialog")
+            wait(lambda: (node if (node := find("Exact relative path to exclude")) and
+                          node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+                 "scope entry automatically receives focus")
+
+        def focus_path():
+            # Use the real focus trap instead of assuming the text field
+            # exposes a click action on every AT-SPI implementation.
+            for _ in range(8):
+                field = wait(lambda: find("Exact relative path to exclude"), "exact path input")
+                if field.get_state_set().contains(Atspi.StateType.FOCUSED):
+                    return
+                send_key("Tab")
+                time.sleep(0.12)
+            die("Tab did not return to the exact exclusion input")
+
+        def type_path(value):
+            focus_path()
+            send_key("ctrl+a")
+            subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", value],
+                           check=True, timeout=5)
+
+        open_exclusions("Exclude paths")
+        type_path("../outside")
+        click(wait(lambda: find("Add"), "attempt invalid parent path"))
+        wait(lambda: find("Enter an exact relative path inside both folders, not an absolute path or parent path."),
+             "parent path rejected in the modal")
+        type_path("different.txt")
+        click(wait(lambda: find("Add"), "stage exact file path"))
+        wait(lambda: find("1 of 64 paths"), "one staged exclusion")
+        send_key("Escape")
+        wait(lambda: find("Exclude paths") and not find("Exclude paths from comparison"), "Escape cancels staged change")
+        wait(lambda: find("4 file paths") and len(compared_paths()) == 4, "cancel preserved original comparison")
+        wait(lambda: find("Sort by FIRST / SECOND: descending"), "cancel retained sort")
+        open_exclusions("Exclude paths")
+        type_path("different.txt")
+        click(wait(lambda: find("Add"), "add valid path on both sides"))
+        wait(lambda: find("1 of 64 paths"), "staged single exact path")
+        type_path("different.txt")
+        click(wait(lambda: find("Add"), "reject duplicate path"))
+        wait(lambda: find("This path is already in the list."), "duplicate exclusion refused")
+        # Clear the unadded duplicate text; nothing is silently discarded.
+        focus_path()
+        send_key("ctrl+a")
+        send_key("BackSpace")
+        click(wait(lambda: find("Apply and compare"), "apply exact exclusions"))
+        wait(lambda: find("Excluded paths · 1") and find("3 file paths")
+             and set(compared_paths()) == {"first.txt", "second.txt", "same.txt"},
+             "comparison rescanned exact symmetric path exclusion")
+        wait(lambda: find("Excluded paths: 1 · Files skipped: 1 first / 1 second · Folders skipped: 0 first / 0 second"),
+             "actual per-side excluded path counts")
+        click(wait(lambda: find("Rescan"), "rescan same pair"))
+        wait(lambda: find("Excluded paths · 1") and find("3 file paths")
+             and set(compared_paths()) == {"first.txt", "second.txt", "same.txt"},
+             "same-pair scope retained")
+        open_exclusions("Excluded paths · 1")
+        def remove_exclusion():
+            return next((n for n in tree(app()) if n.get_name() and
+                         n.get_name().replace("\u2066", "").replace("\u2069", "") == "Remove exclusion different.txt"), None)
+        click(wait(remove_exclusion, "remove applied exact exclusion"))
+        wait(lambda: find("0 of 64 paths"), "empty draft")
+        click(wait(lambda: find("Apply and compare"), "restore full comparison"))
+        wait(lambda: find("Exclude paths") and find("4 file paths")
+             and set(compared_paths()) == {"first.txt", "second.txt", "different.txt", "same.txt"},
+             "full comparison restored after removing exclusion")
+        print("Compare exclusions: invalid and duplicate paths rejected, Escape discarded draft, exact exclusion and rescan retained, removal restored rows.")
         # The second path is selected only by the strict private portal shim.
         import json
         assert [json.loads(line) for line in (stage / "picks.jsonl").read_text().splitlines()] == [

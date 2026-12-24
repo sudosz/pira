@@ -127,7 +127,8 @@ pub fn compare(left: &Path, right: &Path, cancel: &AtomicBool) -> io::Result<Vec
     compare_scoped(left, right, &[], cancel).map(|(entries, _)| entries)
 }
 
-fn normalized_exclusions(exclusions: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
+/// Validate exact relative paths without consulting either filesystem.
+pub fn normalized_exclusions(exclusions: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
     if exclusions.len() > 64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

@@ -308,6 +308,9 @@ pub struct Workspace {
     pub duplicate_review: crate::duplicate_review::State,
     pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
+    pub compare_exclusions: Vec<PathBuf>,
+    pub compare_scope_dialog: Option<crate::view::compare_scope::ScopeDialog>,
+    pub compare_scope_focus: FocusHandle,
     pub comparison: Option<Arc<compare::Report>>,
     pub compare_filter: Option<compare::Difference>,
     pub compare_filter_focus: [FocusHandle; 4],
@@ -534,6 +537,9 @@ impl Workspace {
             duplicate_review: crate::duplicate_review::State::new(cx),
             picker_open: false,
             compare_right: None,
+            compare_exclusions: Vec::new(),
+            compare_scope_dialog: None,
+            compare_scope_focus: cx.focus_handle(),
             comparison: None,
             compare_filter: None,
             compare_filter_focus: std::array::from_fn(|_| cx.focus_handle()),
@@ -1094,7 +1100,7 @@ impl Workspace {
     }
 
     pub fn scan_root(&mut self, root: PathBuf, cx: &mut Context<Self>) {
-        if self.cancel.is_some() {
+        if self.cancel.is_some() || self.compare_scope_dialog.is_some() {
             return;
         }
         #[cfg(target_os = "linux")]
@@ -1134,6 +1140,8 @@ impl Workspace {
         #[cfg(target_os = "linux")]
         self.duplicate_review.reset();
         self.compare_right = None;
+        self.compare_exclusions.clear();
+        self.compare_scope_dialog = None;
         self.comparison = None;
         self.compare_filter = None;
         self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
@@ -1218,7 +1226,7 @@ impl Workspace {
         cx.notify();
     }
     pub fn choose(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() || self.picker_open {
+        if self.cancel.is_some() || self.picker_open || self.compare_scope_dialog.is_some() {
             return;
         }
         self.picker_open = true;
@@ -1302,7 +1310,7 @@ impl Workspace {
         cx.notify();
     }
     pub fn choose_compare_folder(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() || self.picker_open {
+        if self.cancel.is_some() || self.picker_open || self.compare_scope_dialog.is_some() {
             return;
         }
         let Some(left) = self.root.clone() else {
@@ -1337,20 +1345,31 @@ impl Workspace {
         .detach();
     }
 
-    fn compare_folders(&mut self, left: PathBuf, right: PathBuf, cx: &mut Context<Self>) {
-        if self.cancel.is_some() {
+    pub(crate) fn compare_folders(
+        &mut self,
+        left: PathBuf,
+        right: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        if self.cancel.is_some() || self.compare_scope_dialog.is_some() {
             return;
         }
         self.comparison = None;
         self.compare_filter = None;
         self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
         self.compare_scroll = UniformListScrollHandle::new();
+        if self.compare_right.as_ref() != Some(&right) {
+            self.compare_exclusions.clear();
+        }
         self.compare_right = Some(right.clone());
+        let exclusions = self.compare_exclusions.clone();
         self.message = "Comparing folder inventories…".into();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let job_cancel = cancel.clone();
-        let job = cx.background_spawn(async move { compare::report(&left, &right, &job_cancel) });
+        let job = cx.background_spawn(async move {
+            compare::report_with_exclusions(&left, &right, &exclusions, &job_cancel)
+        });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -1681,7 +1700,7 @@ impl Workspace {
     }
 
     pub fn rescan(&mut self, cx: &mut Context<Self>) {
-        if self.cancel.is_some() || self.picker_open {
+        if self.cancel.is_some() || self.picker_open || self.compare_scope_dialog.is_some() {
             return;
         }
         let Some(left) = self.root.clone() else {
@@ -1717,6 +1736,12 @@ impl Workspace {
         self.dark = dark;
         if let Some(state) = &self.navigation_palette {
             state.query.update(cx, |input, cx| {
+                input.dark = dark;
+                cx.notify();
+            });
+        }
+        if let Some(state) = &self.compare_scope_dialog {
+            state.input.update(cx, |input, cx| {
                 input.dark = dark;
                 cx.notify();
             });
