@@ -95,24 +95,21 @@ fn absolute_path(path: &Path) -> bool {
 }
 
 fn local_anchor_path(path: &Path) -> bool {
-    if !absolute_path(path)
-        || path.file_name().is_none()
-        || path.components().count() > MAX_ANCHOR_COMPONENTS
-        || path.as_os_str().len() > MAX_ANCHOR_BYTES
-    {
-        return false;
-    }
     #[cfg(windows)]
-    {
+    let native_local = {
         use std::path::Prefix;
-        if !matches!(
+        matches!(
             path.components().next(),
             Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        ) {
-            return false;
-        }
-    }
-    true
+        )
+    };
+    #[cfg(not(windows))]
+    let native_local = true;
+    native_local
+        && absolute_path(path)
+        && path.file_name().is_some()
+        && path.components().count() <= MAX_ANCHOR_COMPONENTS
+        && path.as_os_str().len() <= MAX_ANCHOR_BYTES
 }
 
 fn trash_name(path: &Path) -> bool {
