@@ -66,6 +66,24 @@ def smoke(cli, work):
     for name, payload in contents.items():
         paths.append(source / name)
         paths[-1].write_bytes(payload)
+    shared = run(cli, work, "scan", source, "--share-summary").stdout
+    summary = json.loads(shared)
+    legacy = json.loads(run(cli, work, "scan", source, "--summary").stdout)
+    require(
+        summary["schema_version"] == 1
+        and summary["paths_omitted"] is True
+        and summary["files"] == len(contents)
+        and summary["logical_bytes"] == sum(map(len, contents.values()))
+        and summary["category_bytes"] == legacy["category_bytes"]
+        and summary["error_count"] == 0
+        and summary["allocated_bytes"] is None
+        and not summary["cancelled"] and not summary["truncated"]
+        and "root" not in summary and "errors" not in summary
+        and source.name not in shared
+        and all(name not in shared for name in contents),
+        "Share summary must preserve aggregate scan results without disclosing paths",
+    )
+    print("CLI share summary: exact mixed-script fixture totals; no paths or raw errors.")
     copy = ("copy-files", dest, *paths)
     first = approval(json.loads(run(cli, work, *copy).stdout), [False, False], paths, dest, contents)
     require(not files(dest), "Read-only review wrote to the destination")
