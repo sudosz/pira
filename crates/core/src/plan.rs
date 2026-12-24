@@ -408,45 +408,59 @@ fn cargo_project(path: &Path) -> Option<&Path> {
 // Profiles and managed browsers stay outside the default review even when a
 // child resembles a build artifact. This affects suggestions, not scanning.
 pub(crate) fn is_browser_scope(name: &OsStr) -> bool {
-    name.to_str().is_some_and(|name| {
-        [
-            "ms-playwright",
-            "mozilla",
-            "firefox",
-            "google-chrome",
-            "chrome",
-            "chrome beta",
-            "chrome canary",
-            "chrome for testing",
-            "com.google.chrome",
-            "com.google.chrome.beta",
-            "com.google.chrome.canary",
-            "chromium",
-            "org.chromium.chromium",
-            "bravesoftware",
-            "brave browser",
-            "com.brave.browser",
-            "microsoft-edge",
-            "microsoft edge",
-            "com.microsoft.edgemac",
-            "vivaldi",
-            "com.vivaldi.vivaldi",
-            "opera browser",
-            "com.operasoftware.opera",
-            "safari",
-            "com.apple.safari",
-            "com.apple.safaritechnologypreview",
-            "tor browser",
-            "librewolf",
-            "waterfox",
-            "floorp",
-            "zen",
-            ".zen",
-            "app.zen-browser.zen",
-        ]
-        .iter()
-        .any(|known| name.eq_ignore_ascii_case(known))
-    })
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    // Browser identifiers are bounded ASCII tokens. A stack-normalized
+    // exact match avoids comparing every browser against every component.
+    let raw = name.as_bytes();
+    let mut normalized = [0u8; 33];
+    if raw.len() > normalized.len() || !raw.is_ascii() {
+        return false;
+    }
+    let name = if raw.iter().any(u8::is_ascii_uppercase) {
+        normalized[..raw.len()].copy_from_slice(raw);
+        normalized[..raw.len()].make_ascii_lowercase();
+        &normalized[..raw.len()]
+    } else {
+        raw
+    };
+    matches!(
+        name,
+        b"ms-playwright"
+            | b"mozilla"
+            | b"firefox"
+            | b"google-chrome"
+            | b"chrome"
+            | b"chrome beta"
+            | b"chrome canary"
+            | b"chrome for testing"
+            | b"com.google.chrome"
+            | b"com.google.chrome.beta"
+            | b"com.google.chrome.canary"
+            | b"chromium"
+            | b"org.chromium.chromium"
+            | b"bravesoftware"
+            | b"brave browser"
+            | b"com.brave.browser"
+            | b"microsoft-edge"
+            | b"microsoft edge"
+            | b"com.microsoft.edgemac"
+            | b"vivaldi"
+            | b"com.vivaldi.vivaldi"
+            | b"opera browser"
+            | b"com.operasoftware.opera"
+            | b"safari"
+            | b"com.apple.safari"
+            | b"com.apple.safaritechnologypreview"
+            | b"tor browser"
+            | b"librewolf"
+            | b"waterfox"
+            | b"floorp"
+            | b"zen"
+            | b".zen"
+            | b"app.zen-browser.zen"
+    )
 }
 
 // A cleanup hint is weaker than evidence about the role of the enclosing
@@ -482,23 +496,41 @@ fn is_protected_review_scope(name: &OsStr) -> bool {
 // when the data root has moved. Do not blanket-exclude arbitrary folders
 // called Trash that do not match one of those layouts.
 fn is_home_trash_path(path: &Path) -> bool {
-    fn has_name(path: &Path, name: &str) -> bool {
-        path.file_name()
-            .and_then(OsStr::to_str)
-            .is_some_and(|part| part.eq_ignore_ascii_case(name))
+    #[derive(Clone, Copy)]
+    enum Previous {
+        Local,
+        LocalShare,
+        Trash,
+        Other,
     }
-
-    path.ancestors().any(|dir| {
-        let Some(parent) = dir.parent() else {
-            return false;
+    let mut previous = Previous::Other;
+    for part in path.components() {
+        let std::path::Component::Normal(part) = part else {
+            previous = Previous::Other;
+            continue;
         };
-        (has_name(dir, "Trash")
-            && has_name(parent, "share")
-            && parent
-                .parent()
-                .is_some_and(|parent| has_name(parent, ".local")))
-            || ((has_name(dir, "files") || has_name(dir, "info")) && has_name(parent, "Trash"))
-    })
+        let Some(name) = part.to_str() else {
+            previous = Previous::Other;
+            continue;
+        };
+        if name.eq_ignore_ascii_case("Trash") {
+            if matches!(previous, Previous::LocalShare) {
+                return true;
+            }
+            previous = Previous::Trash;
+        } else if matches!(previous, Previous::Trash)
+            && (name.eq_ignore_ascii_case("files") || name.eq_ignore_ascii_case("info"))
+        {
+            return true;
+        } else if name.eq_ignore_ascii_case(".local") {
+            previous = Previous::Local;
+        } else if matches!(previous, Previous::Local) && name.eq_ignore_ascii_case("share") {
+            previous = Previous::LocalShare;
+        } else {
+            previous = Previous::Other;
+        }
+    }
+    false
 }
 
 /// Recognize protected namespaces on the path itself, without probing any files.
@@ -917,6 +949,126 @@ mod tests {
             )
             .unwrap();
             assert!(propose_filtered(&snapshot, filter).candidates.is_empty());
+        }
+    }
+
+    #[test]
+    fn exact_browser_scope_preserves_all_old_tokens_and_case() {
+        let known = [
+            "ms-playwright",
+            "mozilla",
+            "firefox",
+            "google-chrome",
+            "chrome",
+            "chrome beta",
+            "chrome canary",
+            "chrome for testing",
+            "com.google.chrome",
+            "com.google.chrome.beta",
+            "com.google.chrome.canary",
+            "chromium",
+            "org.chromium.chromium",
+            "bravesoftware",
+            "brave browser",
+            "com.brave.browser",
+            "microsoft-edge",
+            "microsoft edge",
+            "com.microsoft.edgemac",
+            "vivaldi",
+            "com.vivaldi.vivaldi",
+            "opera browser",
+            "com.operasoftware.opera",
+            "safari",
+            "com.apple.safari",
+            "com.apple.safaritechnologypreview",
+            "tor browser",
+            "librewolf",
+            "waterfox",
+            "floorp",
+            "zen",
+            ".zen",
+            "app.zen-browser.zen",
+        ];
+        for name in known {
+            let mixed: String = name
+                .bytes()
+                .enumerate()
+                .map(|(i, b)| {
+                    if i % 2 == 0 {
+                        b.to_ascii_uppercase() as char
+                    } else {
+                        b as char
+                    }
+                })
+                .collect();
+            for variant in [name.to_owned(), name.to_ascii_uppercase(), mixed] {
+                assert!(is_browser_scope(OsStr::new(&variant)), "{variant}");
+            }
+            assert!(!is_browser_scope(OsStr::new(&format!("x{name}"))));
+            assert!(!is_browser_scope(OsStr::new(&format!("{name}x"))));
+        }
+        for unknown in [
+            "",
+            "FIREFOΧ",
+            "Firefox/",
+            "firefox ",
+            "mozillaish",
+            "abcdefghijklmnopqrstuvwxyzabcdefghi",
+        ] {
+            assert!(!is_browser_scope(OsStr::new(unknown)));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            assert!(!is_browser_scope(OsStr::from_bytes(b"firefox\xff")));
+        }
+    }
+
+    #[test]
+    fn linear_trash_layout_agrees_with_ancestor_oracle() {
+        fn previous(path: &Path) -> bool {
+            fn has_name(path: &Path, name: &str) -> bool {
+                path.file_name()
+                    .and_then(OsStr::to_str)
+                    .is_some_and(|part| part.eq_ignore_ascii_case(name))
+            }
+
+            path.ancestors().any(|dir| {
+                let Some(parent) = dir.parent() else {
+                    return false;
+                };
+                (has_name(dir, "Trash")
+                    && has_name(parent, "share")
+                    && parent
+                        .parent()
+                        .is_some_and(|parent| has_name(parent, ".local")))
+                    || ((has_name(dir, "files") || has_name(dir, "info"))
+                        && has_name(parent, "Trash"))
+            })
+        }
+        let tokens = [
+            ".local", "SHARE", "Trash", "FiLeS", "info", "normal", ".", "..", "",
+        ];
+        for a in tokens {
+            for b in tokens {
+                for c in tokens {
+                    for d in tokens {
+                        for name in [format!("{a}/{b}/{c}/{d}"), format!("/{a}//{b}/{c}/{d}/")] {
+                            let path = Path::new(&name);
+                            assert_eq!(is_home_trash_path(path), previous(path), "{name}");
+                        }
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        for name in [
+            r"C:\.local\share\Trash",
+            r"\\?\C:\.local\.\share\Trash",
+            r"\\server\share\Trash\files",
+        ] {
+            let path = Path::new(name);
+            assert_eq!(is_home_trash_path(path), previous(path), "{name}");
         }
     }
 
