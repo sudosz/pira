@@ -426,6 +426,8 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
         )
 }
 
+const CATEGORY_COLUMN_WIDTH: f32 = 132.;
+
 fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palette) -> Div {
     div()
         .w_full()
@@ -438,7 +440,7 @@ fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palet
         .child(name)
         .child(
             div()
-                .w(px(105.))
+                .w(px(CATEGORY_COLUMN_WIDTH))
                 .flex_none()
                 .text_size(px(12.))
                 .text_color(rgb(p.dim))
@@ -521,7 +523,7 @@ fn table_header(p: Palette) -> Div {
         .child(div().flex_1().min_w_0().child(label("NAME / PATH", p.dim)))
         .child(
             div()
-                .w(px(105.))
+                .w(px(CATEGORY_COLUMN_WIDTH))
                 .flex_none()
                 .child(label("CATEGORY", p.dim)),
         )
@@ -592,6 +594,13 @@ fn category_chip(
     let name = category.map_or("All categories", table_order::category_label);
     div()
         .id(name)
+        .role(gpui::Role::Button)
+        .aria_label(name)
+        .aria_toggled(if active {
+            gpui::Toggled::True
+        } else {
+            gpui::Toggled::False
+        })
         .tab_index(0)
         .px_2()
         .py_1()
@@ -2101,10 +2110,7 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         .child(label("File extension", p.dim))
         .child(model.rule_suffix.clone())
         .child(label("Proposed category", p.dim))
-        .child(div().flex().flex_wrap().gap_2().children([
-            Category::Document, Category::Image, Category::Video, Category::Audio, Category::Archive,
-            Category::Source, Category::Executable, Category::Temporary, Category::Other,
-         ].into_iter().enumerate().map(|(index, category)| action(
+        .child(div().flex().flex_wrap().gap_2().children(CATEGORIES.into_iter().enumerate().map(|(index, category)| action(
             ("organizer-rule-category", index),
             table_order::category_label(category), p, model.rule_category == category,
             move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
@@ -3175,6 +3181,26 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         (Some(Category::Source), "Source"),
         (Some(Category::Executable), "Executables"),
         (Some(Category::Temporary), "Temporary"),
+        (
+            Some(Category::AiModel),
+            table_order::category_label(Category::AiModel),
+        ),
+        (
+            Some(Category::Compiled),
+            table_order::category_label(Category::Compiled),
+        ),
+        (
+            Some(Category::Font),
+            table_order::category_label(Category::Font),
+        ),
+        (
+            Some(Category::Data),
+            table_order::category_label(Category::Data),
+        ),
+        (
+            Some(Category::DiskImage),
+            table_order::category_label(Category::DiskImage),
+        ),
         (Some(Category::Other), "Other"),
     ]
     .into_iter()
@@ -3506,6 +3532,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 ), p.text).id("catalog-category-provenance").role(Role::Status).aria_label(format!("User rules at last refresh: {count}")))
                     .child(label("These categories use the rules saved with this index, not current preferences.", p.muted));
             }
+            list = list.child(label("File type hints are retained from the last index refresh; they may differ from a new scan.", p.muted));
             if result.matches.is_empty() {
                 let message = if summary.entries == 0 {
                     "No files in this saved index. Review the source folder, then refresh the index."
@@ -3943,6 +3970,10 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
         .map_or("All categories", table_order::category_label);
     let category_toggle = div()
         .id("toggle-file-categories")
+        .role(gpui::Role::Button)
+        .aria_label("Filter files by category")
+        .aria_description(category)
+        .aria_expanded(this.categories_open)
         .track_focus(&this.category_focus)
         .tab_index(0)
         .h(px(34.))
@@ -5045,21 +5076,51 @@ impl Render for Workspace {
                         if **bytes == 0 {
                             continue;
                         }
-                        let frac = **bytes as f32 / s.logical_bytes.max(1) as f32;
-                        band = band.child(div().h_full().w(relative(frac)).bg(rgb(shades[i % 6])));
+                        let share = **bytes as f64 / s.logical_bytes.max(1) as f64;
+                        band = band.child(
+                            div()
+                                .h_full()
+                                .w(relative(share as f32))
+                                .bg(rgb(shades[i % 6])),
+                        );
+                        let category_label = table_order::category_label(**c);
                         legend = legend.child(
                             div()
+                                .id(("composition-category", **c as usize))
+                                .role(gpui::Role::Group)
+                                .aria_label(category_label)
+                                .aria_description(format!(
+                                    "{} logical bytes; {:.1}% of indexed logical size.",
+                                    **bytes,
+                                    100.0 * share
+                                ))
                                 .flex()
                                 .items_center()
                                 .gap_2()
                                 .child(div().size(px(8.)).bg(rgb(shades[i % 6])))
-                                .child(label(format!("{c:?}  {}", human_bytes(**bytes)), p.muted)),
+                                .child(label(
+                                    format!(
+                                        "{}  {} · {:.1}%",
+                                        category_label,
+                                        human_bytes(**bytes),
+                                        100.0 * share
+                                    ),
+                                    p.muted,
+                                )),
                         );
                     }
                     body = body.child(
                         panel(p)
-                            .child(heading("Storage composition", p))
-                            .child(label("Logical size by file category", p.dim))
+                            .child(
+                                heading("Storage composition", p)
+                                    .id("storage-composition-heading")
+                                    .role(gpui::Role::Heading)
+                                    .aria_label("Storage composition"),
+                            )
+                            .child(label(
+                                "Logical size by file type · filename hints, not verified contents",
+                                p.dim,
+                            ))
                             .child(band)
                             .child(legend),
                     );
@@ -5112,7 +5173,12 @@ impl Render for Workspace {
                     // the name cell flexes and the date uses a short UTC format.
                     let file_columns = [
                         (FileColumn::Path, "NAME / PATH", None, false),
-                        (FileColumn::Category, "CATEGORY", Some(105.), false),
+                        (
+                            FileColumn::Category,
+                            "CATEGORY",
+                            Some(CATEGORY_COLUMN_WIDTH),
+                            false,
+                        ),
                         (FileColumn::Size, "LOGICAL SIZE", Some(104.), true),
                         (
                             FileColumn::Modified,

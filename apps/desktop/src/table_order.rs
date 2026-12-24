@@ -97,6 +97,11 @@ pub fn category_label(category: Category) -> &'static str {
         Category::Source => "Source",
         Category::Temporary => "Temporary",
         Category::Video => "Video",
+        Category::AiModel => "AI model formats",
+        Category::Compiled => "Compiled files",
+        Category::Font => "Fonts",
+        Category::Data => "Databases & records",
+        Category::DiskImage => "Disk images",
     }
 }
 

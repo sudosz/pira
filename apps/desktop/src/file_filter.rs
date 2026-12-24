@@ -40,16 +40,21 @@ impl Generation {
     }
 }
 
-pub const CATEGORIES: [Category; 9] = [
+pub const CATEGORIES: [Category; Category::ALL.len()] = [
+    Category::AiModel,
     Category::Archive,
     Category::Audio,
+    Category::Compiled,
+    Category::Data,
+    Category::DiskImage,
     Category::Document,
     Category::Executable,
+    Category::Font,
     Category::Image,
-    Category::Other,
     Category::Source,
     Category::Temporary,
     Category::Video,
+    Category::Other,
 ];
 
 #[cfg(test)]
@@ -79,6 +84,17 @@ mod tests {
 
     use super::*;
     use pira_core::scan::{ScanOptions, scan};
+
+    #[test]
+    fn all_file_types_are_filterable_once() {
+        let mut ordered = CATEGORIES;
+        ordered.sort_unstable();
+        assert_eq!(ordered, Category::ALL);
+        let mut labels = std::collections::BTreeSet::new();
+        for category in CATEGORIES {
+            assert!(labels.insert(crate::table_order::category_label(category)));
+        }
+    }
 
     #[test]
     fn only_text_requests_debounce_and_superseded_scopes_cannot_apply() {
