@@ -1078,6 +1078,27 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
          "return to Overview after choosing from the modal")
     print("AT-SPI actions changed views through Files and Go to, and changed all three appearance modes.")
 
+    if os.environ.get("CIRCLECI") == "true":
+        # Only enumerate devices on the disposable CI host; read capacity for
+        # the synthetic fixture volume, never issue a SMART or device command.
+        click(wait(lambda: find("Health"), "Health section"))
+        wait(lambda: current("Health"), "Health active")
+        click(wait(lambda: find("Read space"), "explicit fixture capacity read"))
+        wait(lambda: find("File entries (inodes)"), "filesystem entry accounting")
+        stats = os.statvfs(stage / "fixture")
+        def inode_reading():
+            names = [(node.get_name() or "") for node in tree(app())]
+            for name in names:
+                match = re.fullmatch(r"(\d+) available of (\d+) reported entries", name)
+                if match:
+                    available, total = map(int, match.groups())
+                    assert total == stats.f_files and 0 <= available <= total
+                    return True
+            return (stats.f_files == 0 or stats.f_files == 2**64 - 1 or
+                    not (0 <= stats.f_favail <= stats.f_ffree <= stats.f_files)) and "Not reported by this filesystem." in names
+        wait(inode_reading, "actual selected-filesystem accounting or truthful unavailable state")
+        print("Health capacity: native filesystem entry counts read from synthetic fixture; no SMART probe.")
+
     windows = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
                               "--pid", str(pid), "--name", "^Pira$"],
                              capture_output=True, text=True, check=True, timeout=5).stdout.split()
