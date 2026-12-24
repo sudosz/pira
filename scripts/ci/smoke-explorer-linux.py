@@ -139,59 +139,6 @@ def click_overview_sidebar(window, image):
     raise RuntimeError("Expected Overview in the rendered sidebar")
 
 
-def wait_for_palette_empty(window, image):
-    """Require the empty-state message in the dialog, not Files results behind it."""
-    expire = time.monotonic() + 18
-    while time.monotonic() < expire:
-        rows = words(window, image)
-        section = find(rows, "section", region=lambda row: int(row["left"]) > 300)
-        if section:
-            top = int(section["top"])
-            left = int(section["left"])
-            dialog_rows = [
-                row for row in rows
-                if left - 95 <= int(row["left"]) <= left + 410
-                and top + 45 <= int(row["top"]) <= top + 180
-            ]
-            # Match a contiguous OCR line; the background Files hint says
-            # 'No matches among indexed files', not 'No sections match'.
-            for row in dialog_rows:
-                if normalize(row["text"] or "") != "no":
-                    continue
-                y, x = int(row["top"]), int(row["left"])
-                same_line = sorted(
-                    (item for item in dialog_rows if abs(int(item["top"]) - y) <= 6 and int(item["left"]) >= x),
-                    key=lambda item: int(item["left"]),
-                )
-                line = [normalize(item["text"] or "") for item in same_line]
-                if line[:3] == ["no", "sections", "match"]:
-                    return
-        time.sleep(.18)
-    raise RuntimeError("Expected 'No sections match' in the Go to dialog")
-
-
-def wait_for_palette_result(window, image, word):
-    """Read the result below the dialog heading, never the sidebar label."""
-    expire = time.monotonic() + 18
-    crop = image.with_name("palette-result-ocr.png")
-    while time.monotonic() < expire:
-        heading = find(words(window, image), "section",
-                       region=lambda row: int(row["left"]) > 300)
-        if heading:
-            # A single matching result sits below the heading and query.
-            left = int(heading["left"]) - 50
-            top = int(heading["top"]) + 76
-            run("convert", str(image), "-crop", f"160x36+{left}+{top}", "+repage",
-                "-colorspace", "Gray", "-negate", "-normalize", "-resize", "400%",
-                "-bordercolor", "white", "-border", "12", str(crop))
-            line = run("tesseract", str(crop), "stdout", "--psm", "7",
-                       capture_output=True, text=True, encoding="utf-8").stdout
-            if normalize(line) == normalize(word):
-                return
-        time.sleep(.18)
-    raise RuntimeError(f"Expected {word!r} in the Go to dialog result")
-
-
 def treemap_tile(image, footer):
     """Recognize Atlas inside the painted chart, never the same-named legend."""
     left = max(0, int(footer["left"]) - 2)
@@ -776,45 +723,14 @@ def main():
                     check_folder_hotkey_focus(window, image)
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     wait_for(window, image, "South.txt")
-                    # Test a technical alias and a Persian query through the actual
-                    # clipboard/input field. Escape must return focus to the underlying
-                    # Files search without replacing its query.
-                    run("xdotool", "key", "ctrl+f")
-                    run("xdotool", "type", "quartz")
-                    wait_for(window, image, "matches")
+                    # Palette results and aliases are tested by the native
+                    # AT-SPI harness with dialog-scoped roles and exact text.
+                    # Here retain the visual shortcut and cancellation check.
                     run("xdotool", "key", "ctrl+k")
                     wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
-                    run("xdotool", "type", "SMART")
-                    wait_for_palette_result(window, image, "Health")
-                    run("xdotool", "key", "ctrl+a", "BackSpace")
-                    run("xdotool", "type", "zzzzaliasmiss")
-                    wait_for_palette_empty(window, image)
-                    run("xdotool", "key", "ctrl+a")
-                    run("xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-i",
-                        input="سلامت دیسک".encode())
-                    run("xdotool", "key", "ctrl+v")
-                    wait_for_palette_result(window, image, "Health")
-                    run("xdotool", "key", "Escape")
-                    wait_for(window, image, "matches")
-                    run("xdotool", "key", "ctrl+a", "BackSpace")
-                    wait_for(window, image, "South.txt")
-                    print("Palette aliases in English and Persian and search focus restoration passed.", flush=True)
-                    # Open with the actual shortcut, cancel without navigating,
-                    # and open another section by its searchable description.
-                    run("xdotool", "key", "ctrl+k")
-                    wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
-                    run("xdotool", "type", "zzzznomatch")
-                    wait_for_palette_empty(window, image)
                     run("xdotool", "key", "Escape")
                     wait_for(window, image, "South.txt")
-                    run("xdotool", "key", "ctrl+k")
-                    wait_for(window, image, "section", region=lambda row: int(row["left"]) > 300)
-                    run("xdotool", "type", "saved file metadata")
-                    wait_for(window, image, "Catalog", region=lambda row: int(row["left"]) > 300)
-                    run("xdotool", "key", "Return")
-                    wait_for(window, image, "Catalog", region=lambda row:
-                             185 < int(row["left"]) < 400 and int(row["top"]) < 130)
-                    print("Navigation palette search, Escape, and Enter passed.", flush=True)
+                    print("Navigation palette opened visually and Escape preserved the Explorer.", flush=True)
                 if fixture_digest(root) != before:
                     raise RuntimeError("Explorer changed the synthetic scan fixture")
                 save_frame(image, args.screenshots, "success")

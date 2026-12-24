@@ -227,10 +227,12 @@ pub(super) fn dialog(
                 .child(heading("Go to section", p))
                 .child(state.query.clone())
                 .when(pages.is_empty(), |body| {
-                    body.child(label(
-                        "No sections match. Change or clear the search.",
-                        p.muted,
-                    ))
+                    body.child(
+                        label("No sections match. Change or clear the search.", p.muted)
+                            .id("navigation-empty-results")
+                            .role(Role::Status)
+                            .aria_label("No sections match. Change or clear the search."),
+                    )
                 })
                 .when(!pages.is_empty(), |body| {
                     body.child(

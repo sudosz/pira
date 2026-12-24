@@ -1165,10 +1165,65 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "small-sort"],
                    check=True, timeout=5)
     wait(lambda: file_order() == ["small-sort.txt"], "only newest search result is visible")
+
+    # Ctrl+K exercises the actual modal and input, with exact semantic labels
+    # rather than OCR matching a background file-search hint.
+    def palette_dialog():
+        return next((n for n in tree(app()) if n.get_role() == Atspi.Role.DIALOG
+                     and n.get_name() == "Go to section"), None)
+    def palette_find(name):
+        dialog = palette_dialog()
+        return find(name, under=dialog) if dialog else None
+    def palette_type(value):
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", value],
+                       check=True, timeout=5)
+    def exact_palette_option(name):
+        node = palette_find(name)
+        return node if node and node.get_role() == Atspi.Role.LIST_ITEM else None
+    def empty_palette():
+        node = palette_find("No sections match. Change or clear the search.")
+        return node if node and not palette_find("Matching sections") else None
+
+    send_key("ctrl+k")
+    wait(palette_dialog, "Ctrl+K opens command palette dialog")
+    palette_type("SMART")
+    wait(lambda: exact_palette_option("Health"), "English SMART alias in modal, not sidebar")
+    send_key("ctrl+a")
+    palette_type("zzzzaliasmiss")
+    wait(empty_palette, "exact accessible palette empty-state and no result list")
+    send_key("ctrl+a")
+    subprocess.run(["xclip", "-selection", "clipboard", "-target", "UTF8_STRING", "-i"],
+                   input="سلامت دیسک".encode(), check=True, timeout=5)
+    send_key("ctrl+v")
+    wait(lambda: exact_palette_option("Health"), "Persian Health alias in modal")
+    send_key("Escape")
+    wait(lambda: not palette_dialog() and current("Files") and file_order() == ["small-sort.txt"]
+         and (field := find("Search indexed files"))
+         and field.get_state_set().contains(Atspi.StateType.FOCUSED),
+         "Escape restores original indexed search, exact result and focus")
+    send_key("ctrl+a")
+    send_key("BackSpace")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "keyboard clears restored search")
+    palette_type("small-sort")
+    wait(lambda: file_order() == ["small-sort.txt"], "search remains usable after closing modal")
+    print("Native palette: English and Persian aliases, empty state, Escape and search focus passed.")
     click(wait(lambda: find("Clear"), "clear indexed search"))
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "clear restores sorted inventory")
     assert (stage / "fixture" / "read-only.txt").stat().st_mtime_ns == 1000000000 * 10**9
     assert (stage / "fixture" / "small-sort.txt").stat().st_mtime_ns == 1700000000 * 10**9
+    send_key("ctrl+k")
+    wait(palette_dialog, "palette opens again")
+    palette_type("zzzznomatch")
+    wait(empty_palette, "no sections for unrelated query")
+    send_key("Escape")
+    wait(lambda: current("Files") and not palette_dialog(), "cancel without navigation")
+    send_key("ctrl+k")
+    wait(palette_dialog, "palette reopens")
+    palette_type("saved file metadata")
+    wait(lambda: exact_palette_option("Catalog"), "Catalog by searchable description")
+    send_key("Return")
+    wait(lambda: current("Catalog") and not palette_dialog(), "Enter opens selected section")
+    print("Native palette: description search, canceled navigation and Enter passed.")
     click(wait(lambda: find("Open command palette (Ctrl+K)"), "the command palette button"))
     dialog = wait(lambda: find("Go to section"), "the Go to dialog")
     click(wait(lambda: find("Overview", under=dialog), "Overview inside the Go to dialog"))
