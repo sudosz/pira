@@ -1,0 +1,265 @@
+{
+  "source_sha256": "152da43dd4868c74cfda3a71719d55c5abe5a5e51e9fa44d1d58c6865b491c98",
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "optimization": "rustc -C opt-level=3",
+  "system": "Linux",
+  "kernel": "7.0.0-1018-aws",
+  "architecture": "x86_64",
+  "method": "200000 synthetic strings per lane; exact result vector prechecked; warmed alternating pairs; CPU-only path match; no file or full-index traversal",
+  "rows": [
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 1,
+      "legacy_ms": 12.185,
+      "candidate_ms": 8.947
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 2,
+      "legacy_ms": 15.367,
+      "candidate_ms": 8.657
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 3,
+      "legacy_ms": 10.424,
+      "candidate_ms": 6.56
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 4,
+      "legacy_ms": 14.233,
+      "candidate_ms": 8.074
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 5,
+      "legacy_ms": 12.017,
+      "candidate_ms": 9.641
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 6,
+      "legacy_ms": 13.972,
+      "candidate_ms": 8.09
+    },
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 7,
+      "legacy_ms": 10.363,
+      "candidate_ms": 7.927
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 1,
+      "legacy_ms": 16.589,
+      "candidate_ms": 12.979
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 2,
+      "legacy_ms": 14.589,
+      "candidate_ms": 14.541
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 3,
+      "legacy_ms": 14.625,
+      "candidate_ms": 11.947
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 4,
+      "legacy_ms": 15.119,
+      "candidate_ms": 11.768
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 5,
+      "legacy_ms": 14.763,
+      "candidate_ms": 12.063
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 6,
+      "legacy_ms": 14.924,
+      "candidate_ms": 11.532
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 7,
+      "legacy_ms": 14.559,
+      "candidate_ms": 12.114
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 1,
+      "legacy_ms": 8.314,
+      "candidate_ms": 6.058
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 2,
+      "legacy_ms": 8.534,
+      "candidate_ms": 5.111
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 3,
+      "legacy_ms": 8.809,
+      "candidate_ms": 6.136
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 4,
+      "legacy_ms": 8.372,
+      "candidate_ms": 5.63
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 5,
+      "legacy_ms": 8.831,
+      "candidate_ms": 6.032
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 6,
+      "legacy_ms": 8.333,
+      "candidate_ms": 5.356
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "paths": 200000,
+      "pair": 7,
+      "legacy_ms": 8.244,
+      "candidate_ms": 6.118
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 1,
+      "legacy_ms": 22.892,
+      "candidate_ms": 21.337
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 2,
+      "legacy_ms": 23.258,
+      "candidate_ms": 20.51
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 3,
+      "legacy_ms": 23.082,
+      "candidate_ms": 20.964
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 4,
+      "legacy_ms": 23.182,
+      "candidate_ms": 20.463
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 5,
+      "legacy_ms": 22.91,
+      "candidate_ms": 20.936
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 6,
+      "legacy_ms": 23.039,
+      "candidate_ms": 20.939
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "paths": 200000,
+      "pair": 7,
+      "legacy_ms": 22.919,
+      "candidate_ms": 20.305
+    }
+  ],
+  "medians": [
+    {
+      "pass": 1,
+      "lane": "lower-ascii",
+      "legacy_ms": 12.185,
+      "candidate_ms": 8.09,
+      "reduction_pct": 33.6
+    },
+    {
+      "pass": 1,
+      "lane": "mixed-ascii-unicode",
+      "legacy_ms": 14.763,
+      "candidate_ms": 12.063,
+      "reduction_pct": 18.3
+    },
+    {
+      "pass": 2,
+      "lane": "lower-ascii",
+      "legacy_ms": 8.372,
+      "candidate_ms": 6.032,
+      "reduction_pct": 28.0
+    },
+    {
+      "pass": 2,
+      "lane": "mixed-ascii-unicode",
+      "legacy_ms": 23.039,
+      "candidate_ms": 20.936,
+      "reduction_pct": 9.1
+    }
+  ]
+}

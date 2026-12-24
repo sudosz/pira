@@ -174,3 +174,37 @@ In a same-host, Linux 6.18.64 x86-64 tmpfs fixture (200,000 files, 1,280,000 log
 | Final SQLite database | 33.92 MiB | 32.44 MiB |
 
 [Raw compact paired results](benchmarks/catalog-compact-200k.json). On this synthetic run the compact candidate reduced median wall time by 35.5%, peak RSS by 63.7% and final SQLite bytes by 4.4% relative to the collected rerun. The compact final database is also 46% smaller than the earlier streaming implementation (separate run, same deterministic fixture). SQLite temporary staging and journaling may need additional scratch space during refresh; the benchmark reports only final database bytes, not peak disk usage. These are metadata operations in RAM-backed scratch, not a claim about physical-disk speed, cold-cache behavior or a desktop memory budget.
+
+## Measuring indexed name matching
+
+An indexed Explorer query uses read-only in-memory scan records. Superseded
+queries cooperatively stop before the next 128-entry checkpoint; a cancelled
+query publishes no partial row list. The shared core tests exercise initial
+and mid-query cancellation, exact candidate ordering, and matching after the
+fixture files have been removed (no live file read).
+
+The path-normalization fast path avoids temporary strings for already
+normalized ASCII names and preserves the previous Unicode and platform
+separator behavior. Reproduce the separate CPU-only measurement:
+
+```sh
+python3 scripts/benchmark-indexed-path-match.py --passes 2
+```
+
+Each pass checks the exact match vector, warms both implementations, and
+alternates seven timing pairs over 200,000 generated path strings per lane.
+The harness compiles the checked-in pure helper and test with `rustc -O`;
+this is not a full Explorer/search, scan, database, or disk benchmark.
+On an x86-64 Linux Xeon Platinum 8488C host (Rust 1.100.1, candidate
+`34e4416`), the measured results were:
+
+| Fixture | Pass | Legacy median | Candidate median | Reduced time |
+| --- | ---: | ---: | ---: | ---: |
+| Lowercase ASCII | 1 | 12.185 ms | 8.090 ms | 33.6% |
+| Lowercase ASCII | 2 | 8.372 ms | 6.032 ms | 28.0% |
+| Mixed ASCII/Unicode | 1 | 14.763 ms | 12.063 ms | 18.3% |
+| Mixed ASCII/Unicode | 2 | 23.039 ms | 20.936 ms | 9.1% |
+
+[All 28 paired observations](benchmarks/indexed-path-match-200k.json).
+Separate passes varied substantially; do not treat these observations as a
+CI threshold, a desktop latency guarantee, or a Windows/macOS result.
