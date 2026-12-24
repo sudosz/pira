@@ -65,6 +65,16 @@ jobs:
             unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
             mkdir -p /tmp/pira-smoke-artifacts
             outcome=0
+            # Retain full diagnostic logs per private synthetic AT-SPI fixture;
+            # repeated dbind protocol warnings can hide the actual traceback.
+            atspi_logged() {
+              local label="$1" status=0
+              shift
+              local log="/tmp/pira-smoke-artifacts/atspi-$label.log"
+              "$@" >"$log" 2>&1 || status=$?
+              grep -vE 'dbind-.*WARNING|atspi-WARNING|AT-SPI: (AddAccessible with unknown signature|Unknown signature)' "$log" || true
+              return "$status"
+            }
             if ! xvfb-run -a -s '-screen 0 1280x960x24 -nolisten tcp' \
               python3 scripts/ci/smoke-explorer-linux.py target/debug/pira-desktop \
                 --screenshots /tmp/pira-smoke-artifacts/explorer; then
@@ -98,15 +108,15 @@ jobs:
               echo 'Transfer private report did not pass.'
               outcome=1
             fi
-            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop; then
+            if ! atspi_logged general /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop; then
               echo 'Desktop accessibility navigation did not pass.'
               outcome=1
             fi
-            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --cleanup; then
+            if ! atspi_logged cleanup /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --cleanup; then
               echo 'Cleanup accessible actions or exact path clipboard did not pass.'
               outcome=1
             fi
-            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --live-browse; then
+            if ! atspi_logged live /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --live-browse; then
               echo 'Live Files accessible folder or exact path clipboard did not pass.'
               outcome=1
             fi
@@ -139,7 +149,7 @@ jobs:
               echo 'Organizer indexed impact counts, rule contributions, or stale comparison did not pass.'
               outcome=1
             fi
-            if ! /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --catalog; then
+            if ! atspi_logged catalog /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --catalog; then
               echo 'Catalog review, exact staged metadata index or accessible result did not pass.'
               outcome=1
             fi
