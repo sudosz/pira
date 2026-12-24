@@ -1091,14 +1091,31 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         click(wait(lambda: find("Files"), "return to filtered Files"))
         wait(lambda: find(clear_name) and find(f"{unclassified_count} of {len(indexed_files)} files"),
              "purpose filter persists across sections")
-        send_key("ctrl+f")
-        wait(lambda: (field if (field := find("Search indexed files")) and
-                      field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
-             "Ctrl+F focuses indexed purpose search")
+        wait(lambda: current("Files") and find("Search indexed files"), "active indexed Files before shortcut")
+        # Separate window focus from un-targeted XTEST input. A chained
+        # xdotool key can use the window stack and a different event path.
+        subprocess.run(["xdotool", "windowfocus", "--sync", xid], check=True, timeout=5)
+        focused = subprocess.check_output(["xdotool", "getwindowfocus"], text=True, timeout=5).strip()
+        actual_pid = subprocess.check_output(["xdotool", "getwindowpid", focused], text=True, timeout=5).strip()
+        assert int(focused) == int(xid) and int(actual_pid) == pid, "Wrong fixture focus"
+        field = find("Search indexed files")
+        focus_before = field.get_state_set().contains(Atspi.StateType.FOCUSED)
+        subprocess.run(["xdotool", "key", "--clearmodifiers", "ctrl+f"], check=True, timeout=5)
+        focus_reported = False
+        try:
+            wait(lambda: (field if (field := find("Search indexed files")) and
+                          field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+                 "Ctrl+F focuses indexed purpose search via un-targeted input")
+            focus_reported = True
+        except RuntimeError:
+            pass  # Diagnose actual typing independently; retain the focus assertion below.
         subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".rustup-other"],
                        check=True, timeout=5)
         wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select \u2066.rustup-other/unrelated\u2069"),
              "unrelated tool-looking path remains in Other")
+        print("Focus telemetry: fixture window verified; before=", focus_before,
+              "AT-SPI after=", focus_reported, "typed exact query passed", flush=True)
+        assert focus_reported, "Functional query passed, but AT-SPI FOCUSED was not reported"
         send_key("ctrl+a")
         subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".nvm/.git/config"],
                        check=True, timeout=5)
