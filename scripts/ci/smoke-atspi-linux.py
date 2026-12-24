@@ -908,6 +908,60 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
              "unclassified + protected indexed remainder without overlap")
         assert not find("Cache locations") and not find("Trash location"), "fixture invented native anchors"
         print("Purpose: exact developer/personal/other partition; same extension, different purpose; protected/lookalike paths not counted twice.")
+
+        # Verify all purpose rows stay aligned and inside the visible window,
+        # without changing any data or using the user's theme/session.
+        ids = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid),
+                              "--name", "^Pira$"], capture_output=True, text=True, check=True,
+                             timeout=5).stdout.split()
+        assert len(ids) == 1
+        xid = ids[0]
+        subprocess.run(["xdotool", "windowfocus", "--sync", xid], check=True, timeout=5)
+        def purpose_extent(name):
+            node = wait(lambda: find(name), name)
+            return node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        def show_purpose(width, height):
+            for _ in range(45):
+                rect = purpose_extent("Space by purpose")
+                if 95 <= rect.y <= 220:
+                    return
+                subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                str(width // 2 + 150), str(height // 2),
+                                "click", "5" if rect.y > 220 else "4"],
+                               check=True, timeout=5)
+                time.sleep(.18)
+            raise RuntimeError("Could not expose purpose panel title")
+        def purpose_theme(mode):
+            click(wait(lambda: find("Dark appearance" if mode == "dark" else "Light appearance"),
+                       "purpose theme"))
+            wait(lambda: json.loads((stage / "config/pira/appearance.json").read_text())
+                 .get("theme_mode") == mode, "actual purpose appearance")
+        import json
+        for width, height, layout in ((1160, 850, "wide"), (880, 550, "compact")):
+            subprocess.run(["xdotool", "windowsize", "--sync", xid, str(width), str(height)],
+                           check=True, timeout=5)
+            for mode in ("light", "dark"):
+                purpose_theme(mode)
+                show_purpose(width, height)
+                rows = [purpose_extent(name) for name in (
+                    "Developer artifacts", "Personal folders", "Other / unclassified")]
+                assert all(r.x >= 0 and r.width > 0 and r.height > 0
+                           and r.x + r.width <= width and 0 <= r.y
+                           and r.y + r.height <= height for r in rows)
+                ordered = sorted(rows, key=lambda r: r.y)
+                assert all(a.y + a.height <= b.y for a, b in zip(ordered, ordered[1:]))
+                if screenshots:
+                    subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                    str(width - 10), "10"], check=True, timeout=5)
+                    time.sleep(.25)
+                    subprocess.run(["import", "-window", xid,
+                                    str(screenshots / f"purpose-{layout}-{mode}.png")],
+                                   check=True, timeout=8)
+                print("Purpose visual:", layout, mode,
+                      [(r.x, r.y, r.width, r.height) for r in ordered], flush=True)
+        subprocess.run(["xdotool", "windowsize", "--sync", xid, "1160", "850"],
+                       check=True, timeout=5)
+        purpose_theme("light")
         click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
         wait(lambda: current("Cleanup"), "active Cleanup section")
 
