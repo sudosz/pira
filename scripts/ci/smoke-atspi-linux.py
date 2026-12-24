@@ -891,7 +891,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         # These are synthetic files only. The six exact planner matches
         # contribute once to Developer artifacts; installed toolchains are
         # separate home-location hints, not additional cleanup candidates.
-        # Lookalikes, metadata and protected browser/VCS/Trash scopes stay Other.
+        # Existing protected namespaces are measured separately; lookalikes and unmatched paths stay Other.
         indexed_files = [file for file in fixture.rglob("*") if file.is_file()]
         indexed_bytes = sum(file.stat().st_size for file in indexed_files)
         def purpose_matches(name, count, value):
@@ -903,17 +903,30 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: purpose_matches("Developer artifacts", 6, total),
              "six precise developer artifact hints in Overview")
         tool_bytes = sum((fixture / relative).stat().st_size for relative in (
-            ".rustup/toolchains/rustc", ".nvm/versions/node/node"))
-        wait(lambda: purpose_matches("Developer tool data", 2, tool_bytes),
-             "two installed developer-tool files with exact byte count and indexed share")
+            ".rustup/toolchains/rustc", ".nvm/versions/node/node", ".cargo/bin/cargo-fixture"))
+        wait(lambda: purpose_matches("Developer tool data", 3, tool_bytes),
+             "three developer-tool files with exact byte count and indexed share")
         personal_bytes = (fixture / "اسناد/report.png").stat().st_size
         wait(lambda: purpose_matches("Personal folders", 1, personal_bytes),
              "one exact localized Documents location; disabled Downloads must not classify HOME")
-        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 9,
-                                     indexed_bytes - total - personal_bytes - tool_bytes),
-             "unclassified + protected indexed remainder without tool-location lookalikes")
+        protected_groups = {
+            "Browser-named locations": (".config/google-chrome", "Library/Caches/com.apple.Safari"),
+            "Version control locations": (".git", ".nvm/.git"),
+            "Other protected locations": (".local/share/Trash", "relocated-data/Trash", ".ssh"),
+        }
+        protected_count = protected_bytes = 0
+        for group, prefixes in protected_groups.items():
+            group_files = [f for f in indexed_files if any(f.is_relative_to(fixture / prefix) for prefix in prefixes)]
+            group_bytes = sum(f.stat().st_size for f in group_files)
+            wait(lambda: purpose_matches(group, len(group_files), group_bytes),
+                 f"exact indexed protection partition: {group}")
+            protected_count += len(group_files)
+            protected_bytes += group_bytes
+        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 10 - protected_count,
+                                     indexed_bytes - total - personal_bytes - tool_bytes - protected_bytes),
+             "unclassified remainder excludes protected paths and tool-location lookalikes")
         assert not find("Cache locations") and not find("Trash location"), "fixture invented native anchors"
-        print("Purpose: exact artifact/tool-data/personal/other partition; protected and lookalike paths stay Other.")
+        print("Purpose: exact artifact/tool-data/personal/protected/other partition.")
 
         # Verify all purpose rows stay aligned and inside the visible window,
         # without changing any data or using the user's theme/session.
@@ -949,14 +962,30 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             for mode in ("light", "dark"):
                 purpose_theme(mode)
                 show_purpose(width, height)
-                rows = [purpose_extent(name) for name in (
-                    "Developer artifacts", "Developer tool data", "Personal folders",
-                    "Other / unclassified")]
+                names = ("Developer artifacts", "Developer tool data", "Personal folders",
+                         "Browser-named locations", "Version control locations",
+                         "Other protected locations", "Other / unclassified")
+                rows = [purpose_extent(name) for name in names]
                 assert all(r.x >= 0 and r.width > 0 and r.height > 0
-                           and r.x + r.width <= width and 0 <= r.y
-                           and r.y + r.height <= height for r in rows)
+                           and r.x + r.width <= width for r in rows)
                 ordered = sorted(rows, key=lambda r: r.y)
                 assert all(a.y + a.height <= b.y for a, b in zip(ordered, ordered[1:]))
+                # Seven rows do not all fit in the compact viewport at once.
+                # Scroll each offscreen group into view and verify its actual
+                # bounds rather than pretending the panel has no overflow.
+                for name in names:
+                    for _ in range(45):
+                        row = purpose_extent(name)
+                        if 65 <= row.y and row.y + row.height <= height - 40:
+                            break
+                        subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                        str(width // 2 + 150), str(height // 2),
+                                        "click", "5" if row.y + row.height > height - 40 else "4"],
+                                       check=True, timeout=5)
+                        time.sleep(.18)
+                    else:
+                        raise RuntimeError(f"Could not expose purpose row: {name}")
+                show_purpose(width, height)
                 if screenshots:
                     subprocess.run(["xdotool", "mousemove", "--window", xid,
                                     str(width - 10), "10"], check=True, timeout=5)
@@ -1607,6 +1636,8 @@ def main():
         for relative, value in (
             (".rustup/toolchains/rustc", b"synthetic rustup installation"),
             (".nvm/versions/node/node", b"synthetic nvm installation"),
+            (".cargo/bin/cargo-fixture", b"synthetic Cargo tool, not cache"),
+            (".ssh/synthetic-key", b"synthetic protected metadata only"),
             (".rustup-other/unrelated", b"not a rustup path"),
             (".nvm/.git/config", b"protected synthetic git configuration"),
         ):

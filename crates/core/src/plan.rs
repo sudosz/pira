@@ -533,6 +533,40 @@ fn is_home_trash_path(path: &Path) -> bool {
     false
 }
 
+// Presentation-only subdivision of the exact existing default cleanup guard.
+// This is lexical protection evidence, not verification of a browser profile,
+// repository ownership, or the contents of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ProtectedLocation {
+    BrowserNamed,
+    VersionControlNamed,
+    Other,
+}
+
+pub(crate) fn protected_location(path: &Path) -> Option<ProtectedLocation> {
+    if is_home_trash_path(path) {
+        return Some(ProtectedLocation::Other);
+    }
+    path.components().find_map(|part| {
+        let name = part.as_os_str();
+        if is_protected_review_scope(name) {
+            if name.to_str().is_some_and(|name| {
+                [".git", ".hg", ".svn"]
+                    .iter()
+                    .any(|known| name.eq_ignore_ascii_case(known))
+            }) {
+                Some(ProtectedLocation::VersionControlNamed)
+            } else {
+                Some(ProtectedLocation::Other)
+            }
+        } else if is_browser_scope(name) {
+            Some(ProtectedLocation::BrowserNamed)
+        } else {
+            None
+        }
+    })
+}
+
 /// Recognize protected namespaces on the path itself, without probing any files.
 pub(crate) fn is_protected_cleanup_path(path: &Path, inspect_firefox: bool) -> bool {
     is_home_trash_path(path)

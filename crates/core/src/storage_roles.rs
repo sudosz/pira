@@ -28,11 +28,14 @@ pub enum StorageRole {
     DeveloperArtifact,
     DeveloperDataLocation,
     PersonalFiles,
+    BrowserNamed,
+    VersionControlNamed,
+    OtherProtected,
     Other,
 }
 
 impl StorageRole {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::Trash,
         Self::SystemLocation,
         Self::AppLocation,
@@ -41,6 +44,9 @@ impl StorageRole {
         Self::DeveloperArtifact,
         Self::DeveloperDataLocation,
         Self::PersonalFiles,
+        Self::BrowserNamed,
+        Self::VersionControlNamed,
+        Self::OtherProtected,
         Self::Other,
     ];
 
@@ -49,7 +55,14 @@ impl StorageRole {
     }
 
     const fn is_location(self) -> bool {
-        !matches!(self, Self::DeveloperArtifact | Self::Other)
+        !matches!(
+            self,
+            Self::DeveloperArtifact
+                | Self::BrowserNamed
+                | Self::VersionControlNamed
+                | Self::OtherProtected
+                | Self::Other
+        )
     }
 }
 
@@ -269,14 +282,21 @@ impl RoleHint {
 
 fn classify_role(file: &Path, scope: &RoleScope, candidate: Option<CandidateKind>) -> RoleHint {
     let location = scope.location(file);
-    // Trash remains Trash, never a suggestion. Browser/key/recovery paths
-    // otherwise remain Other with explicit protection evidence, even if they
-    // happen to be under a generally recognized cache or personal location.
+    // Trash remains Trash, never a suggestion. Existing protected namespace
+    // evidence takes precedence over generic app/cache/personal locations.
     if location == Some(StorageRole::Trash) {
         return RoleHint::location(StorageRole::Trash);
     }
-    if plan::is_protected_cleanup_path(file, false) {
-        return RoleHint::other(Evidence::ProtectedScope);
+    if let Some(protection) = plan::protected_location(file) {
+        let role = match protection {
+            plan::ProtectedLocation::BrowserNamed => StorageRole::BrowserNamed,
+            plan::ProtectedLocation::VersionControlNamed => StorageRole::VersionControlNamed,
+            plan::ProtectedLocation::Other => StorageRole::OtherProtected,
+        };
+        return RoleHint {
+            role,
+            evidence: Evidence::ProtectedScope,
+        };
     }
     if let Some(
         role @ (StorageRole::SystemLocation
@@ -568,6 +588,7 @@ mod tests {
         assert_eq!(summary.total(DeveloperArtifact).logical_bytes, 0);
         assert_eq!(summary.hints[2].evidence, Evidence::NoEvidence);
         assert_eq!(summary.hints[3].evidence, Evidence::ProtectedScope);
+        assert_eq!(summary.hints[3].role, VersionControlNamed);
         assert_eq!(serde_json::to_vec(&cleanup).unwrap(), plan_before);
         assert_eq!(serde_json::to_vec(&scan).unwrap(), scan_before);
     }
@@ -620,13 +641,13 @@ mod tests {
             (
                 "home/.cache/google-chrome/Default/__pycache__/module.cpython-312.pyc",
                 17,
-                Other,
+                BrowserNamed,
                 Evidence::ProtectedScope,
             ),
             (
                 "home/.local/share/.git/__pycache__/module.cpython-312.pyc",
                 19,
-                Other,
+                VersionControlNamed,
                 Evidence::ProtectedScope,
             ),
             (
@@ -727,6 +748,54 @@ mod tests {
         );
         let exact = synthetic(&root, &[("home/Documents", 67)]);
         assert_eq!(role_summary(&exact, &scope).unwrap().hints[0].role, Other);
+    }
+
+    #[test]
+    fn protected_namespace_partition_is_exact_and_keeps_cleanup_plan_unchanged() {
+        use StorageRole::*;
+        let root = fixture_root();
+        let scope = RoleScope::new(vec![anchor(&root, "home", PersonalFiles)]).unwrap();
+        let cases = [
+            ("home/.config/google-chrome/Default/History", BrowserNamed),
+            (
+                "home/AppData/Local/Google/Chrome/User Data/Preferences",
+                BrowserNamed,
+            ),
+            ("home/Library/Caches/com.apple.Safari/cache", BrowserNamed),
+            ("home/.git/objects/pack", VersionControlNamed),
+            ("home/.hg/store/data", VersionControlNamed),
+            ("home/.SVN/wc.db", VersionControlNamed),
+            ("home/.ssh/id_key", OtherProtected),
+            ("home/.gnupg/private-key", OtherProtected),
+            ("home/.local/share/Trash/files/document", OtherProtected),
+            ("home/$Recycle.Bin/document", OtherProtected),
+            ("home/.git/google-chrome/record", VersionControlNamed),
+            ("home/google-chrome/.git/record", BrowserNamed),
+            ("home/chromebook/photos.jpg", PersonalFiles),
+            ("home/.github/workflows/ci.yml", PersonalFiles),
+            ("home/photos/trash.txt", PersonalFiles),
+        ];
+        let entries: Vec<_> = cases.iter().map(|(name, _)| (*name, 1)).collect();
+        let scan = synthetic(&root, &entries);
+        let (summary, actual_plan) = role_summary_and_plan(&scan, &scope).unwrap();
+        partition(&summary, &scan);
+        for ((name, role), hint) in cases.iter().zip(&summary.hints) {
+            assert_eq!(hint.role, *role, "{name}");
+            assert_eq!(
+                hint.evidence == Evidence::ProtectedScope,
+                plan::is_protected_cleanup_path(&root.join(name), false),
+                "{name}"
+            );
+        }
+        assert_eq!(summary.total(BrowserNamed).files, 4);
+        assert_eq!(summary.total(VersionControlNamed).files, 4);
+        assert_eq!(summary.total(OtherProtected).files, 4);
+        assert_eq!(summary.total(PersonalFiles).files, 3);
+        assert_eq!(summary.total(Other).files, 0);
+        assert_eq!(
+            serde_json::to_vec(&actual_plan).unwrap(),
+            serde_json::to_vec(&plan::propose(&scan)).unwrap()
+        );
     }
 
     #[test]
@@ -863,6 +932,9 @@ mod tests {
             StorageRole::DeveloperDataLocation,
             StorageRole::SystemLocation,
             StorageRole::PersonalFiles,
+            StorageRole::BrowserNamed,
+            StorageRole::VersionControlNamed,
+            StorageRole::OtherProtected,
         ] {
             assert!(!summary.applicable(unclassified));
             assert_eq!(summary.share(unclassified), None);

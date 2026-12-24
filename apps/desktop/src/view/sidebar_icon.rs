@@ -283,6 +283,24 @@ pub(super) fn purpose(role: pira_core::storage_roles::StorageRole, color: u32) -
                     );
                     line(&mut pen, &[(1.5, 7.5), (14.5, 7.5)]);
                 }
+                BrowserNamed => {
+                    rectangle(&mut pen, 1.5, 2.75, 13., 10.5);
+                    line(&mut pen, &[(1.5, 6.), (14.5, 6.)]);
+                    line(&mut pen, &[(4., 4.5), (4.25, 4.5)]);
+                    line(&mut pen, &[(6.5, 4.5), (6.75, 4.5)]);
+                }
+                VersionControlNamed => {
+                    rectangle(&mut pen, 2.5, 2., 3., 3.);
+                    rectangle(&mut pen, 2.5, 11., 3., 3.);
+                    rectangle(&mut pen, 10.5, 2., 3., 3.);
+                    line(&mut pen, &[(4., 5.), (4., 11.)]);
+                    line(&mut pen, &[(12., 5.), (12., 8.), (4., 8.)]);
+                }
+                OtherProtected => {
+                    rectangle(&mut pen, 3., 7., 10., 7.);
+                    line(&mut pen, &[(5., 7.), (5., 2.5), (11., 2.5), (11., 7.)]);
+                    line(&mut pen, &[(8., 10.), (8., 11.5)]);
+                }
                 Other => {
                     rectangle(&mut pen, 2.25, 2.25, 11.5, 11.5);
                     pen.move_to(at(6., 6.25));

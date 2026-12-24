@@ -31,7 +31,7 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
     };
     let mut rows = div().flex().flex_col().gap_1();
     let subtitle = label(
-        "Where indexed files belong, based on location and artifact hints.",
+        "Location and artifact hints, not verified file ownership.",
         p.dim,
     );
     for (index, row) in summary.rows.iter().enumerate() {
@@ -165,7 +165,7 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
         .child(div().h(px(1.)).bg(rgb(p.border)))
         .child(rows)
         .child(label(
-            "Other includes protected or unclassified files. Sizes are logical, not necessarily reclaimable.",
+            "Protected locations are based on known names; Other has no matching role. Sizes are logical, not reclaimable-space estimates.",
             p.dim,
         ));
     match summary.origin {

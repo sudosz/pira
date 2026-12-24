@@ -107,6 +107,8 @@ fn native_user_anchors() -> Vec<Anchor> {
 
     #[cfg(target_os = "linux")]
     add_developer_anchors(&mut anchors, home.as_deref());
+    #[cfg(not(target_os = "linux"))]
+    add_cargo_home(&mut anchors, home.as_deref());
     anchors
 }
 
@@ -138,9 +140,22 @@ fn select_user_anchors(
     }
 }
 
+// The documented default Cargo home may contain installed binaries, settings,
+// credentials and downloaded sources. It is tool data, not disposable cache.
+// https://doc.rust-lang.org/cargo/guide/cargo-home.html
+fn add_cargo_home(anchors: &mut Vec<Anchor>, home: Option<&std::path::Path>) {
+    if let Some(home) = home.filter(|path| path.is_absolute() && path.file_name().is_some()) {
+        anchors.push(Anchor {
+            path: home.join(".cargo"),
+            role: StorageRole::DeveloperDataLocation,
+        });
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn add_developer_anchors(anchors: &mut Vec<Anchor>, home: Option<&std::path::Path>) {
     use StorageRole::DeveloperDataLocation;
+    add_cargo_home(anchors, home);
     // The location hint covers installed toolchains and tool data, not just
     // disposable build output. Exact home-descendant anchors only.
     if let Some(home) = home.filter(|path| path.is_absolute() && path.file_name().is_some()) {
@@ -263,6 +278,9 @@ pub(crate) fn role_name(role: StorageRole) -> &'static str {
         DeveloperArtifact => "Developer artifacts",
         DeveloperDataLocation => "Developer tool data",
         PersonalFiles => "Personal folders",
+        BrowserNamed => "Browser-named locations",
+        VersionControlNamed => "Version control locations",
+        OtherProtected => "Other protected locations",
         Other => "Other / unclassified",
     }
 }
@@ -423,7 +441,9 @@ mod tests {
         assert_eq!(account_summary.total(Trash).logical_bytes, 2);
         assert_eq!(account_summary.hints[2].role, Other);
         assert_eq!(account_summary.hints[3].evidence, Evidence::ProtectedScope);
+        assert_eq!(account_summary.hints[3].role, VersionControlNamed);
         assert_eq!(account_summary.hints[6].evidence, Evidence::ProtectedScope);
+        assert_eq!(account_summary.hints[6].role, BrowserNamed);
         assert_eq!(account_summary.hints[8].role, Other);
         assert_eq!(account_summary.hints[9].role, Other);
         assert_eq!(account_summary.hints[10].role, Other);
@@ -440,6 +460,27 @@ mod tests {
         );
         assert!(unknown.is_empty());
         assert_eq!(origin, ScopeOrigin::AccountHomeUnavailable);
+    }
+
+    #[test]
+    fn cargo_home_is_only_an_explicit_home_relative_tool_location() {
+        #[cfg(unix)]
+        let home = std::path::Path::new("/fixture/account");
+        #[cfg(windows)]
+        let home = std::path::Path::new(r"C:\fixture\account");
+        let mut anchors = Vec::new();
+        add_cargo_home(&mut anchors, None);
+        assert!(anchors.is_empty());
+        add_cargo_home(&mut anchors, Some(std::path::Path::new("relative")));
+        assert!(anchors.is_empty());
+        add_cargo_home(&mut anchors, Some(home));
+        assert_eq!(
+            anchors,
+            vec![Anchor {
+                path: home.join(".cargo"),
+                role: StorageRole::DeveloperDataLocation
+            }]
+        );
     }
 
     #[test]
