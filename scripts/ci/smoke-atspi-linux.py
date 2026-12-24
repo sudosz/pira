@@ -31,7 +31,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False):
+          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -308,6 +308,30 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if compare_summary:
+        wait(lambda: find("Rescan"), "completed first synthetic scan")
+        click(wait(lambda: find("Compare"), "Compare section"))
+        wait(lambda: current("Compare"), "active Compare section")
+        click(wait(lambda: find("Choose second folder"), "second folder picker"))
+        expected_labels = (
+            "Only first: 1 path; 3 B", "Only second: 1 path; 2 B",
+            "Different size: 1 path; 1 B / 4 B",
+            "Same size · unverified: 1 path; 3 B / 3 B",
+        )
+        for name in expected_labels:
+            wait(lambda name=name: find(name), name)
+        wait(lambda: find("Sort by RELATIVE PATH: ascending"), "actual comparison rows")
+        click(wait(lambda: find("Sort by STATUS: not sorted"), "status sort"))
+        wait(lambda: find("Sort by STATUS: ascending"), "status sort applied")
+        for name in expected_labels:
+            wait(lambda name=name: find(name), "unchanged " + name)
+        # The second path is selected only by the strict private portal shim.
+        import json
+        assert [json.loads(line) for line in (stage / "picks.jsonl").read_text().splitlines()] == [
+            ["Select the folder to compare", "compare-second"]]
+        print("Compare metadata summary: four exact counts and per-side bytes; unverified equal-size group; sort preserves summary.")
+        return
 
     if visual_audit:
         # Exact private process only; never capture the user's active window.
@@ -1064,12 +1088,13 @@ def main():
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--catalog", action="store_true")
+    parser.add_argument("--compare-summary", action="store_true")
     parser.add_argument("--visual-audit", action="store_true", help="capture every available synthetic section in two layouts")
     parser.add_argument("--live-browse", action="store_true")
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary)) > 1:
         parser.error("Choose only one specialized smoke scenario")
     if args.visual_audit and args.screenshots is None:
         parser.error("--visual-audit requires an unused --screenshots directory")
@@ -1088,6 +1113,8 @@ def main():
             scenarios = ("--cleanup",)
         elif args.catalog:
             scenarios = ("--catalog",)
+        elif args.compare_summary:
+            scenarios = ("--compare-summary",)
         elif args.visual_audit:
             scenarios = ("--visual-audit",)
         else:
@@ -1135,9 +1162,9 @@ def main():
     prefs = stage / "config/pira"
     prefs.mkdir(mode=0o700)
     (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
-    fixture = (stage / "fixtures" / ("catalog" if args.catalog else "browse")
-               if args.live_browse or args.catalog else stage / "fixture")
-    fixture.mkdir(parents=args.live_browse or args.catalog, mode=0o700)
+    fixture = (stage / "fixtures" / ("compare-first" if args.compare_summary else "catalog" if args.catalog else "browse")
+               if args.live_browse or args.catalog or args.compare_summary else stage / "fixture")
+    fixture.mkdir(parents=args.live_browse or args.catalog or args.compare_summary, mode=0o700)
     if args.catalog:
         (stage / "fixtures" / "catalog-store").mkdir(mode=0o700)
         rule_store = prefs / "category-rules"
@@ -1182,6 +1209,15 @@ def main():
                 file = fixture / project / relative
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"synthetic Vite marker or artifact")
+    elif args.compare_summary:
+        second = stage / "fixtures/compare-second"
+        second.mkdir(mode=0o700)
+        for root, name, value in (
+            (fixture, "first.txt", b"abc"), (second, "second.txt", b"xy"),
+            (fixture, "different.txt", b"a"), (second, "different.txt", b"abcd"),
+            (fixture, "same.txt", b"abc"), (second, "same.txt", b"XYZ"),
+        ):
+            (root / name).write_bytes(value)
     elif args.visual_audit:
         for name, size in (("Projects/notes.txt", 8192), ("Projects/گزارش.pdf", 262144),
                            ("Media/sample.mp4", 2 * 1024 * 1024), ("Media/photo.png", 32768),
@@ -1203,6 +1239,13 @@ def main():
             os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
             observed_atimes[path] = path.stat().st_atime_ns
 
+    if args.compare_summary:
+        # Both folders are read structurally only; assert their content atimes after UI.
+        for root in (fixture, stage / "fixtures/compare-second"):
+            for path in root.iterdir():
+                os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
+                observed_atimes[path] = path.stat().st_atime_ns
+
     # Org setting is set only on the private session bus selected above.
     subprocess.run(["gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
                     "/org/a11y/bus", "--method", "org.freedesktop.DBus.Properties.Set",
@@ -1210,11 +1253,11 @@ def main():
     if args.screenshots is not None:
         args.screenshots.mkdir(mode=0o700)
     with ExitStack() as portal_scope:
-        if args.live_browse or args.catalog:
+        if args.live_browse or args.catalog or args.compare_summary:
             portal_log = portal_scope.enter_context((stage / "portal.log").open("w+"))
             portal = subprocess.Popen(
                 [sys.executable, str(Path(__file__).with_name("smoke-transfer-verify-linux.py")),
-                 "--portal", str(stage), "catalog" if args.catalog else "live-browse"],
+                 "--portal", str(stage), "compare-summary" if args.compare_summary else "catalog" if args.catalog else "live-browse"],
                 stdout=portal_log, stderr=subprocess.STDOUT,
             )
 
@@ -1243,11 +1286,15 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit)
+                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
+                if args.compare_summary:
+                    second = stage / "fixtures/compare-second"
+                    assert {path.name: path.read_bytes() for path in second.iterdir()} == {
+                        "second.txt": b"xy", "different.txt": b"abcd", "same.txt": b"XYZ"}
             except Exception:
                 print((stage / "application.log").read_text(errors="replace")[-2000:], file=sys.stderr)
                 print("Synthetic theme state:", (prefs / "appearance.json").read_text(), file=sys.stderr)

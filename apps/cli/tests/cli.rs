@@ -531,11 +531,29 @@ fn cli_compare_reports_metadata_without_touching_either_folder() {
             .unwrap();
         assert_eq!(row["difference"], expected);
     }
+    let summary = json(run(&["compare", path(&left), path(&right), "--summary"]));
+    assert_eq!(
+        summary,
+        serde_json::json!({
+            "first_only": {"paths":1,"first_bytes":1,"second_bytes":0},
+            "second_only": {"paths":1,"first_bytes":0,"second_bytes":1},
+            "different_size": {"paths":1,"first_bytes":1,"second_bytes":2},
+            "same_size_unverified": {"paths":1,"first_bytes":1,"second_bytes":1},
+        })
+    );
     assert_eq!(fs::read(left.join("equal-size.txt")).unwrap(), b"a");
     assert_eq!(fs::read(right.join("equal-size.txt")).unwrap(), b"b");
     let failed = run(&["compare", path(&left), path(&area.path().join("missing"))]);
     assert!(!failed.status.success());
     assert!(failed.stdout.is_empty());
+    let failed_summary = run(&[
+        "compare",
+        path(&left),
+        path(&area.path().join("missing")),
+        "--summary",
+    ]);
+    assert!(!failed_summary.status.success());
+    assert!(failed_summary.stdout.is_empty());
 }
 
 #[test]

@@ -112,6 +112,10 @@ jobs:
               echo 'Desktop accessibility navigation did not pass.'
               outcome=1
             fi
+            if ! atspi_logged compare /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --compare-summary; then
+              echo 'Native comparison summary did not pass.'
+              outcome=1
+            fi
             if ! atspi_logged cleanup /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --cleanup; then
               echo 'Cleanup accessible actions or exact path clipboard did not pass.'
               outcome=1

@@ -4096,13 +4096,87 @@ fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
         )
 }
 
-fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<Workspace>) -> Div {
+fn compare_summary(summary: &pira_core::compare::Summary, p: Palette) -> Div {
+    let group =
+        |id, name: &'static str, stats: &pira_core::compare::GroupSummary, detail: String| {
+            div()
+                .id(id)
+                .role(gpui::Role::Group)
+                .aria_label(format!(
+                    "{name}: {} {}; {detail}",
+                    stats.paths,
+                    if stats.paths == 1 { "path" } else { "paths" }
+                ))
+                .flex_1()
+                .min_w(px(128.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(rgb(p.border))
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(caption(name, p))
+                .child(
+                    div()
+                        .text_size(px(21.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .font_features(typography::tabular())
+                        .child(stats.paths.to_string()),
+                )
+                .child(label(detail, p.muted).text_size(px(12.)))
+        };
+    let pair = |stats: &pira_core::compare::GroupSummary| {
+        format!(
+            "{} / {}",
+            human_bytes(stats.first_bytes),
+            human_bytes(stats.second_bytes)
+        )
+    };
+    div()
+        .flex()
+        .flex_wrap()
+        .gap_2()
+        .child(group(
+            "compare-first-only",
+            "Only first",
+            &summary.first_only,
+            human_bytes(summary.first_only.first_bytes),
+        ))
+        .child(group(
+            "compare-second-only",
+            "Only second",
+            &summary.second_only,
+            human_bytes(summary.second_only.second_bytes),
+        ))
+        .child(group(
+            "compare-different-size",
+            "Different size",
+            &summary.different_size,
+            pair(&summary.different_size),
+        ))
+        .child(group(
+            "compare-same-size",
+            "Same size · unverified",
+            &summary.same_size_unverified,
+            pair(&summary.same_size_unverified),
+        ))
+}
+
+fn compare_results(
+    this: &Workspace,
+    report: &pira_core::compare::Report,
+    p: Palette,
+    cx: &mut Context<Workspace>,
+) -> Div {
+    let count = report.entries.len();
     let base = panel(p)
         .child(heading(format!("{count} file paths"), p))
         .child(label(
-            "Metadata only. Equal size does not prove equal contents.",
+            "Metadata only · Logical bytes, first / second. Equal size does not prove equal contents.",
             p.muted,
-        ));
+        ))
+        .child(compare_summary(&report.summary, p));
     if count == 0 {
         return base.child(label("Neither folder contains comparable files.", p.dim));
     }
@@ -4114,7 +4188,7 @@ fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<
             .filter_map(|i| {
                 this.compare_order
                     .visible_index(i)
-                    .and_then(|index| rows.get(index))
+                    .and_then(|index| rows.entries.get(index))
             })
             .map(|row| compare_row(row, p))
             .collect()
@@ -4123,7 +4197,7 @@ fn compare_results(this: &Workspace, count: usize, p: Palette, cx: &mut Context<
         .track_scroll(&this.compare_scroll)
         .flex_1()
         .w_full();
-    base.h(px(360.))
+    base.h(px(460.))
         .child(sort_header(
             &[
                 (CompareColumn::Path, "RELATIVE PATH", None, false),
@@ -5134,7 +5208,7 @@ impl Render for Workspace {
                     );
                 }
                 if let Some(rows) = &self.comparison {
-                    body = body.child(compare_results(self, rows.len(), p, cx));
+                    body = body.child(compare_results(self, rows, p, cx));
                 } else if self.root.is_none() {
                     body = body.child(start_routes::scan_card(self.page, scan_idle, p, cx));
                 }

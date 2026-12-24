@@ -347,7 +347,13 @@ enum Command {
     /// Compare two existing regular files by content without copying or writing.
     VerifyFiles { left: PathBuf, right: PathBuf },
     /// Compare directory inventories without writing either side.
-    Compare { left: PathBuf, right: PathBuf },
+    Compare {
+        left: PathBuf,
+        right: PathBuf,
+        /// Return logical-byte totals and counts by comparison status, without paths.
+        #[arg(long)]
+        summary: bool,
+    },
     /// Preview or copy missing top-level local files (Linux only).
     Sync {
         source: PathBuf,
@@ -1209,8 +1215,17 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             let b: Snapshot = serde_json::from_reader(fs::File::open(after)?)?;
             serde_json::to_value(snapshot::diff(&a, &b)?)?
         }
-        Command::Compare { left, right } => {
-            serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
+        Command::Compare {
+            left,
+            right,
+            summary,
+        } => {
+            if summary {
+                let report = compare::report(&left, &right, &cancel)?;
+                serde_json::to_value(report.summary)?
+            } else {
+                serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
+            }
         }
         Command::Sync {
             source,

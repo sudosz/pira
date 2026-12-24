@@ -308,7 +308,7 @@ pub struct Workspace {
     pub duplicate_review: crate::duplicate_review::State,
     pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
-    pub comparison: Option<Arc<Vec<compare::Entry>>>,
+    pub comparison: Option<Arc<compare::Report>>,
     pub file_order: TableOrder<FileColumn>,
     pub file_sort_focus: [FocusHandle; 4],
     pub file_query: Entity<SearchInput>,
@@ -1343,7 +1343,7 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         let job_cancel = cancel.clone();
-        let job = cx.background_spawn(async move { compare::compare(&left, &right, &job_cancel) });
+        let job = cx.background_spawn(async move { compare::report(&left, &right, &job_cancel) });
         cx.spawn(async move |this, cx| {
             let result = job.await;
             let _ = this.update(cx, |this, cx| {
@@ -1352,10 +1352,12 @@ impl Workspace {
                     this.message = "Comparison cancelled.".into();
                 } else {
                     match result {
-                        Ok(entries) => {
-                            this.message =
-                                format!("Compared {} file paths · no changes made", entries.len());
-                            this.comparison = Some(Arc::new(entries));
+                        Ok(report) => {
+                            this.message = format!(
+                                "Compared {} file paths · no changes made",
+                                report.entries.len()
+                            );
+                            this.comparison = Some(Arc::new(report));
                         }
                         Err(error) => this.message = format!("Comparison failed: {error}"),
                     }
@@ -1604,7 +1606,7 @@ impl Workspace {
         let Some(comparison) = self.comparison.clone() else {
             return;
         };
-        if self.compare_order.pending || comparison.is_empty() {
+        if self.compare_order.pending || comparison.entries.is_empty() {
             return;
         }
         let initial = if column == CompareColumn::Sizes {
@@ -1615,10 +1617,9 @@ impl Workspace {
         let direction = self.compare_order.next_direction(column, initial);
         self.compare_order.pending = true;
         let rows = comparison.clone();
-        let job =
-            cx.background_spawn(
-                async move { table_order::sort_comparison(&rows, column, direction) },
-            );
+        let job = cx.background_spawn(async move {
+            table_order::sort_comparison(&rows.entries, column, direction)
+        });
         cx.spawn(async move |weak, cx| {
             let indices = job.await;
             let _ = weak.update(cx, |this, cx| {
