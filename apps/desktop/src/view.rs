@@ -64,6 +64,7 @@ gpui::actions!(
         PreviousControl,
         CloseFileDetails,
         FocusFileSearch,
+        ActivateTableSort,
         GoToParentFolder,
         GoBackInFiles,
         GoForwardInFiles,
@@ -124,6 +125,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new(parent, GoToParentFolder, browsing),
         KeyBinding::new(parent, GoToParentChart, Some("PiraOverview")),
         KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
+        KeyBinding::new("enter", ActivateTableSort, Some("PiraSortHeader")),
+        KeyBinding::new("space", ActivateTableSort, Some("PiraSortHeader")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
         KeyBinding::new("escape", CloseFileDetails, Some("Pira && FileDetails")),
@@ -4023,6 +4026,7 @@ fn sort_header<C: Copy + Eq + 'static>(
             .role(gpui::Role::Button)
             .aria_label(format!("Sort by {title}: {state}"))
             .track_focus(&focus)
+            .key_context("PiraSortHeader")
             .tab_index(0)
             .border_1()
             .border_color(transparent_black())
@@ -4048,16 +4052,10 @@ fn sort_header<C: Copy + Eq + 'static>(
                 window.focus(&click_focus, cx);
                 change_sort(workspace, column, cx);
             }))
-            .on_key_down(
-                cx.listener(move |workspace, event: &gpui::KeyDownEvent, _, cx| {
-                    if event.keystroke.modifiers.number_of_modifiers() == 0
-                        && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                    {
-                        change_sort(workspace, column, cx);
-                        cx.stop_propagation();
-                    }
-                }),
-            )
+            .on_action(cx.listener(move |workspace, _: &ActivateTableSort, _, cx| {
+                change_sort(workspace, column, cx);
+                cx.stop_propagation();
+            }))
             .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
                 let _ = entity.update(app, |workspace, cx| {
                     window.focus(&a11y_focus, cx);

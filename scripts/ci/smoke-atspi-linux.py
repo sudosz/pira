@@ -810,10 +810,21 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     sort_button = wait(lambda: find("Sort by LOGICAL SIZE: descending"), "named descending size header")
     assert sort_button.get_role() == Atspi.Role.PUSH_BUTTON
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "initial largest-first rows")
+    # Activate the private X11 window before using AT-SPI; an inactive
+    # window intentionally does not expose its internal focus as OS focus.
+    sort_windows = subprocess.check_output(["xdotool", "search", "--all", "--onlyvisible",
+                                            "--pid", str(pid), "--name", "^Pira$"], text=True).split()
+    assert len(sort_windows) == 1
+    subprocess.run(["xdotool", "windowfocus", "--sync", sort_windows[0]], check=True, timeout=5)
+
+    def focused_sort(label):
+        node = find(label)
+        return node if node and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None
+
     click(sort_button)
-    ascending = wait(lambda: find("Sort by LOGICAL SIZE: ascending"), "ascending sort after AT-SPI action")
+    wait(lambda: find("Sort by LOGICAL SIZE: ascending"), "ascending sort after AT-SPI action")
     wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "actual smallest-first rows")
-    assert ascending.get_state_set().contains(Atspi.StateType.FOCUSED), "Sort lost keyboard focus"
+    wait(lambda: focused_sort("Sort by LOGICAL SIZE: ascending"), "ascending header retains keyboard focus")
     send_key("Return")
     wait(lambda: find("Sort by LOGICAL SIZE: descending"), "descending sort from keyboard")
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "actual largest-first rows")
@@ -823,6 +834,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "newest-first indexed rows")
     wait(lambda: find("Indexed modified time: 2001-09-09 01:46 UTC"), "exact earlier indexed time")
     wait(lambda: find("Indexed modified time: 2023-11-14 22:13 UTC"), "exact later indexed time")
+    wait(lambda: focused_sort("Sort by MODIFIED: descending"), "modified header retains keyboard focus")
     send_key("Return")
     wait(lambda: find("Sort by MODIFIED: ascending"), "oldest-first state")
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "oldest-first indexed rows")
