@@ -321,6 +321,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         )
         for name in expected_labels:
             wait(lambda name=name: find(name), name)
+        wait(lambda: find("Regular files only · Links skipped: 1 first / 1 second. Nested filesystems are not traversed."),
+             "named exact comparison-link scope")
         wait(lambda: find("Sort by RELATIVE PATH: ascending"), "actual comparison rows")
         click(wait(lambda: find("Sort by STATUS: not sorted"), "status sort"))
         wait(lambda: find("Sort by STATUS: ascending"), "status sort applied")
@@ -1317,6 +1319,9 @@ def main():
             (fixture, "same.txt", b"abc"), (second, "same.txt", b"XYZ"),
         ):
             (root / name).write_bytes(value)
+        (fixture / "first-link").symlink_to("first.txt")
+        (second / "second-link").symlink_to("same.txt")
+        (fixture / "empty-first").mkdir()
     elif args.visual_audit:
         for name, size in (("Projects/notes.txt", 8192), ("Projects/گزارش.pdf", 262144),
                            ("Media/sample.mp4", 2 * 1024 * 1024), ("Media/photo.png", 32768),
@@ -1342,6 +1347,8 @@ def main():
         # Both folders are read structurally only; assert their content atimes after UI.
         for root in (fixture, stage / "fixtures/compare-second"):
             for path in root.iterdir():
+                if path.is_symlink() or not path.is_file():
+                    continue
                 os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
                 observed_atimes[path] = path.stat().st_atime_ns
 
@@ -1392,8 +1399,12 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
                     die("Accessibility actions changed the synthetic source fixture")
                 if args.compare_summary:
                     second = stage / "fixtures/compare-second"
-                    assert {path.name: path.read_bytes() for path in second.iterdir()} == {
+                    assert {path.name: path.read_bytes() for path in second.iterdir()
+                            if not path.is_symlink()} == {
                         "second.txt": b"xy", "different.txt": b"abcd", "same.txt": b"XYZ"}
+                    assert (fixture / "first-link").is_symlink() and os.readlink(fixture / "first-link") == "first.txt"
+                    assert (second / "second-link").is_symlink() and os.readlink(second / "second-link") == "same.txt"
+                    assert (fixture / "empty-first").is_dir() and not list((fixture / "empty-first").iterdir())
             except Exception:
                 print((stage / "application.log").read_text(errors="replace")[-2000:], file=sys.stderr)
                 print("Synthetic theme state:", (prefs / "appearance.json").read_text(), file=sys.stderr)

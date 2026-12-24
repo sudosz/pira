@@ -5309,6 +5309,17 @@ impl Render for Workspace {
                     );
                 }
                 if let Some(rows) = &self.comparison {
+                    let scope = &rows.scope;
+                    let scope_label = format!(
+                        "Regular files only · Links skipped: {} first / {} second. Nested filesystems are not traversed.",
+                        scope.first.skipped_links, scope.second.skipped_links
+                    );
+                    body = body.child(
+                        label(scope_label.clone(), p.muted)
+                            .id("compare-scope")
+                            .role(Role::Status)
+                            .aria_label(scope_label),
+                    );
                     body = body.child(compare_results(self, rows, p, cx));
                 } else if self.root.is_none() {
                     body = body.child(start_routes::scan_card(self.page, scan_idle, p, cx));
