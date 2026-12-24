@@ -5060,7 +5060,11 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
-                    body = body.child(storage_purpose::render(self.storage_purpose.as_ref(), p));
+                    body = body.child(storage_purpose::render(
+                        self.storage_purpose.as_ref(),
+                        p,
+                        viewport.width < px(990.),
+                    ));
                     if let Some(folders) = &self.folders {
                         body = body.child(size_distribution::render(self, folders, s, p, cx));
                     }

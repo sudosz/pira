@@ -175,3 +175,124 @@ pub(super) fn document(color: u32) -> impl IntoElement {
     .size(px(16.))
     .flex_none()
 }
+
+// Matching 16 px, round-stroked purpose glyphs. These are decorative; the
+// enclosing read-only row exposes the role name and exact byte count.
+pub(super) fn purpose(role: pira_core::storage_roles::StorageRole, color: u32) -> impl IntoElement {
+    use pira_core::storage_roles::StorageRole::*;
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let at = |x, y| point(bounds.origin.x + px(x), bounds.origin.y + px(y));
+            let mut pen =
+                PathBuilder::stroke(px(1.25)).with_style(PathStyle::Stroke(StrokeOptions {
+                    line_width: 1.25,
+                    line_cap: LineCap::Round,
+                    line_join: LineJoin::Round,
+                    ..Default::default()
+                }));
+            let line = |path: &mut PathBuilder, points: &[(f32, f32)]| {
+                if let Some((&(x, y), rest)) = points.split_first() {
+                    path.move_to(at(x, y));
+                    for &(x, y) in rest {
+                        path.line_to(at(x, y));
+                    }
+                }
+            };
+            let rectangle = |path: &mut PathBuilder, x: f32, y: f32, w: f32, h: f32| {
+                line(path, &[(x, y), (x + w, y), (x + w, y + h), (x, y + h)]);
+                path.close();
+            };
+            match role {
+                Trash => {
+                    line(&mut pen, &[(2., 4.5), (14., 4.5)]);
+                    line(
+                        &mut pen,
+                        &[(5.5, 4.5), (5.5, 2.25), (10.5, 2.25), (10.5, 4.5)],
+                    );
+                    line(
+                        &mut pen,
+                        &[(3.5, 6.5), (4.5, 13.5), (11.5, 13.5), (12.5, 6.5)],
+                    );
+                    line(&mut pen, &[(6.5, 7.), (6.75, 11.)]);
+                    line(&mut pen, &[(9.5, 7.), (9.25, 11.)]);
+                }
+                SystemLocation => {
+                    rectangle(&mut pen, 3.75, 3.75, 8.5, 8.5);
+                    rectangle(&mut pen, 6.25, 6.25, 3.5, 3.5);
+                    for y in [6., 10.] {
+                        line(&mut pen, &[(1.5, y), (3.75, y)]);
+                        line(&mut pen, &[(12.25, y), (14.5, y)]);
+                    }
+                    for x in [6., 10.] {
+                        line(&mut pen, &[(x, 1.5), (x, 3.75)]);
+                        line(&mut pen, &[(x, 12.25), (x, 14.5)]);
+                    }
+                }
+                AppLocation => {
+                    for (x, y) in [(2., 2.), (9., 2.), (2., 9.), (9., 9.)] {
+                        rectangle(&mut pen, x, y, 5., 5.);
+                    }
+                }
+                AppDataLocation => {
+                    pen.move_to(at(2.5, 4.));
+                    pen.curve_to(at(8., 1.6), at(5., 1.6));
+                    pen.curve_to(at(13.5, 4.), at(11., 1.6));
+                    pen.curve_to(at(8., 6.4), at(11., 6.4));
+                    pen.curve_to(at(2.5, 4.), at(5., 6.4));
+                    pen.move_to(at(2.5, 4.));
+                    pen.line_to(at(2.5, 12.));
+                    pen.curve_to(at(8., 14.4), at(5., 14.4));
+                    pen.curve_to(at(13.5, 12.), at(11., 14.4));
+                    pen.line_to(at(13.5, 4.));
+                    pen.move_to(at(2.5, 8.));
+                    pen.curve_to(at(8., 10.4), at(5., 10.4));
+                    pen.curve_to(at(13.5, 8.), at(11., 10.4));
+                }
+                CacheLocation => {
+                    line(
+                        &mut pen,
+                        &[(1.75, 5.5), (8., 2.), (14.25, 5.5), (8., 9.), (1.75, 5.5)],
+                    );
+                    line(&mut pen, &[(2.25, 9.), (8., 12.25), (13.75, 9.)]);
+                    line(&mut pen, &[(2.25, 12.), (8., 15.), (13.75, 12.)]);
+                }
+                DeveloperArtifact => {
+                    line(&mut pen, &[(5., 4.), (1.5, 8.), (5., 12.)]);
+                    line(&mut pen, &[(11., 4.), (14.5, 8.), (11., 12.)]);
+                    line(&mut pen, &[(9.5, 2.75), (6.5, 13.25)]);
+                }
+                PersonalFiles => {
+                    line(
+                        &mut pen,
+                        &[
+                            (1.5, 4.),
+                            (1.5, 13.5),
+                            (14.5, 13.5),
+                            (14.5, 5.5),
+                            (7.5, 5.5),
+                            (5.75, 3.),
+                            (2.5, 3.),
+                            (1.5, 4.),
+                        ],
+                    );
+                    line(&mut pen, &[(1.5, 7.5), (14.5, 7.5)]);
+                }
+                Other => {
+                    rectangle(&mut pen, 2.25, 2.25, 11.5, 11.5);
+                    pen.move_to(at(6., 6.25));
+                    pen.curve_to(at(8., 4.75), at(6.5, 4.75));
+                    pen.curve_to(at(10., 6.75), at(10., 4.75));
+                    pen.curve_to(at(8., 9.), at(10., 7.75));
+                    pen.line_to(at(8., 9.5));
+                    line(&mut pen, &[(8., 11.5), (8., 11.75)]);
+                }
+            }
+            if let Ok(path) = pen.build() {
+                window.paint_path(path, rgb(color));
+            }
+        },
+    )
+    .size(px(16.))
+    .flex_none()
+}
