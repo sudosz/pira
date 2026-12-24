@@ -50,7 +50,7 @@ impl StorageRole {
         Self::Other,
     ];
 
-    const fn index(self) -> usize {
+    pub const fn index(self) -> usize {
         self as usize
     }
 
@@ -354,6 +354,8 @@ pub struct RoleSummary {
     totals: [RoleTotal; StorageRole::ALL.len()],
     /// Exactly aligned to the existing `Scan::files` order for later read-only filtering.
     pub hints: Vec<RoleHint>,
+    /// Aligned to the exact plan returned with this summary, not a new eligibility policy.
+    pub candidate_roles: Vec<StorageRole>,
     applicable_locations: [bool; StorageRole::ALL.len()],
     pub logical_bytes: u64,
     pub saturated: bool,
@@ -448,17 +450,19 @@ pub fn role_summary_and_plan(
     let candidates: HashMap<_, _> = cleanup
         .candidates
         .iter()
-        .map(|candidate| (candidate.path.as_path(), candidate.kind))
+        .enumerate()
+        .map(|(index, candidate)| (candidate.path.as_path(), (index, candidate.kind)))
         .collect();
     let mut counts = [0usize; StorageRole::ALL.len()];
     let mut bytes = [0u128; StorageRole::ALL.len()];
     let mut hints = Vec::with_capacity(scan.files.len());
+    let mut candidate_roles = vec![StorageRole::Other; cleanup.candidates.len()];
     for entry in &scan.files {
-        let hint = classify_role(
-            &entry.path,
-            scope,
-            candidates.get(entry.path.as_path()).copied(),
-        );
+        let candidate = candidates.get(entry.path.as_path()).copied();
+        let hint = classify_role(&entry.path, scope, candidate.map(|(_, kind)| kind));
+        if let Some((index, _)) = candidate {
+            candidate_roles[index] = hint.role;
+        }
         counts[hint.role.index()] += 1;
         bytes[hint.role.index()] += u128::from(entry.bytes);
         hints.push(hint);
@@ -471,6 +475,7 @@ pub fn role_summary_and_plan(
     let summary = RoleSummary {
         totals,
         hints,
+        candidate_roles,
         applicable_locations: scope.locations_in_scope(&scan.root),
         logical_bytes: scan.logical_bytes,
         saturated,
@@ -730,8 +735,20 @@ mod tests {
             .map(|(path, bytes, _, _)| (*path, *bytes))
             .collect();
         let scan = synthetic(&root, &entries);
-        let summary = role_summary(&scan, &scope).unwrap();
+        let (summary, plan) = role_summary_and_plan(&scan, &scope).unwrap();
         partition(&summary, &scan);
+        assert_eq!(summary.candidate_roles.len(), plan.candidates.len());
+        for (candidate, role) in plan.candidates.iter().zip(&summary.candidate_roles) {
+            let index = scan
+                .files
+                .iter()
+                .position(|entry| entry.path == candidate.path)
+                .unwrap();
+            assert_eq!(*role, summary.hints[index].role);
+            assert!(!candidate.selected);
+        }
+        assert!(summary.candidate_roles.contains(&AppDataLocation));
+        assert!(summary.candidate_roles.contains(&DeveloperArtifact));
         for (hint, (path, _, role, evidence)) in summary.hints.iter().zip(cases) {
             assert_eq!(*hint, RoleHint { role, evidence }, "{path}");
         }

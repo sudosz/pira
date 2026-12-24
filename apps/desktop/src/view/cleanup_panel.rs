@@ -65,7 +65,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         return empty("Choose a folder to look for cleanup suggestions.", p);
     };
     let plan = &review.plan;
-    let group = &review.groups[review.selected];
+    let group = review.active_group();
     let identity = review.summary_identity();
     let feedback = "Summary copied without paths.";
     let mut card = panel(p)
@@ -232,24 +232,58 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                     );
                 Some(row)
             });
-    card = card
-        .child(label(
-            "Share of all suggested logical bytes · Not a reclaim estimate",
-            p.muted,
-        ))
-        .child(div().flex().flex_col().gap_1().children(rows))
-        .child(
-            label(
-                format!(
-                    "Viewing {} · {} of {} · largest first",
-                    FILTERS[review.selected],
-                    group.rows.len(),
-                    group.count,
-                ),
-                p.text,
-            )
+    if let Some(role) = review.purpose_filter {
+        let action = div()
+            .id("clear-cleanup-purpose")
+            .aria_label("Clear cleanup purpose filter")
+            .rounded(px(6.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .px_2()
+            .py_1()
+            .hover(move |s| s.bg(rgb(p.active)))
+            .focus_visible(move |s| s.border_color(rgb(p.focus)))
+            .child(label("Show all suggestions", p.text));
+        card = card.child(div().flex().flex_wrap().items_center().justify_between().gap_2()
+             .child(label(format!("Purpose: {}", crate::storage_purpose::role_name(role)), p.text)
+                .id("cleanup-purpose-caption")
+                .role(Role::Group)
+                .aria_label(format!("Purpose: {}", crate::storage_purpose::role_name(role)))
+                .font_weight(FontWeight::MEDIUM))
+            .child(super::size_distribution::activate(action, &this.cleanup_purpose_clear_focus,
+                |this, window, cx| {
+                    if this.page == Page::Cleanup && !this.modal_open() && this.cancel.is_none()
+                        && let Some(review) = &mut this.cleanup {
+                        review.clear_purpose();
+                        window.focus(&this.cleanup_group_focus[0], cx);
+                        cx.notify();
+                    }
+                }, cx)))
+            .child(label("Only existing review suggestions matching this purpose are shown, not all files in the category.", p.muted));
+    } else {
+        card = card
+            .child(label(
+                "Share of all suggested logical bytes · Not a reclaim estimate",
+                p.muted,
+            ))
+            .child(div().flex().flex_col().gap_1().children(rows));
+    }
+    let viewing = format!(
+        "Viewing {} · {} of {} · largest first",
+        review
+            .purpose_filter
+            .map(crate::storage_purpose::role_name)
+            .unwrap_or(FILTERS[review.selected]),
+        group.rows.len(),
+        group.count,
+    );
+    card = card.child(
+        label(viewing.clone(), p.text)
+            .id("cleanup-viewing-caption")
+            .role(Role::Status)
+            .aria_label(viewing)
             .font_weight(FontWeight::MEDIUM),
-        );
+    );
     for &index in &group.rows {
         let c = &plan.candidates[index];
         let expanded = review.shown_path == Some(index);

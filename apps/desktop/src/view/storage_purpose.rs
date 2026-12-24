@@ -19,6 +19,32 @@ fn open_unclassified(this: &mut Workspace, window: &mut Window, cx: &mut Context
     }
 }
 
+fn open_cleanup(
+    this: &mut Workspace,
+    role: StorageRole,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if this.page != Page::Overview
+        || this.modal_open()
+        || this.cancel.is_some()
+        || !this
+            .cleanup
+            .as_ref()
+            .is_some_and(|review| review.purpose_count(role) > 0)
+    {
+        return;
+    }
+    this.navigate_page(Page::Cleanup, window, cx);
+    if this.page == Page::Cleanup
+        && let Some(review) = &mut this.cleanup
+        && review.select_purpose(role)
+    {
+        window.focus(&this.cleanup_purpose_clear_focus, cx);
+        cx.notify();
+    }
+}
+
 pub(super) fn active_filter(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let clear = div()
         .id("clear-file-unclassified")
@@ -76,6 +102,12 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
     );
     for (index, row) in summary.rows.iter().enumerate() {
         let opens_files = row.role == StorageRole::Other && row.total.files > 0;
+        let role = row.role;
+        let suggestions = this
+            .cleanup
+            .as_ref()
+            .map_or(0, |review| review.purpose_count(role));
+        let opens_cleanup = suggestions > 0 && this.cancel.is_none();
         let share = share_label(row.share);
         let size = format!(
             "{}{}",
@@ -97,6 +129,8 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
             .aria_label(role_name(row.role))
             .aria_description(if opens_files {
                 format!("{description} Open the indexed files with no matching purpose.")
+            } else if opens_cleanup {
+                format!("{description} Review {suggestions} existing cleanup suggestions. Nothing selected or removed.")
             } else {
                 description
             })
@@ -133,7 +167,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                             .flex_col()
                             .child(
                                 label(
-                                    if opens_files {
+                                    if opens_files || opens_cleanup {
                                         format!("{} ›", role_name(row.role))
                                     } else {
                                         role_name(row.role).to_owned()
@@ -144,15 +178,11 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                             )
                             .child(
                                 label(
-                                    format!(
-                                        "{} {}",
-                                        row.total.files,
-                                        if row.total.files == 1 {
-                                            "file"
-                                        } else {
-                                            "files"
-                                        }
-                                    ),
+                                    if opens_cleanup {
+                                        format!("{} files · Review {suggestions}", row.total.files)
+                                    } else {
+                                        format!("{} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
+                                    },
                                     p.dim,
                                 )
                                 .text_size(px(11.))
@@ -205,6 +235,15 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                 open_unclassified,
                 cx,
             ))
+        } else if opens_cleanup {
+            rows.child(super::size_distribution::activate(
+                rendered_row
+                    .hover(move |s| s.bg(rgb(p.active)))
+                    .focus_visible(move |s| s.border_color(rgb(p.focus))),
+                &this.cleanup_purpose_focus[role.index()],
+                move |this, window, cx| open_cleanup(this, role, window, cx),
+                cx,
+            ))
         } else {
             rows.child(rendered_row)
         };
@@ -230,7 +269,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
         .child(div().h(px(1.)).bg(rgb(p.border)))
         .child(rows)
         .child(label(
-            "Protected locations match known names. Select Other to view files without a matching purpose. Sizes are logical, not reclaimable.",
+            "Protected locations match known names. Review opens existing cleanup suggestions only; Other opens indexed files. Sizes are logical, not reclaimable.",
             p.dim,
         ));
     match summary.origin {

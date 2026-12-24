@@ -291,6 +291,8 @@ pub struct Workspace {
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
     pub cleanup_group_focus: [FocusHandle; crate::cleanup_review::FILTERS.len()],
+    pub cleanup_purpose_focus: [FocusHandle; pira_core::storage_roles::StorageRole::ALL.len()],
+    pub cleanup_purpose_clear_focus: FocusHandle,
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
     #[cfg(target_os = "linux")]
@@ -525,6 +527,8 @@ impl Workspace {
             inspector_epoch: 0,
             cleanup: None,
             cleanup_group_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
+            cleanup_purpose_focus: std::array::from_fn(|_| cx.focus_handle()),
+            cleanup_purpose_clear_focus: cx.focus_handle(),
             remote: crate::remote_browser::RemoteBrowser::new(dark, cx),
             organizer: crate::organizer::Organizer::new(dark, cx),
             #[cfg(target_os = "linux")]
@@ -1229,7 +1233,10 @@ impl Workspace {
                     match pira_core::storage_roles::role_summary_and_plan(&s, &scope) {
                         Ok((summary, cleanup_plan)) => {
                             let ready = prepare_cleanup(&s, &cancel, |_| {
-                                crate::cleanup_review::CleanupReview::new(cleanup_plan)
+                                crate::cleanup_review::CleanupReview::with_purpose(
+                                    cleanup_plan,
+                                    &summary.candidate_roles,
+                                )
                             });
                             let state = if ready.is_some() {
                                 PurposeState::Ready(

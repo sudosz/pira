@@ -1,5 +1,8 @@
 //! Bounded, read-only cleanup review over the completed inventory. Never a move plan.
-use pira_core::plan::{Candidate, CandidateKind, CleanupPlan};
+use pira_core::{
+    plan::{Candidate, CandidateKind, CleanupPlan},
+    storage_roles::StorageRole,
+};
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 const LIMIT: usize = 50;
@@ -81,6 +84,8 @@ pub struct CleanupReview {
     pub plan: CleanupPlan,
     pub groups: [Group; FILTERS.len()],
     pub selected: usize,
+    purpose_groups: [Group; StorageRole::ALL.len()],
+    pub purpose_filter: Option<StorageRole>,
     pub shown_path: Option<usize>,
     pub copied_path: bool,
     pub summary_copied: bool,
@@ -91,6 +96,14 @@ pub struct CleanupReview {
 
 impl CleanupReview {
     pub fn new(plan: CleanupPlan) -> Self {
+        Self::with_purpose(plan, &[])
+    }
+
+    pub fn with_purpose(plan: CleanupPlan, candidate_roles: &[StorageRole]) -> Self {
+        let mut purpose_groups: [Group; StorageRole::ALL.len()] =
+            std::array::from_fn(|_| Group::default());
+        let mut purpose_heaps: [BinaryHeap<_>; StorageRole::ALL.len()] =
+            std::array::from_fn(|_| BinaryHeap::new());
         let mut groups = std::array::from_fn(|_| Group::default());
         let mut heaps: [BinaryHeap<_>; FILTERS.len()] = std::array::from_fn(|_| BinaryHeap::new());
         for (index, item) in plan.candidates.iter().enumerate() {
@@ -98,18 +111,26 @@ impl CleanupReview {
                 continue;
             };
             for bucket in [0, bucket] {
-                let group = &mut groups[bucket];
-                group.count += 1;
-                group.bytes = group.bytes.saturating_add(item.logical_bytes);
-                let rank = (item.logical_bytes, Reverse(index));
-                let ranks = &mut heaps[bucket];
-                if ranks.len() < LIMIT {
-                    ranks.push(Reverse(rank));
-                } else if ranks.peek().is_some_and(|worst| rank > worst.0) {
-                    ranks.pop();
-                    ranks.push(Reverse(rank));
-                }
+                add_rank(&mut groups[bucket], &mut heaps[bucket], item, index);
             }
+            if candidate_roles.len() == plan.candidates.len()
+                && let Some(role @ (StorageRole::DeveloperArtifact | StorageRole::CacheLocation)) =
+                    candidate_roles.get(index).copied()
+            {
+                add_rank(
+                    &mut purpose_groups[role.index()],
+                    &mut purpose_heaps[role.index()],
+                    item,
+                    index,
+                );
+            }
+        }
+        for (group, heap) in purpose_groups.iter_mut().zip(purpose_heaps) {
+            group.rows = heap
+                .into_sorted_vec()
+                .into_iter()
+                .map(|Reverse((_, Reverse(index)))| index)
+                .collect();
         }
         for (group, heap) in groups.iter_mut().zip(heaps) {
             group.rows = heap
@@ -122,6 +143,8 @@ impl CleanupReview {
             plan,
             groups,
             selected: 0,
+            purpose_groups,
+            purpose_filter: None,
             shown_path: None,
             copied_path: false,
             summary_copied: false,
@@ -180,24 +203,70 @@ impl CleanupReview {
         Some(self.shareable_summary())
     }
 
+    pub fn purpose_count(&self, role: StorageRole) -> usize {
+        self.purpose_groups[role.index()].count
+    }
+
+    pub fn active_group(&self) -> &Group {
+        self.purpose_filter
+            .map_or(&self.groups[self.selected], |role| {
+                &self.purpose_groups[role.index()]
+            })
+    }
+
+    fn reset_details(&mut self) {
+        self.shown_path = None;
+        self.copied_path = false;
+        self.impact = Impact::Idle;
+        self.path_epoch = self.path_epoch.wrapping_add(1);
+    }
+
+    pub fn select_purpose(&mut self, role: StorageRole) -> bool {
+        if self.purpose_count(role) == 0 {
+            return false;
+        }
+        self.reset_details();
+        self.purpose_filter = Some(role);
+        true
+    }
+
+    pub fn clear_purpose(&mut self) {
+        self.reset_details();
+        self.purpose_filter = None;
+        self.selected = 0;
+    }
+
     pub fn select(&mut self, index: usize) {
         if self.groups.get(index).is_some_and(|group| group.count > 0) {
-            if self.selected != index {
-                self.shown_path = None;
-                self.copied_path = false;
-                self.impact = Impact::Idle;
+            if self.selected != index || self.purpose_filter.is_some() {
+                self.reset_details();
             }
+            self.purpose_filter = None;
             self.selected = index;
         }
     }
 
     pub fn toggle_path(&mut self, index: usize) {
-        if self.groups[self.selected].rows.contains(&index) {
+        if self.active_group().rows.contains(&index) {
             self.shown_path = (self.shown_path != Some(index)).then_some(index);
             self.copied_path = false;
             self.path_epoch = self.path_epoch.wrapping_add(1);
             self.impact = Impact::Idle;
         }
+    }
+}
+
+type RankHeap = BinaryHeap<Reverse<(u64, Reverse<usize>)>>;
+
+fn add_rank(group: &mut Group, ranks: &mut RankHeap, item: &Candidate, index: usize) {
+    group.count += 1;
+    group.bytes = group.bytes.saturating_add(item.logical_bytes);
+    let rank = (item.logical_bytes, Reverse(index));
+    if ranks.len() < LIMIT {
+        ranks.push(Reverse(rank));
+    } else if ranks.peek().is_some_and(|worst| rank > worst.0) {
+        ranks.pop();
+        ranks.push(Reverse(rank));
     }
 }
 
@@ -318,6 +387,56 @@ mod tests {
             assert!(!candidate.selected);
             assert_eq!(fs::read(&candidate.path).unwrap(), b"test fixture");
         }
+    }
+
+    #[test]
+    fn purpose_review_is_exact_bounded_and_never_selects_removal() {
+        use pira_core::storage_roles::StorageRole::*;
+        let candidates = (0..55)
+            .map(|index| Candidate {
+                path: format!("/fixture/{index}").into(),
+                logical_bytes: index as u64,
+                kind: CandidateKind::PythonBytecode,
+                file_category: Category::Other,
+                reason: "fixture only",
+                risk: "unverified",
+                selected: false,
+            })
+            .collect();
+        let plan = CleanupPlan {
+            root: "/fixture".into(),
+            candidates,
+            candidate_logical_bytes: (0..55).sum(),
+            executable: false,
+            scan_complete: false,
+            excluded_directories: 1,
+        };
+        let mut roles = vec![DeveloperArtifact; 55];
+        roles[53] = AppDataLocation;
+        roles[54] = CacheLocation;
+        let before = serde_json::to_vec(&plan).unwrap();
+        let mut review = CleanupReview::with_purpose(plan, &roles);
+        assert_eq!(review.purpose_count(DeveloperArtifact), 53);
+        assert_eq!(review.purpose_count(CacheLocation), 1);
+        assert_eq!(review.purpose_count(AppDataLocation), 0);
+        assert!(!review.select_purpose(Other));
+        assert!(review.select_purpose(DeveloperArtifact));
+        assert_eq!(
+            review.active_group().rows,
+            (3..53).rev().collect::<Vec<_>>()
+        );
+        assert_eq!(review.active_group().bytes, (0..53).sum::<u64>());
+        review.toggle_path(54);
+        assert!(review.shown_path.is_none());
+        review.toggle_path(52);
+        assert_eq!(review.shown_path, Some(52));
+        assert!(review.select_purpose(CacheLocation));
+        assert!(review.shown_path.is_none());
+        assert_eq!(review.active_group().rows, vec![54]);
+        review.clear_purpose();
+        assert_eq!(review.active_group().count, 55);
+        assert!(review.purpose_filter.is_none());
+        assert_eq!(serde_json::to_vec(&review.plan).unwrap(), before);
     }
 
     #[test]

@@ -1077,6 +1077,25 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         subprocess.run(["xdotool", "windowsize", "--sync", xid, "1160", "850"],
                        check=True, timeout=5)
         purpose_theme("light")
+        # Purpose actions appear only for existing planner suggestions.
+        artifact = wait(lambda: find("Developer artifacts"), "artifact review action")
+        assert artifact.get_role() == Atspi.Role.PUSH_BUTTON
+        assert "Review 6 existing cleanup suggestions." in (artifact.get_description() or "")
+        for protected in ("Browser-named locations", "Version control locations", "Other protected locations", "Developer tool data"):
+            node = wait(lambda: find(protected), protected)
+            assert node.get_role() != Atspi.Role.PUSH_BUTTON, f"Noneligible purpose exposed review: {protected}"
+        click(artifact)
+        wait(lambda: current("Cleanup"), "artifact review opens Cleanup")
+        wait(lambda: find("Purpose: Developer artifacts"), "exact artifact purpose filter")
+        wait(lambda: find("Viewing Developer artifacts · 6 of 6 · largest first"),
+             "only existing matching suggestions")
+        clear_cleanup = wait(lambda: find("Clear cleanup purpose filter"), "clear Cleanup purpose")
+        assert clear_cleanup.get_role() == Atspi.Role.PUSH_BUTTON
+        assert not find("All suggestions · 6"), "recipe controls shown while purpose filter active"
+        click(clear_cleanup)
+        wait(lambda: find("All suggestions · 6"), "all suggestions restored")
+        click(wait(lambda: find("Overview"), "return to Overview for Files drilldown"))
+        print("Purpose cleanup: exact six existing suggestions, protected rows inert, clear restores all.")
         # Exact captured Other drilldown, not a whole-folder size heuristic.
         other = wait(lambda: find("Other / unclassified"), "unclassified drilldown row")
         assert other.get_role() == Atspi.Role.PUSH_BUTTON, "Other is not an accessible action"
