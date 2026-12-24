@@ -119,7 +119,7 @@ def drive(binary, stage):
             # The compact layout has a separately scrolling chart; the
             # normal layout always exposes both the chart and modal overlap.
             chart = wait(lambda: next((n for n in find("Folder usage chart")
-                                      if n.get_role() == Atspi.Role.GROUP), None), "ring chart")
+                                      if n.get_role() == Atspi.Role.PANEL), None), "ring chart")
             chart_rect = chart.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
             click("Folder scan details: Partial scan")
             panel_rect = wait(dialog, "actual scan details dialog").get_component_iface().get_extents(
