@@ -61,6 +61,54 @@ def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     raise RuntimeError(f"Expected {word!r}, absent={absent!r}; last window text: {observed}")
 
 
+def copy_path_target(rows):
+    """Never confuse the row's Copy path with the new Copy summary action."""
+    for row in rows:
+        x, y = int(row["left"]), int(row["top"])
+        if x <= 200:
+            continue
+        text = normalize(row["text"] or "")
+        if text == "copypath":
+            return row
+        if text != "copy":
+            continue
+        edge = x + int(row["width"])
+        if any(normalize(other["text"] or "") == "path"
+               and -2 <= int(other["left"]) - edge <= 16
+               and abs(int(other["top"]) - y) <= 5 for other in rows):
+            return row
+    return None
+
+
+def wait_cleanup_copy_path(window, image):
+    expire = time.monotonic() + 18
+    while time.monotonic() < expire:
+        if target := copy_path_target(words(window, image)):
+            return target
+        time.sleep(.18)
+    raise RuntimeError("Expected the exact Copy path action, not Copy summary")
+
+
+def click_overview_sidebar(window, image):
+    """Read only the rendered sidebar, enlarging small text when needed."""
+    crop = image.with_name("sidebar-ocr.png")
+    expire = time.monotonic() + 18
+    while time.monotonic() < expire:
+        rows = words(window, image)
+        if row := find(rows, "overview", region=lambda r: int(r["left"]) < 165):
+            click(window, row)
+            return
+        # Real 1160x850 Zeus capture omitted the small Overview word from
+        # sparse full-frame OCR; its exact label is present in this crop.
+        run("convert", str(image), "-crop", "165x310+0+0", "+repage",
+            "-colorspace", "Gray", "-normalize", "-resize", "300%", str(crop))
+        if row := find(image_words(crop), "overview"):
+            click(window, row, scale=3)
+            return
+        time.sleep(.18)
+    raise RuntimeError("Expected Overview in the rendered sidebar")
+
+
 def wait_for_palette_result(window, image, word):
     """Read the result below the dialog heading, never the sidebar label."""
     expire = time.monotonic() + 18
@@ -599,8 +647,7 @@ def main():
                     # not the OCR rendition of the compact filename.
                     click(window, wait_for(window, image, "Show", region=lambda row:
                                            int(row["left"]) > 680 and 230 < int(row["top"]) < 470))
-                    click(window, wait_for(window, image, "Copy", region=lambda row:
-                                           int(row["left"]) > 200))
+                    click(window, wait_cleanup_copy_path(window, image))
                     expected = root / cleanup_relative
                     for _ in range(10):
                         result = subprocess.run(
@@ -620,7 +667,7 @@ def main():
                     wait_for(window, image, "allocated", region=lambda row: int(row["left"]) > 185)
                     wait_for(window, image, "filesystem", region=lambda row: int(row["left"]) > 185)
                     save_frame(image, args.screenshots, "cleanup-space-inspected")
-                    click(window, wait_for(window, image, "Overview", region=lambda row: int(row["left"]) < 165))
+                    click_overview_sidebar(window, image)
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     # Folder exploration is the first Overview panel; the
                     # independent composition band can now be below this viewport.

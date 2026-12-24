@@ -40,6 +40,18 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(header([category, row("LOGICAL", 562, 260), modified]))
         self.assertIsNone(header([category, logical, row("MODIFIED", 669, 224)]))
 
+    def test_copy_path_never_targets_summary_or_unrelated_path(self):
+        target = SMOKE["copy_path_target"]
+        summary = row("Copy", 730, 122)
+        summary_end = row("summary", 777, 122)
+        copy = row("Copy", 230, 350)
+        path = row("path", 278, 351)
+        self.assertEqual(target([summary, summary_end, copy, path]), copy)
+        self.assertIsNone(target([summary, summary_end, copy, row("path", 278, 395)]))
+        self.assertIsNone(target([summary, row("path", 640, 122)]))
+        joined = row("Copy path", 230, 350)
+        self.assertEqual(target([summary, summary_end, joined]), joined)
+
     def test_single_ocr_word_can_include_the_selection_count(self):
         find = SMOKE["find"]
         whole = row("1selected", 50, 25)
