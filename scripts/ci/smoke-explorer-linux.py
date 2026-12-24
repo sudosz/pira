@@ -227,7 +227,11 @@ def indexed_category_header(rows):
         logical = next((row for row in rows if
                         normalize(row["text"] or "").startswith("logical")
                         and int(row["left"]) > x
-                        and abs(int(row["top"]) - y) <= 6), None)
+                        # Sparse OCR can place LOGICAL on the top edge of
+                        # the 29px control when it joins the adjacent sort
+                        # glyph (real CI capture: y224 vs CATEGORY y234).
+                        # The outer two labels still have to share a baseline.
+                        and abs(int(row["top"]) - y) <= 14), None)
         if logical and any(normalize(row["text"] or "") == "modified"
                            and int(row["left"]) > int(logical["left"])
                            and abs(int(row["top"]) - y) <= 6 for row in rows):

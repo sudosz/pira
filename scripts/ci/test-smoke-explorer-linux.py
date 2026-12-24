@@ -34,6 +34,11 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(header([stray, logical, modified]))
         self.assertIsNone(header([category, logical, row("MODIFIED", 669, 281)]))
         self.assertIsNone(header([category, row("LOGICAL", 402, 235), modified]))
+        # Sparse OCR bounding boxes include the sort glyph; the rendered
+        # header remains one band (observed from the actual CI frame).
+        self.assertEqual(header([category, row("LOGICAL", 562, 224), modified]), category)
+        self.assertIsNone(header([category, row("LOGICAL", 562, 260), modified]))
+        self.assertIsNone(header([category, logical, row("MODIFIED", 669, 224)]))
 
     def test_single_ocr_word_can_include_the_selection_count(self):
         find = SMOKE["find"]
