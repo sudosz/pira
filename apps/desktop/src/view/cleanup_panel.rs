@@ -86,7 +86,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                 .child(label("Copy summary", p.text))))
         .when(review.summary_copied, |card| card.child(label(feedback, p.muted).id("cleanup-summary-feedback").role(Role::Status).aria_label(feedback)))
         .child(label(
-            "Matches apply to individual files, not their parent folders. Nothing is selected or removed. Known browser and protected folders are left out.",
+            "Review individual files, not entire folders. Nothing is selected or removed. Browser and protected folders are excluded.",
             p.muted,
         ));
     if !plan.scan_complete {
@@ -103,7 +103,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     }
     if group.count == 0 {
         return card.child(label(
-            "No recognized cleanup artifacts in the scanned files.",
+            "No cleanup suggestions. Scan another folder to look for more.",
             p.muted,
         ));
     }
@@ -243,23 +243,49 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
             .py_1()
             .hover(move |s| s.bg(rgb(p.active)))
             .focus_visible(move |s| s.border_color(rgb(p.focus)))
-            .child(label("Show all suggestions", p.text));
-        card = card.child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-             .child(label(format!("Purpose: {}", crate::storage_purpose::role_name(role)), p.text)
-                .id("cleanup-purpose-caption")
-                .role(Role::Group)
-                .aria_label(format!("Purpose: {}", crate::storage_purpose::role_name(role)))
-                .font_weight(FontWeight::MEDIUM))
-            .child(super::size_distribution::activate(action, &this.cleanup_purpose_clear_focus,
-                |this, window, cx| {
-                    if this.page == Page::Cleanup && !this.modal_open() && this.cancel.is_none()
-                        && let Some(review) = &mut this.cleanup {
-                        review.clear_purpose();
-                        window.focus(&this.cleanup_group_focus[0], cx);
-                        cx.notify();
-                    }
-                }, cx)))
-            .child(label("Only existing review suggestions matching this purpose are shown, not all files in the category.", p.muted));
+            .child(label("Clear filter", p.text));
+        card = card
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        label(
+                            format!("Purpose: {}", crate::storage_purpose::role_name(role)),
+                            p.text,
+                        )
+                        .id("cleanup-purpose-caption")
+                        .role(Role::Group)
+                        .aria_label(format!(
+                            "Purpose: {}",
+                            crate::storage_purpose::role_name(role)
+                        ))
+                        .font_weight(FontWeight::MEDIUM),
+                    )
+                    .child(super::size_distribution::activate(
+                        action,
+                        &this.cleanup_purpose_clear_focus,
+                        |this, window, cx| {
+                            if this.page == Page::Cleanup
+                                && !this.modal_open()
+                                && this.cancel.is_none()
+                                && let Some(review) = &mut this.cleanup
+                            {
+                                review.clear_purpose();
+                                window.focus(&this.cleanup_group_focus[0], cx);
+                                cx.notify();
+                            }
+                        },
+                        cx,
+                    )),
+            )
+            .child(label(
+                "Showing cleanup suggestions only, not every file in this category.",
+                p.muted,
+            ));
     } else {
         card = card
             .child(label(

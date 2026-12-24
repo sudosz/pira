@@ -179,7 +179,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                             .child(
                                 label(
                                     if opens_cleanup {
-                                        format!("{} files · Review {suggestions}", row.total.files)
+                                        format!("Review {suggestions} · {} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
                                     } else {
                                         format!("{} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
                                     },
@@ -269,7 +269,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
         .child(div().h(px(1.)).bg(rgb(p.border)))
         .child(rows)
         .child(label(
-            "Protected locations match known names. Review opens existing cleanup suggestions only; Other opens indexed files. Sizes are logical, not reclaimable.",
+            "Review opens cleanup suggestions. Other opens indexed files. Sizes are logical, not reclaimable.",
             p.dim,
         ));
     match summary.origin {

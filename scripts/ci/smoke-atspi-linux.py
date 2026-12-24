@@ -1139,6 +1139,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".nvm/.git/config"],
                        check=True, timeout=5)
         wait(lambda: find(f"0 of {len(indexed_files)} files") and find(clear_name)
+             and find("No matching unclassified files. Change the search or clear the purpose filter.")
              and not find("Select \u2066.nvm/.git/config\u2069"),
              "zero matches with purpose filter and protected path excluded from Other")
         click(wait(lambda: find(clear_name), "clear only the purpose filter"))

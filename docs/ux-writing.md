@@ -16,9 +16,16 @@ reviews and explicit consent even where an action may be reversible.
 | **Bookmark** | A saved local reference for a remote host. Removing a bookmark does not change the remote server or connection files. |
 | **Verify** | Check the stated evidence only. It does not repair a file or device, or establish a broader guarantee. |
 
+**Controls.** Start with an action verb. Aim for 1–4 words and at most 24
+characters for visible buttons. Keep details in nearby copy and accessible
+names, not a paragraph on the button. Use **Review** for a non-destructive
+review and **Clear filter** to leave a filtered view. Keep **Delete permanently**
+and **Move to Trash** explicit: those are distinct operations. Use sentence-case
+labels, consistent nouns, numerals, and brief descriptions of live work.
+
 **Errors and empty results.** Describe what failed or what did not match, then
 give an available next step. Preserve useful technical details separately
-after plain-language guidance. Never suggest repeating a mutation whose
+after plain-language guidance. Expose an indexed-search empty state to assistive technologies. Never suggest repeating a mutation whose
 outcome is uncertain; point to its recovery receipt instead. Do not imply a
 candidate is safe to remove simply because it appears in a cleanup list.
 

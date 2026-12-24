@@ -5254,24 +5254,25 @@ impl Render for Workspace {
                                 )
                             })
                             .when(count == 0, |panel| {
-                                panel.child(label(
-                                    if self.filter_pending {
+                                let status = if self.filter_pending {
                                         "Preparing results…"
                                     } else if available == 0 && self.folder_path.is_some() {
                                         if self.include_subfolders {
-                                            "No indexed files in this folder or its subfolders. Browse another folder or rescan from Overview."
+                                            "No indexed files here or below. Browse another folder or rescan."
                                         } else {
-                                            "No indexed files directly in this folder. Select Include subfolders or browse another folder."
+                                            "No indexed files here. Include subfolders or browse another folder."
                                         }
                                     } else if s.files.is_empty() {
-                                        "No files were indexed. Rescan or choose another folder from Overview."
+                                        "No files were indexed. Rescan or choose another folder."
                                     } else if self.unclassified_filter {
                                         "No matching unclassified files. Change the search or clear the purpose filter."
                                     } else {
-                                        "No matches among indexed files. Try a different name, path, category or size range."
-                                    },
-                                    p.muted,
-                                ))
+                                        "No matching files. Change the search or filters."
+                                    };
+                                panel.child(label(status, p.muted)
+                                    .id("indexed-results-status")
+                                    .role(Role::Status)
+                                    .aria_label(status))
                             })
                             .when(rows != 0, |panel| {
                                 panel.child(
