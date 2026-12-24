@@ -32,7 +32,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False):
+          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False, file_types=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -309,6 +309,85 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if file_types:
+        wait(lambda: find("Rescan"), "completed file-type fixture scan")
+        wait(lambda: current("Overview"), "active Overview")
+        expected = [
+            ("AI model formats", "weights.gguf", 1),
+            ("Compiled files", "libfoo.so.1", 2),
+            ("Fonts", "font.otf", 3),
+            ("Databases & records", "records.jsonl", 4),
+            ("Disk images", "disk.vhdx", 5),
+            ("Other", "ambiguous.pt", 6),
+        ]
+
+        def type_row(name, value):
+            node = find(name)
+            description = node.get_description() or "" if node else ""
+            return node if (f"{value} logical bytes;" in description
+                            and f"{100 * value / 21:.1f}% of indexed logical size." in description) else None
+
+        for name, _, value in expected:
+            wait(lambda name=name, value=value: type_row(name, value), name + " exact composition bytes and share")
+        # Check the real rendered legend geometry at wide/compact sizes.
+        ids = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid),
+                              "--name", "^Pira$"], capture_output=True, text=True, check=True, timeout=5).stdout.split()
+        assert len(ids) == 1, "Expected one private file-type fixture window"
+        xid = ids[0]
+        subprocess.run(["xdotool", "windowfocus", "--sync", xid], check=True, timeout=5)
+        for width, height, layout in ((1160, 850, "wide"), (880, 550, "compact")):
+            subprocess.run(["xdotool", "windowsize", "--sync", xid, str(width), str(height)], check=True, timeout=5)
+            for _ in range(45):
+                heading = wait(lambda: find("Storage composition"), "composition title")
+                rect = heading.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                if 95 <= rect.y <= 220:
+                    break
+                subprocess.run(["xdotool", "mousemove", "--window", xid,
+                                str(width // 2 + 120), str(height // 2),
+                                "click", "5" if rect.y > 220 else "4"], check=True, timeout=5)
+                time.sleep(.18)
+            else:
+                die("Could not expose file-type composition")
+            rows = [wait(lambda name=name, value=value: type_row(name, value), name)
+                    .get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                    for name, _, value in expected]
+            assert all(r.x >= 0 and r.width > 0 and r.height > 0
+                       and r.x + r.width <= width and r.y >= 0 and r.y + r.height <= height for r in rows)
+            for index, a in enumerate(rows):
+                for b in rows[index + 1:]:
+                    assert a.x + a.width <= b.x or b.x + b.width <= a.x or a.y + a.height <= b.y or b.y + b.height <= a.y, "Overlapping file-type legend rows"
+            if screenshots:
+                subprocess.run(["xdotool", "mousemove", "--window", xid, str(width - 10), "10"], check=True, timeout=5)
+                time.sleep(.15)
+                subprocess.run(["import", "-window", xid, str(screenshots / f"file-types-{layout}.png")], check=True, timeout=8)
+            print("File-type composition:", layout, [(r.x, r.y, r.width, r.height) for r in rows], flush=True)
+        subprocess.run(["xdotool", "windowsize", "--sync", xid, "1160", "850"], check=True, timeout=5)
+
+        click(wait(lambda: find("Files"), "Files section"))
+        wait(lambda: current("Files"), "active Files")
+
+        def visible_names():
+            names = []
+            known = {f"Select {name}" for _, name, _ in expected}
+            for node in tree(app()):
+                name = (node.get_name() or "").replace("⁦", "").replace("⁩", "")
+                if node.get_role() == Atspi.Role.TOGGLE_BUTTON and name in known:
+                    names.append(name.removeprefix("Select "))
+            return names
+
+        wait(lambda: visible_names() == [name for _, name, _ in reversed(expected)], "all six indexed files")
+        for category, name, _ in expected:
+            click(wait(lambda: find("Filter files by category"), "category filter"))
+            click(wait(lambda category=category: find(category), category + " filter"))
+            wait(lambda category=category: (node := find("Filter files by category")) and node.get_description() == category,
+                 "selected category " + category)
+            wait(lambda name=name: visible_names() == [name], "filtered file " + name)
+        click(wait(lambda: find("Filter files by category"), "category filter"))
+        click(wait(lambda: find("All categories"), "clear exact file-type filter"))
+        wait(lambda: visible_names() == [name for _, name, _ in reversed(expected)], "all six files restored")
+        print("File types: five new hints plus honest Other, exact bytes and shares, independent filters; fixture unchanged.")
+        return
 
     if compare_summary:
         wait(lambda: find("Rescan"), "completed first synthetic scan")
@@ -1560,6 +1639,7 @@ def main():
     parser.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
+    parser.add_argument("--file-types", action="store_true")
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--compare-summary", action="store_true")
     parser.add_argument("--visual-audit", action="store_true", help="capture every available synthetic section in two layouts")
@@ -1567,7 +1647,7 @@ def main():
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types)) > 1:
         parser.error("Choose only one specialized smoke scenario")
     if args.visual_audit and args.screenshots is None:
         parser.error("--visual-audit requires an unused --screenshots directory")
@@ -1584,6 +1664,8 @@ def main():
             scenarios = ("--quick-start",)
         elif args.cleanup:
             scenarios = ("--cleanup",)
+        elif args.file_types:
+            scenarios = ("--file-types",)
         elif args.catalog:
             scenarios = ("--catalog",)
         elif args.compare_summary:
@@ -1664,6 +1746,10 @@ def main():
     elif args.catalog:
         (fixture / "گزارش.txt").write_bytes(b"abc")
         (fixture / "photo.png").write_bytes(b"image")
+    elif args.file_types:
+        for value, name in enumerate(("weights.gguf", "libfoo.so.1", "font.otf",
+                                      "records.jsonl", "disk.vhdx", "ambiguous.pt"), 1):
+            (fixture / name).write_bytes(b"x" * value)
     elif args.cleanup:
         # HOME is this synthetic scanned fixture only in this scenario.
         # XDG profile/preferences remain separate. Two identical extensions
@@ -1753,7 +1839,7 @@ def main():
         os.utime(fixture / "small-sort.txt", (1700000000, 1700000000))
     expected = fixture_state(fixture)
     observed_atimes = {}
-    if args.live_browse or args.catalog:
+    if args.live_browse or args.catalog or args.file_types:
         for name, _ in expected:
             path = fixture / name
             os.utime(path, ns=(1_000_000_000, path.stat().st_mtime_ns))
@@ -1808,7 +1894,7 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary)
+                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:

@@ -126,6 +126,10 @@ jobs:
               echo 'Cleanup accessible actions or exact path clipboard did not pass.'
               outcome=1
             fi
+            if ! atspi_logged file-types /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --file-types; then
+              echo 'File-type composition, geometry or exact category filters did not pass.'
+              outcome=1
+            fi
             if ! atspi_logged live /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --live-browse; then
               echo 'Live Files accessible folder or exact path clipboard did not pass.'
               outcome=1
