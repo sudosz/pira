@@ -998,6 +998,37 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         subprocess.run(["xdotool", "windowsize", "--sync", xid, "1160", "850"],
                        check=True, timeout=5)
         purpose_theme("light")
+        # Exact captured Other drilldown, not a whole-folder size heuristic.
+        other = wait(lambda: find("Other / unclassified"), "unclassified drilldown row")
+        assert other.get_role() == Atspi.Role.PUSH_BUTTON, "Other is not an accessible action"
+        click(other)
+        wait(lambda: current("Files"), "Other opens indexed Files")
+        unclassified_count = len(indexed_files) - 10 - protected_count
+        clear_name = "Clear purpose filter: Other / unclassified"
+        wait(lambda: find(f"{unclassified_count} of {len(indexed_files)} files"),
+             "exact indexed Other membership")
+        wait(lambda: find(clear_name), "explicit purpose filter")
+        click(wait(lambda: find("Overview"), "return to Overview"))
+        click(wait(lambda: find("Files"), "return to filtered Files"))
+        wait(lambda: find(clear_name) and find(f"{unclassified_count} of {len(indexed_files)} files"),
+             "purpose filter persists across sections")
+        send_key("ctrl+f")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".rustup-other"],
+                       check=True, timeout=5)
+        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select unrelated"),
+             "unrelated tool-looking path remains in Other")
+        send_key("ctrl+a")
+        subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", ".nvm/.git/config"],
+                       check=True, timeout=5)
+        wait(lambda: find("No matching unclassified files. Change the search or clear the purpose filter."),
+             "protected version-control path excluded from Other")
+        click(wait(lambda: find(clear_name), "clear only the purpose filter"))
+        wait(lambda: find(f"1 of {len(indexed_files)} files") and find("Select config"),
+             "clearing purpose restores protected indexed path without clearing search")
+        assert not find(clear_name)
+        click(wait(lambda: find("Clear"), "clear test query"))
+        wait(lambda: find(f"{len(indexed_files)} files"), "all indexed files after clearing")
+        print("Purpose drilldown: exact captured membership, protected paths excluded, search and clear remain independent.")
         click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
         wait(lambda: current("Cleanup"), "active Cleanup section")
 
@@ -1170,8 +1201,22 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     assert not find("Trash location"), "Purpose invented a native Trash anchor for fixture"
     assert not find("Cache locations"), "Purpose invented a native cache anchor for fixture"
     print("Purpose: exact observed logical size and 100% share; unsupported locations omitted.")
-    click(wait(lambda: find("Files"), "the Files button"))
-    wait(lambda: current("Files"), "Files becoming the current section")
+    other = wait(lambda: find("Other / unclassified"), "unclassified drilldown action")
+    purpose_windows = subprocess.check_output(
+        ["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--name", "^Pira$"],
+        text=True, timeout=5).split()
+    assert len(purpose_windows) == 1, "Expected one private window for purpose drilldown"
+    subprocess.run(["xdotool", "windowfocus", "--sync", purpose_windows[0]], check=True, timeout=5)
+    click(other)
+    wait(lambda: current("Files"), "Other opens Files")
+    clear_name = "Clear purpose filter: Other / unclassified"
+    wait(lambda: find(clear_name) and find("2 of 2 files"), "all synthetic Other files")
+    wait(lambda: (node if (node := find(clear_name)) and
+                  node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+         "purpose clear button receives focus")
+    send_key("Return")
+    wait(lambda: find("2 files") if not find(clear_name) else None,
+         "keyboard clears the exact purpose filter")
     def file_order():
         names = []
         for node in tree(app()):

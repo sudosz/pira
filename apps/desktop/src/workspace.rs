@@ -325,6 +325,9 @@ pub struct Workspace {
     query_value: String,
     pub file_category: Option<Category>,
     pub file_size_band: Option<file_filter::SizeBand>,
+    pub unclassified_filter: bool,
+    pub unclassified_focus: FocusHandle,
+    pub unclassified_clear_focus: FocusHandle,
     pub size_band_focus: [FocusHandle; 5],
     pub size_band_clear_focus: FocusHandle,
     pub categories_open: bool,
@@ -582,6 +585,9 @@ impl Workspace {
             query_value: String::new(),
             file_category: None,
             file_size_band: None,
+            unclassified_filter: false,
+            unclassified_focus: cx.focus_handle(),
+            unclassified_clear_focus: cx.focus_handle(),
             size_band_focus: std::array::from_fn(|_| cx.focus_handle()),
             size_band_clear_focus: cx.focus_handle(),
             categories_open: false,
@@ -1066,6 +1072,7 @@ impl Workspace {
             self.scan = None;
             self.storage_purpose = None;
             self.file_size_band = None;
+            self.unclassified_filter = false;
             self.history_capture = None;
             self.folders = None;
             self.ring_navigation.reset();
@@ -1159,6 +1166,7 @@ impl Workspace {
         self.scan = None;
         self.storage_purpose = None;
         self.file_size_band = None;
+        self.unclassified_filter = false;
         #[cfg(target_os = "linux")]
         {
             self.history_capture = None;
@@ -1537,6 +1545,7 @@ impl Workspace {
         self.categories_open = false;
         self.file_category = None;
         self.file_size_band = Some(band);
+        self.unclassified_filter = false;
         self.query_value.clear();
         self.file_query
             .update(cx, |field, cx| field.reset(window, cx));
@@ -1548,6 +1557,53 @@ impl Workspace {
         self.file_size_band = None;
         self.filter_files(cx);
         window.focus(&self.file_query.read(cx).focus_handle(cx), cx);
+    }
+
+    /// Open exactly the unclassified members of the current whole-scan
+    /// inventory. Like the size drilldown, start without independent filters.
+    pub(crate) fn apply_unclassified_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unclassified_membership().is_none() {
+            return;
+        }
+        if self.folder_path.is_some() {
+            self.folder_trail.visit(self.folder_path.clone());
+        }
+        self.folder_path = None;
+        self.include_subfolders = false;
+        self.file_inspection = None;
+        self.categories_open = false;
+        self.file_category = None;
+        self.file_size_band = None;
+        self.unclassified_filter = true;
+        // Preserve the existing sort preference, including a pending sort.
+        self.query_value.clear();
+        self.file_query
+            .update(cx, |field, cx| field.reset(window, cx));
+        self.filter_files(cx);
+        window.focus(&self.unclassified_clear_focus, cx);
+    }
+
+    pub(crate) fn clear_unclassified_filter(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.unclassified_filter = false;
+        self.filter_files(cx);
+        window.focus(&self.file_query.read(cx).focus_handle(cx), cx);
+    }
+
+    pub(crate) fn unclassified_membership(&self) -> Option<Arc<[bool]>> {
+        let crate::storage_purpose::PurposeState::Ready(summary) = self.storage_purpose.as_ref()?
+        else {
+            return None;
+        };
+        (summary.unclassified.len() == self.scan.as_ref()?.files.len())
+            .then(|| Arc::clone(&summary.unclassified))
     }
 
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
@@ -1583,6 +1639,7 @@ impl Workspace {
             && self.file_category.is_none()
             && self.folder_path.is_none()
             && self.file_size_band.is_none()
+            && !self.unclassified_filter
         {
             self.matched_files = None;
             self.files_scroll
@@ -1590,10 +1647,20 @@ impl Workspace {
             cx.notify();
             return;
         }
+        let membership = if self.unclassified_filter {
+            let Some(membership) = self.unclassified_membership() else {
+                self.matched_files = Some(Vec::new());
+                cx.notify();
+                return;
+            };
+            Some(membership)
+        } else {
+            None
+        };
         self.filter_pending = true;
         let folder = self.folder_path.clone().zip(self.folders.clone());
         let include_subfolders = self.include_subfolders;
-        if folder.is_some() || self.file_size_band.is_some() {
+        if folder.is_some() || self.file_size_band.is_some() || self.unclassified_filter {
             self.matched_files = Some(Vec::new());
         }
         let column = self.file_order.column;
@@ -1638,19 +1705,34 @@ impl Workspace {
                     if cancel.load(Ordering::Relaxed) {
                         return None;
                     }
+                    if let Some(membership) = membership.as_deref()
+                        && !crate::storage_purpose::retain_unclassified(
+                            &mut matches,
+                            membership,
+                            &cancel,
+                        )
+                    {
+                        return None;
+                    }
                     table_order::sort_file_subset(&scan.files, &mut matches, column, direction);
                     return (!cancel.load(Ordering::Relaxed)).then_some(matches);
                 }
                 return Some(Vec::new());
             }
-            file_filter::matching_indices_by_size_cancellable(
+            let mut matches = file_filter::matching_indices_by_size_cancellable(
                 &scan,
                 order.as_deref().map(Vec::as_slice),
                 &query,
                 category,
                 band,
                 &cancel,
-            )
+            )?;
+            if let Some(membership) = membership.as_deref()
+                && !crate::storage_purpose::retain_unclassified(&mut matches, membership, &cancel)
+            {
+                return None;
+            }
+            (!cancel.load(Ordering::Relaxed)).then_some(matches)
         });
         self.filter_task = Some(cx.spawn(async move |weak, cx| {
             let indices = job.await;

@@ -1,6 +1,12 @@
 //! Presentation adapter for the immutable scan's read-only location hints.
 use pira_core::storage_roles::{Anchor, Coverage, RoleScope, RoleSummary, RoleTotal, StorageRole};
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ScopeOrigin {
@@ -232,6 +238,8 @@ pub(crate) struct PurposeSummary {
     pub coverage: Coverage,
     pub rows: Vec<PurposeRow>,
     pub unsupported: usize,
+    /// Exact membership in the captured scan's file order. One byte per file.
+    pub unclassified: Arc<[bool]>,
 }
 
 #[derive(Debug)]
@@ -243,8 +251,14 @@ pub(crate) struct PurposeRow {
 
 impl PurposeSummary {
     pub(crate) fn from_summary(summary: RoleSummary, origin: ScopeOrigin) -> Self {
-        // The desktop currently needs totals only. Drop the per-file hint
-        // vector instead of retaining another full index.
+        // Retain only the small membership vector required for a read-only
+        // drilldown. Drop full per-file evidence and never rerun the planner.
+        let unclassified: Arc<[bool]> = summary
+            .hints
+            .iter()
+            .map(|hint| hint.role == StorageRole::Other)
+            .collect::<Vec<_>>()
+            .into();
         let mut rows: Vec<_> = StorageRole::ALL
             .into_iter()
             .filter(|&role| summary.applicable(role))
@@ -263,8 +277,21 @@ impl PurposeSummary {
             coverage: summary.coverage,
             rows,
             unsupported,
+            unclassified,
         }
     }
+}
+
+/// Intersect an existing ordered candidate list with captured membership on
+/// the filter worker. Unknown or stale indices fail closed.
+pub(crate) fn retain_unclassified(
+    matches: &mut Vec<usize>,
+    membership: &[bool],
+    cancel: &AtomicBool,
+) -> bool {
+    matches
+        .retain(|&index| !cancel.load(Ordering::Relaxed) && membership.get(index) == Some(&true));
+    !cancel.load(Ordering::Relaxed)
 }
 
 pub(crate) fn role_name(role: StorageRole) -> &'static str {
@@ -481,6 +508,25 @@ mod tests {
                 role: StorageRole::DeveloperDataLocation
             }]
         );
+    }
+
+    #[test]
+    fn unclassified_membership_intersects_order_and_refuses_stale_indices() {
+        let cancel = AtomicBool::new(false);
+        let mut ordered = vec![3, 1, 2, 0, 100];
+        assert!(retain_unclassified(
+            &mut ordered,
+            &[true, false, true, false],
+            &cancel
+        ));
+        assert_eq!(ordered, vec![2, 0]);
+        cancel.store(true, Ordering::Relaxed);
+        assert!(!retain_unclassified(
+            &mut ordered,
+            &[true, false, true, false],
+            &cancel
+        ));
+        assert!(ordered.is_empty());
     }
 
     #[test]

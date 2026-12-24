@@ -1,12 +1,52 @@
 use super::{Palette, heading, label, panel, sidebar_icon};
+use crate::workspace::{Page, Workspace};
 use crate::{
     storage_purpose::{PurposeState, ScopeOrigin, role_name, share_label},
     typography,
 };
-use gpui::{Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
+use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, relative, rgb};
 use pira_core::human_bytes;
+use pira_core::storage_roles::StorageRole;
 
-pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) -> Div {
+fn open_unclassified(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if this.page != Page::Overview || this.modal_open() || this.unclassified_membership().is_none()
+    {
+        return;
+    }
+    this.navigate_page(Page::Files, window, cx);
+    if this.page == Page::Files {
+        this.apply_unclassified_filter(window, cx);
+    }
+}
+
+pub(super) fn active_filter(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    let clear = div()
+        .id("clear-file-unclassified")
+        .aria_label("Clear purpose filter: Other / unclassified")
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .px_2()
+        .py_1()
+        .border_1()
+        .border_color(rgb(p.border))
+        .hover(move |s| s.bg(rgb(p.active)))
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .child(label("×", p.text));
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(label("Purpose: Other / unclassified", p.text).font_weight(FontWeight::MEDIUM))
+        .child(super::size_distribution::activate(
+            clear,
+            &this.unclassified_clear_focus,
+            |this, window, cx| this.clear_unclassified_filter(window, cx),
+            cx,
+        ))
+}
+
+pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<Workspace>) -> Div {
     let title = || {
         heading("Space by purpose", p)
             .id("storage-purpose-heading")
@@ -14,7 +54,7 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
             .aria_label("Space by purpose")
     };
     let block = panel(p);
-    let summary = match state {
+    let summary = match this.storage_purpose.as_ref() {
         Some(PurposeState::Ready(summary)) => summary,
         Some(PurposeState::Stopped) => {
             return block.child(title()).child(label(
@@ -31,10 +71,11 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
     };
     let mut rows = div().flex().flex_col().gap_1();
     let subtitle = label(
-        "Location and artifact hints, not verified file ownership.",
+        "Location and artifact hints, not file formats or verified ownership.",
         p.dim,
     );
     for (index, row) in summary.rows.iter().enumerate() {
+        let opens_files = row.role == StorageRole::Other && row.total.files > 0;
         let share = share_label(row.share);
         let size = format!(
             "{}{}",
@@ -50,99 +91,123 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
                 .map(|_| format!("{share} of indexed logical size"))
                 .unwrap_or_else(|| "Share unavailable".into())
         );
-        rows = rows.child(
-            div()
-                .id(("storage-purpose-row", index))
-                .role(Role::Group)
-                .aria_label(role_name(row.role))
-                .aria_description(description)
-                .h(px(42.))
-                .flex()
-                .items_center()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .when(compact, |el| el.flex_1())
-                        .when(!compact, |el| el.w(px(216.)).flex_none())
-                        .child(
-                            div()
-                                .size(px(28.))
-                                .flex_none()
-                                .rounded(px(7.))
-                                .bg(rgb(p.active))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(sidebar_icon::purpose(row.role, p.muted)),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    label(role_name(row.role), p.text)
-                                        .font_weight(FontWeight::MEDIUM),
-                                )
-                                .child(
-                                    label(
-                                        format!(
-                                            "{} {}",
-                                            row.total.files,
-                                            if row.total.files == 1 {
-                                                "file"
-                                            } else {
-                                                "files"
-                                            }
-                                        ),
-                                        p.dim,
-                                    )
-                                    .text_size(px(11.))
-                                    .line_height(px(14.)),
-                                ),
-                        ),
-                )
-                .when(!compact, |el| {
-                    el.child(
+        let rendered_row = div()
+            .id(("storage-purpose-row", index))
+            .role(Role::Group)
+            .aria_label(role_name(row.role))
+            .aria_description(if opens_files {
+                format!("{description} Open the indexed files with no matching purpose.")
+            } else {
+                description
+            })
+            .h(px(42.))
+            .flex()
+            .items_center()
+            .gap_3()
+            .rounded(px(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .when(compact, |el| el.flex_1())
+                    .when(!compact, |el| el.w(px(216.)).flex_none())
+                    .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(6.))
-                            .rounded(px(3.))
-                            .overflow_hidden()
-                            .bg(rgb(p.border))
-                            .when_some(row.share, |track, fraction| {
-                                track.child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(fraction.clamp(0.0, 1.0) as f32))
-                                        .rounded(px(3.))
-                                        .bg(rgb(p.muted)),
-                                )
-                            }),
+                            .size(px(28.))
+                            .flex_none()
+                            .rounded(px(7.))
+                            .bg(rgb(p.active))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(sidebar_icon::purpose(row.role, p.muted)),
                     )
-                })
-                .child(
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                label(
+                                    if opens_files {
+                                        format!("{} ›", role_name(row.role))
+                                    } else {
+                                        role_name(row.role).to_owned()
+                                    },
+                                    p.text,
+                                )
+                                .font_weight(FontWeight::MEDIUM),
+                            )
+                            .child(
+                                label(
+                                    format!(
+                                        "{} {}",
+                                        row.total.files,
+                                        if row.total.files == 1 {
+                                            "file"
+                                        } else {
+                                            "files"
+                                        }
+                                    ),
+                                    p.dim,
+                                )
+                                .text_size(px(11.))
+                                .line_height(px(14.)),
+                            ),
+                    ),
+            )
+            .when(!compact, |el| {
+                el.child(
                     div()
-                        .w(px(96.))
-                        .flex_none()
-                        .text_right()
-                        .font_features(typography::tabular())
-                        .child(label(size, p.text).font_weight(FontWeight::SEMIBOLD)),
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(6.))
+                        .rounded(px(3.))
+                        .overflow_hidden()
+                        .bg(rgb(p.border))
+                        .when_some(row.share, |track, fraction| {
+                            track.child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction.clamp(0.0, 1.0) as f32))
+                                    .rounded(px(3.))
+                                    .bg(rgb(p.muted)),
+                            )
+                        }),
                 )
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_none()
-                        .text_right()
-                        .font_features(typography::tabular())
-                        .child(label(share, p.muted)),
-                ),
-        );
+            })
+            .child(
+                div()
+                    .w(px(96.))
+                    .flex_none()
+                    .text_right()
+                    .font_features(typography::tabular())
+                    .child(label(size, p.text).font_weight(FontWeight::SEMIBOLD)),
+            )
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_none()
+                    .text_right()
+                    .font_features(typography::tabular())
+                    .child(label(share, p.muted)),
+            );
+        rows = if opens_files {
+            rows.child(super::size_distribution::activate(
+                rendered_row
+                    .hover(move |s| s.bg(rgb(p.active)))
+                    .focus_visible(move |s| s.border_color(rgb(p.focus))),
+                &this.unclassified_focus,
+                open_unclassified,
+                cx,
+            ))
+        } else {
+            rows.child(rendered_row)
+        };
     }
     let coverage = summary.coverage;
     let total = format!(
@@ -165,7 +230,7 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
         .child(div().h(px(1.)).bg(rgb(p.border)))
         .child(rows)
         .child(label(
-            "Protected locations are based on known names; Other has no matching role. Sizes are logical, not reclaimable-space estimates.",
+            "Protected locations match known names. Select Other to view files without a matching purpose. Sizes are logical, not reclaimable.",
             p.dim,
         ));
     match summary.origin {

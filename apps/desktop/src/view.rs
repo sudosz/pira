@@ -4001,6 +4001,9 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
         .when_some(this.file_size_band, |bar, band| {
             bar.child(size_distribution::active_filter(this, band, p, cx))
         })
+        .when(this.unclassified_filter, |bar| {
+            bar.child(storage_purpose::active_filter(this, p, cx))
+        })
         .when(this.categories_open, |bar| {
             bar.child(
                 div()
@@ -5061,9 +5064,10 @@ impl Render for Workspace {
                             .child(legend),
                     );
                     body = body.child(storage_purpose::render(
-                        self.storage_purpose.as_ref(),
+                        self,
                         p,
                         viewport.width < px(990.),
+                        cx,
                     ));
                     if let Some(folders) = &self.folders {
                         body = body.child(size_distribution::render(self, folders, s, p, cx));
@@ -5126,6 +5130,9 @@ impl Render for Workspace {
                             .gap_2()
                             .child(folder_browser(self, s, p, cx))
                             .child(files_toolbar(self, p, cx))
+                            .when(self.unclassified_filter && folders > 0, |panel| {
+                                panel.child(label("Folder sizes cover all indexed files; only file rows are filtered.", p.dim))
+                            })
                             .child(files_interactions::toolbar(self, p, cx))
                             .child(label(count_caption.clone(), p.dim)
                                 .id("indexed-file-count")
@@ -5170,6 +5177,8 @@ impl Render for Workspace {
                                         }
                                     } else if s.files.is_empty() {
                                         "No files were indexed. Rescan or choose another folder from Overview."
+                                    } else if self.unclassified_filter {
+                                        "No matching unclassified files. Change the search or clear the purpose filter."
                                     } else {
                                         "No matches among indexed files. Try a different name, path, category or size range."
                                     },

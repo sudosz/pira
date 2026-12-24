@@ -36,7 +36,7 @@ fn open_band(
     }
 }
 
-fn activate(
+pub(super) fn activate(
     row: gpui::Stateful<Div>,
     focus: &FocusHandle,
     handler: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + Clone + 'static,
