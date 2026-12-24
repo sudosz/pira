@@ -393,20 +393,33 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
             .into()
         })
         .child(
-            label(name, p.text)
-                .text_size(px(14.))
-                .font_weight(FontWeight::MEDIUM)
+            // Reserve the filename's natural width before the supplementary
+            // parent. A compact selection rail must not hide a short basename
+            // just to retain a decorative fragment of its parent directory.
+            div()
+                .flex_1()
                 .min_w_0()
-                .when(parent.is_some(), |name| name.max_w(relative(0.70)))
-                .truncate(),
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    label(name, p.text)
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .flex_none()
+                        .max_w_full()
+                        .truncate(),
+                )
+                .when_some(parent, |cell, path| {
+                    cell.child(
+                        label(typography::path_label(path), p.dim)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate(),
+                    )
+                }),
         )
-        .when_some(parent, |cell, path| {
-            cell.child(
-                label(typography::path_label(path), p.dim)
-                    .min_w_0()
-                    .truncate(),
-            )
-        })
 }
 
 fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palette) -> Div {
