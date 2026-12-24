@@ -65,6 +65,7 @@ gpui::actions!(
         CloseFileDetails,
         FocusFileSearch,
         ActivateTableSort,
+        ActivateCompareFilter,
         GoToParentFolder,
         GoBackInFiles,
         GoForwardInFiles,
@@ -127,6 +128,8 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("escape", CloseCategoryChooser, Some("CategoryChooser")),
         KeyBinding::new("enter", ActivateTableSort, Some("PiraSortHeader")),
         KeyBinding::new("space", ActivateTableSort, Some("PiraSortHeader")),
+        KeyBinding::new("enter", ActivateCompareFilter, Some("PiraCompareFilter")),
+        KeyBinding::new("space", ActivateCompareFilter, Some("PiraCompareFilter")),
         KeyBinding::new("tab", NextControl, Some("Pira")),
         KeyBinding::new("shift-tab", PreviousControl, Some("Pira")),
         KeyBinding::new("escape", CloseFileDetails, Some("Pira && FileDetails")),
@@ -4072,11 +4075,17 @@ fn sort_header<C: Copy + Eq + 'static>(
     header
 }
 
-fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
+fn compare_row(index: usize, row: &pira_core::compare::Entry, p: Palette) -> gpui::AnyElement {
     let state = table_order::difference_label(&row.difference);
     let size = |bytes: Option<u64>| bytes.map(human_bytes).unwrap_or_else(|| "—".into());
     let sizes = format!("{} / {}", size(row.left_bytes), size(row.right_bytes));
     div()
+        .id(("comparison-row", index))
+        .role(Role::Group)
+        .aria_label(format!(
+            "Comparison path {}; {state}; {sizes}",
+            typography::path_label(&row.relative_path)
+        ))
         .w_full()
         .h(px(38.))
         .flex()
@@ -4094,38 +4103,16 @@ fn compare_row(row: &pira_core::compare::Entry, p: Palette) -> Div {
                 .font_features(typography::tabular())
                 .child(label(sizes, p.dim)),
         )
+        .into_any_element()
 }
 
-fn compare_summary(summary: &pira_core::compare::Summary, p: Palette) -> Div {
-    let group =
-        |id, name: &'static str, stats: &pira_core::compare::GroupSummary, detail: String| {
-            div()
-                .id(id)
-                .role(gpui::Role::Group)
-                .aria_label(format!(
-                    "{name}: {} {}; {detail}",
-                    stats.paths,
-                    if stats.paths == 1 { "path" } else { "paths" }
-                ))
-                .flex_1()
-                .min_w(px(128.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(rgb(p.border))
-                .p_2()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(caption(name, p))
-                .child(
-                    div()
-                        .text_size(px(21.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_features(typography::tabular())
-                        .child(stats.paths.to_string()),
-                )
-                .child(label(detail, p.muted).text_size(px(12.)))
-        };
+fn compare_summary(
+    this: &Workspace,
+    summary: &pira_core::compare::Summary,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> Div {
+    use pira_core::compare::Difference;
     let pair = |stats: &pira_core::compare::GroupSummary| {
         format!(
             "{} / {}",
@@ -4133,33 +4120,103 @@ fn compare_summary(summary: &pira_core::compare::Summary, p: Palette) -> Div {
             human_bytes(stats.second_bytes)
         )
     };
+    let groups = [
+        (
+            Difference::LeftOnly,
+            "Only first",
+            &summary.first_only,
+            human_bytes(summary.first_only.first_bytes),
+        ),
+        (
+            Difference::RightOnly,
+            "Only second",
+            &summary.second_only,
+            human_bytes(summary.second_only.second_bytes),
+        ),
+        (
+            Difference::SizeChanged,
+            "Different size",
+            &summary.different_size,
+            pair(&summary.different_size),
+        ),
+        (
+            Difference::SameSizeUnverified,
+            "Same size · unverified",
+            &summary.same_size_unverified,
+            pair(&summary.same_size_unverified),
+        ),
+    ];
     div()
         .flex()
         .flex_wrap()
         .gap_2()
-        .child(group(
-            "compare-first-only",
-            "Only first",
-            &summary.first_only,
-            human_bytes(summary.first_only.first_bytes),
-        ))
-        .child(group(
-            "compare-second-only",
-            "Only second",
-            &summary.second_only,
-            human_bytes(summary.second_only.second_bytes),
-        ))
-        .child(group(
-            "compare-different-size",
-            "Different size",
-            &summary.different_size,
-            pair(&summary.different_size),
-        ))
-        .child(group(
-            "compare-same-size",
-            "Same size · unverified",
-            &summary.same_size_unverified,
-            pair(&summary.same_size_unverified),
+        .children(groups.into_iter().enumerate().map(
+            |(index, (difference, name, stats, detail))| {
+                let selected = this.compare_filter == Some(difference);
+                let focus = this.compare_filter_focus[index].clone();
+                let click_focus = focus.clone();
+                let accessibility_focus = focus.clone();
+                let entity = cx.weak_entity();
+                div()
+                    .id(("compare-filter", index))
+                    .role(Role::Button)
+                    .aria_toggled(if selected {
+                        gpui::Toggled::True
+                    } else {
+                        gpui::Toggled::False
+                    })
+                    .aria_label(format!(
+                        "{name}: {} {}; {detail}",
+                        stats.paths,
+                        if stats.paths == 1 { "path" } else { "paths" }
+                    ))
+                    .aria_description(if selected {
+                        "Selected. Activate again to show all paths."
+                    } else {
+                        "Filter the comparison to this status."
+                    })
+                    .track_focus(&focus)
+                    .key_context("PiraCompareFilter")
+                    .tab_index(0)
+                    .flex_1()
+                    .min_w(px(128.))
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(rgb(if selected { p.focus } else { p.border }))
+                    .when(selected, |card| card.bg(rgb(p.active)))
+                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                    .hover(move |style| style.bg(rgb(p.active)))
+                    .cursor_pointer()
+                    .p_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(caption(name, p))
+                    .child(
+                        div()
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_features(typography::tabular())
+                            .child(stats.paths.to_string()),
+                    )
+                    .child(label(detail, p.muted).text_size(px(12.)))
+                    .on_click(cx.listener(move |workspace, _, window, cx| {
+                        window.focus(&click_focus, cx);
+                        workspace.toggle_compare_filter(difference, cx);
+                    }))
+                    .on_action(
+                        cx.listener(move |workspace, _: &ActivateCompareFilter, _, cx| {
+                            workspace.toggle_compare_filter(difference, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+                        let _ = entity.update(app, |workspace, cx| {
+                            window.focus(&accessibility_focus, cx);
+                            workspace.toggle_compare_filter(difference, cx);
+                        });
+                    })
+            },
         ))
 }
 
@@ -4169,16 +4226,50 @@ fn compare_results(
     p: Palette,
     cx: &mut Context<Workspace>,
 ) -> Div {
-    let count = report.entries.len();
+    let total = report.entries.len();
+    let count = this.compare_order.visible_len(total);
+    let count_label = if this.compare_filter.is_some() {
+        format!("Showing {count} of {total} file paths")
+    } else {
+        format!("{total} file paths")
+    };
     let base = panel(p)
-        .child(heading(format!("{count} file paths"), p))
+        .child(div().flex().items_center().justify_between().gap_2()
+            .child(heading(count_label.clone(), p).id("compare-path-count").role(Role::Status).aria_label(count_label))
+            .when(this.compare_filter.is_some(), |bar| bar.child(action(
+                "clear-compare-filter", "Show all paths", p, false,
+                |workspace, _, window, cx| {
+                    if let Some(status) = workspace.compare_filter {
+                        use pira_core::compare::Difference;
+                        let index = match status {
+                            Difference::LeftOnly => 0, Difference::RightOnly => 1,
+                            Difference::SizeChanged => 2, Difference::SameSizeUnverified => 3,
+                        };
+                        window.focus(&workspace.compare_filter_focus[index], cx);
+                    }
+                    workspace.clear_compare_filter(cx);
+                }, cx,
+            )))
+        )
         .child(label(
             "Metadata only · Logical bytes, first / second. Equal size does not prove equal contents.",
             p.muted,
         ))
-        .child(compare_summary(&report.summary, p));
-    if count == 0 {
+        .child(compare_summary(this, &report.summary, p, cx))
+        .child(label("Select a status to filter the table.", p.dim))
+        .when(this.compare_order.pending, |panel| {
+            panel.child(label("Updating comparison…", p.dim).id("compare-update-status").role(Role::Status).aria_label("Updating comparison…"))
+        });
+    if total == 0 {
         return base.child(label("Neither folder contains comparable files.", p.dim));
+    }
+    if count == 0 {
+        return base.child(
+            label("No file paths have this status.", p.muted)
+                .id("compare-empty-filter")
+                .role(Role::Status)
+                .aria_label("No file paths have this status."),
+        );
     }
     let render_rows = cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
         let Some(rows) = &this.comparison else {
@@ -4188,9 +4279,9 @@ fn compare_results(
             .filter_map(|i| {
                 this.compare_order
                     .visible_index(i)
-                    .and_then(|index| rows.entries.get(index))
+                    .and_then(|index| rows.entries.get(index).map(|row| (index, row)))
             })
-            .map(|row| compare_row(row, p))
+            .map(|(index, row)| compare_row(index, row, p))
             .collect()
     });
     let list = uniform_list("compare-rows", count, render_rows)
@@ -4211,9 +4302,6 @@ fn compare_results(
             Workspace::sort_comparison,
             cx,
         ))
-        .when(this.compare_order.pending, |panel| {
-            panel.child(label("Sorting…", p.dim))
-        })
         .child(list)
 }
 

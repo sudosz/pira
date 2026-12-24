@@ -309,6 +309,8 @@ pub struct Workspace {
     pub picker_open: bool,
     pub compare_right: Option<PathBuf>,
     pub comparison: Option<Arc<compare::Report>>,
+    pub compare_filter: Option<compare::Difference>,
+    pub compare_filter_focus: [FocusHandle; 4],
     pub file_order: TableOrder<FileColumn>,
     pub file_sort_focus: [FocusHandle; 4],
     pub file_query: Entity<SearchInput>,
@@ -533,6 +535,8 @@ impl Workspace {
             picker_open: false,
             compare_right: None,
             comparison: None,
+            compare_filter: None,
+            compare_filter_focus: std::array::from_fn(|_| cx.focus_handle()),
             file_order: TableOrder::new(FileColumn::Size, Direction::Descending),
             file_sort_focus: std::array::from_fn(|_| cx.focus_handle()),
             file_query,
@@ -1037,6 +1041,7 @@ impl Workspace {
         }
         if compare {
             self.comparison = None;
+            self.compare_filter = None;
             self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
             self.compare_scroll = UniformListScrollHandle::new();
         }
@@ -1130,6 +1135,7 @@ impl Workspace {
         self.duplicate_review.reset();
         self.compare_right = None;
         self.comparison = None;
+        self.compare_filter = None;
         self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
         self.compare_scroll = UniformListScrollHandle::new();
         self.message = "Scanning selected location…".into();
@@ -1336,6 +1342,7 @@ impl Workspace {
             return;
         }
         self.comparison = None;
+        self.compare_filter = None;
         self.compare_order = TableOrder::new(CompareColumn::Path, Direction::Ascending);
         self.compare_scroll = UniformListScrollHandle::new();
         self.compare_right = Some(right.clone());
@@ -1603,22 +1610,55 @@ impl Workspace {
     }
 
     pub fn sort_comparison(&mut self, column: CompareColumn, cx: &mut Context<Self>) {
-        let Some(comparison) = self.comparison.clone() else {
-            return;
-        };
-        if self.compare_order.pending || comparison.entries.is_empty() {
-            return;
-        }
         let initial = if column == CompareColumn::Sizes {
             Direction::Descending
         } else {
             Direction::Ascending
         };
         let direction = self.compare_order.next_direction(column, initial);
+        self.update_comparison_order(column, direction, self.compare_filter, cx);
+    }
+
+    pub fn toggle_compare_filter(&mut self, status: compare::Difference, cx: &mut Context<Self>) {
+        let filter = if self.compare_filter == Some(status) {
+            None
+        } else {
+            Some(status)
+        };
+        self.update_comparison_order(
+            self.compare_order.column,
+            self.compare_order.direction,
+            filter,
+            cx,
+        );
+    }
+
+    pub fn clear_compare_filter(&mut self, cx: &mut Context<Self>) {
+        self.update_comparison_order(
+            self.compare_order.column,
+            self.compare_order.direction,
+            None,
+            cx,
+        );
+    }
+
+    fn update_comparison_order(
+        &mut self,
+        column: CompareColumn,
+        direction: Direction,
+        filter: Option<compare::Difference>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(comparison) = self.comparison.clone() else {
+            return;
+        };
+        if self.compare_order.pending || comparison.entries.is_empty() {
+            return;
+        }
         self.compare_order.pending = true;
         let rows = comparison.clone();
         let job = cx.background_spawn(async move {
-            table_order::sort_comparison(&rows.entries, column, direction)
+            table_order::sort_comparison(&rows.entries, column, direction, filter)
         });
         cx.spawn(async move |weak, cx| {
             let indices = job.await;
@@ -1628,6 +1668,7 @@ impl Workspace {
                     .as_ref()
                     .is_some_and(|current| Arc::ptr_eq(current, &comparison))
                 {
+                    this.compare_filter = filter;
                     this.compare_order.apply(column, direction, indices);
                     this.compare_scroll
                         .scroll_to_item_strict(0, ScrollStrategy::Top);

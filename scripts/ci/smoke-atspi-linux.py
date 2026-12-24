@@ -326,11 +326,46 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: find("Sort by STATUS: ascending"), "status sort applied")
         for name in expected_labels:
             wait(lambda name=name: find(name), "unchanged " + name)
+
+        def compared_paths():
+            paths = []
+            for node in tree(app()):
+                label = (node.get_name() or "").replace("\u2066", "").replace("\u2069", "")
+                if label.startswith("Comparison path "):
+                    paths.append(label.split(";")[0].removeprefix("Comparison path "))
+            return paths
+
+        wait(lambda: set(compared_paths()) == {"first.txt", "second.txt", "different.txt", "same.txt"},
+             "all four actual comparison rows")
+        click(wait(lambda: find(expected_labels[1]), "Only second filter"))
+        wait(lambda: find("Showing 1 of 4 file paths") and compared_paths() == ["second.txt"],
+             "Only second filtered exact row")
+        click(wait(lambda: find("Sort by FIRST / SECOND: not sorted"), "sort filtered results"))
+        wait(lambda: find("Sort by FIRST / SECOND: descending") and compared_paths() == ["second.txt"],
+             "sort respects selected filter")
+        click(wait(lambda: find("Show all paths"), "clear comparison filter"))
+        wait(lambda: find("4 file paths") and set(compared_paths()) == {"first.txt", "second.txt", "different.txt", "same.txt"},
+             "clear restores all actual rows and retained sort")
+        wait(lambda: find("Sort by FIRST / SECOND: descending"), "sort preserved on clear")
+        ids = subprocess.check_output(["xdotool", "search", "--all", "--onlyvisible",
+                                        "--pid", str(pid), "--name", "^Pira$"], text=True).split()
+        assert len(ids) == 1
+        subprocess.run(["xdotool", "windowfocus", "--sync", ids[0]], check=True, timeout=5)
+        click(wait(lambda: find(expected_labels[3]), "same-size unverified filter"))
+        wait(lambda: find("Showing 1 of 4 file paths") and compared_paths() == ["same.txt"],
+             "unverified same-size filter does not compare bytes")
+        wait(lambda: (node if (node := find(expected_labels[3])) and
+                      node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+             "same-size filter retains keyboard focus")
+        send_key("Return")
+        wait(lambda: find("4 file paths") and len(compared_paths()) == 4, "same card toggles back to all")
+        for name in expected_labels:
+            wait(lambda name=name: find(name), "exact original total " + name)
         # The second path is selected only by the strict private portal shim.
         import json
         assert [json.loads(line) for line in (stage / "picks.jsonl").read_text().splitlines()] == [
             ["Select the folder to compare", "compare-second"]]
-        print("Compare metadata summary: four exact counts and per-side bytes; unverified equal-size group; sort preserves summary.")
+        print("Compare metadata summary: four exact counts and per-side bytes; unverified equal-size group; filter/toggle/clear and size-sort preserve original totals.")
         return
 
     if visual_audit:

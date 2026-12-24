@@ -443,7 +443,7 @@ pira compare /path/to/first /path/to/second
 pira compare /path/to/first /path/to/second --summary
 ```
 
-Compare lists paths from both complete inventories. The desktop summary and optional path-free CLI summary show counts and logical bytes for first-only, second-only, different-size and same-size-unverified paths. Matching sizes are not a content comparison; no deletions or writes are authorized. An incomplete inventory fails instead of implying files are missing. The summary still builds the same two inventories.
+Compare lists paths from both complete inventories. The desktop summary and optional path-free CLI summary show counts and logical bytes for first-only, second-only, different-size and same-size-unverified paths. Select any status card to filter the table without rescanning. Its totals stay tied to the complete comparison, and selecting it again or choosing Show all paths restores every row and preserves the current sort. Matching sizes are not a content comparison; no deletions or writes are authorized. An incomplete inventory fails instead of implying files are missing. The summary still builds the same two inventories.
 
 On Linux, duplicate discovery reads regular local files within the selected
 filesystem without updating their access times. If it cannot make that read,

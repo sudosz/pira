@@ -1,5 +1,5 @@
 use pira_core::{classify::Category, compare, scan};
-use std::{cmp::Ordering, path::Path, sync::Arc};
+use std::{cmp::Ordering, sync::Arc};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileColumn {
@@ -74,6 +74,10 @@ impl<C: Copy + Eq> TableOrder<C> {
         self.indices.clone()
     }
 
+    pub fn visible_len(&self, total: usize) -> usize {
+        self.indices.as_ref().map_or(total, |indices| indices.len())
+    }
+
     pub fn apply(&mut self, column: C, direction: Direction, indices: Vec<usize>) {
         self.column = column;
         self.direction = direction;
@@ -114,21 +118,6 @@ fn compare_sizes(a: Option<u64>, b: Option<u64>, direction: Direction) -> Orderi
     }
 }
 
-fn sorted_indices<T>(
-    rows: &[T],
-    compare: impl Fn(&T, &T) -> Ordering,
-    path: impl Fn(&T) -> &Path,
-) -> Vec<usize> {
-    let mut indices: Vec<_> = (0..rows.len()).collect();
-    indices.sort_unstable_by(|&i, &j| {
-        let (a, b) = (&rows[i], &rows[j]);
-        compare(a, b)
-            .then_with(|| path(a).cmp(path(b)))
-            .then_with(|| i.cmp(&j))
-    });
-    indices
-}
-
 pub fn sort_files(rows: &[scan::Entry], column: FileColumn, direction: Direction) -> Vec<usize> {
     let mut indices: Vec<_> = (0..rows.len()).collect();
     sort_file_subset(rows, &mut indices, column, direction);
@@ -156,22 +145,32 @@ pub fn sort_file_subset(
     });
 }
 
+/// Select and sort indices off the UI thread, never opening either folder again.
 pub fn sort_comparison(
     rows: &[compare::Entry],
     column: CompareColumn,
     direction: Direction,
+    filter: Option<compare::Difference>,
 ) -> Vec<usize> {
-    sorted_indices(
-        rows,
-        |a, b| match column {
+    let mut indices: Vec<_> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| filter.is_none_or(|status| row.difference == status))
+        .map(|(index, _)| index)
+        .collect();
+    indices.sort_unstable_by(|&i, &j| {
+        let (a, b) = (&rows[i], &rows[j]);
+        match column {
             CompareColumn::Path => direction.apply(a.relative_path.cmp(&b.relative_path)),
             CompareColumn::Status => direction
                 .apply(difference_label(&a.difference).cmp(difference_label(&b.difference))),
             CompareColumn::Sizes => compare_sizes(a.left_bytes, b.left_bytes, direction)
                 .then_with(|| compare_sizes(a.right_bytes, b.right_bytes, direction)),
-        },
-        |row| &row.relative_path,
-    )
+        }
+        .then_with(|| a.relative_path.cmp(&b.relative_path))
+        .then_with(|| i.cmp(&j))
+    });
+    indices
 }
 
 #[cfg(test)]
@@ -245,16 +244,52 @@ mod tests {
             row("d", Some(3), Some(2), SizeChanged),
         ];
         assert_eq!(
-            sort_comparison(&rows, CompareColumn::Sizes, Direction::Ascending),
+            sort_comparison(&rows, CompareColumn::Sizes, Direction::Ascending, None),
             [3, 1, 2, 0]
         );
         assert_eq!(
-            sort_comparison(&rows, CompareColumn::Sizes, Direction::Descending),
+            sort_comparison(&rows, CompareColumn::Sizes, Direction::Descending, None),
             [1, 3, 2, 0]
         );
         assert_eq!(
-            sort_comparison(&rows, CompareColumn::Status, Direction::Ascending),
+            sort_comparison(&rows, CompareColumn::Status, Direction::Ascending, None),
             [2, 0, 1, 3]
+        );
+        assert_eq!(
+            sort_comparison(
+                &rows,
+                CompareColumn::Sizes,
+                Direction::Ascending,
+                Some(SizeChanged)
+            ),
+            [3, 1]
+        );
+        assert_eq!(
+            sort_comparison(
+                &rows,
+                CompareColumn::Sizes,
+                Direction::Descending,
+                Some(SizeChanged)
+            ),
+            [1, 3]
+        );
+        assert_eq!(
+            sort_comparison(
+                &rows,
+                CompareColumn::Path,
+                Direction::Ascending,
+                Some(RightOnly)
+            ),
+            [0]
+        );
+        assert!(
+            sort_comparison(
+                &rows,
+                CompareColumn::Path,
+                Direction::Ascending,
+                Some(SameSizeUnverified)
+            )
+            .is_empty()
         );
     }
 
