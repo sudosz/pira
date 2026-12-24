@@ -82,11 +82,41 @@ def copy_path_target(rows):
 
 def wait_cleanup_copy_path(window, image):
     expire = time.monotonic() + 18
+    frames = 0
     while time.monotonic() < expire:
         if target := copy_path_target(words(window, image)):
             return target
+        frames += 1
+        if frames % 2 == 0:
+            # Group summaries occupy a little more space at compact size;
+            # scroll only within the main panel to expose expanded actions.
+            run("xdotool", "mousemove", "--window", window, "760", "445", "click", "5")
         time.sleep(.18)
     raise RuntimeError("Expected the exact Copy path action, not Copy summary")
+
+
+def up_button_target(rows):
+    """Allow the rendered up-arrow glyph fused with Up, only beside Forward."""
+    for forward in rows:
+        if normalize(forward["text"] or "") != "forward" or int(forward["left"]) <= 185:
+            continue
+        y = int(forward["top"])
+        edge = int(forward["left"]) + int(forward["width"])
+        for target in rows:
+            if (normalize(target["text"] or "") in ("up", "tup")
+                    and abs(int(target["top"]) - y) <= 5
+                    and 4 <= int(target["left"]) - edge <= 55):
+                return target
+    return None
+
+
+def wait_up_button(window, image):
+    expire = time.monotonic() + 18
+    while time.monotonic() < expire:
+        if target := up_button_target(words(window, image)):
+            return target
+        time.sleep(.18)
+    raise RuntimeError("Expected the Up button beside Forward")
 
 
 def click_overview_sidebar(window, image):
@@ -640,8 +670,8 @@ def main():
                     cleanup_summary = normalize(" ".join(
                         row["text"] for row in words(window, image) if row["text"]
                     ))
-                    if "showing1of1" not in cleanup_summary or "python" not in cleanup_summary:
-                        raise RuntimeError("Expected exactly one CPython Cleanup candidate")
+                    if "viewingallsuggestions1of1" not in cleanup_summary or "python" not in cleanup_summary:
+                        raise RuntimeError(f"Expected exactly one CPython Cleanup candidate; observed {cleanup_summary}")
                     # Narrow rows intentionally elide long names. Expand the
                     # visible suggestion and verify the exact clipboard data,
                     # not the OCR rendition of the compact filename.
@@ -661,8 +691,8 @@ def main():
                         raise RuntimeError("Cleanup did not copy the exact approved fixture path")
                     print("Cleanup shows only the recognized fixture and copies its exact path.", flush=True)
                     click(window, wait_for(window, image, "Inspect", region=lambda row: int(row["left"]) > 185))
-                    # Both controls above must be usable without scrolling at
-                    # 880×550; allow room for the separate outcome below them.
+                    # Both controls above must be usable in the compact view.
+                    # The expanded panel may scroll; allow room for its outcome.
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")
                     wait_for(window, image, "allocated", region=lambda row: int(row["left"]) > 185)
                     wait_for(window, image, "filesystem", region=lambda row: int(row["left"]) > 185)
@@ -708,7 +738,7 @@ def main():
                     click(window, wait_for(window, image, "Document"))
                     click(window, wait_for(window, image, "categories"))
                     wait_for(window, image, "Winter.png")
-                    click(window, wait_for(window, image, "Up"))
+                    click(window, wait_up_button(window, image))
                     wait_for(window, image, "Beacon.txt", absent="North.txt")
                     click(window, wait_for(window, image, "Root"))
                     wait_for(window, image, "South.txt", absent="Beacon.txt")

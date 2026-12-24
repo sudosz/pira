@@ -896,7 +896,12 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                             ("Vite · 1", vite_bytes), ("Ruff · 1", ruff_bytes)):
             wait(lambda: group_matches(name, value), f"exact summary bytes and share for {name}")
         assert not find("Cargo · 0") and not find("npm · 0"), "Empty group was rendered"
-        click(wait(lambda: group_matches("All suggestions · 4", total), "all suggestions summary"))
+        ids = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--name", "^Pira$"], capture_output=True, text=True, check=True, timeout=5).stdout.split()
+        assert len(ids) == 1, "No uniquely mapped Pira window for group keyboard test"
+        subprocess.run(["xdotool", "windowfocus", "--sync", ids[0]], check=True, timeout=5)
+        node = wait(lambda: group_matches("All suggestions · 4", total), "all suggestions summary")
+        assert node.get_role() == Atspi.Role.TOGGLE_BUTTON, "Expected native group control"
+        click(node)
         wait(lambda: (node if (node := find("All suggestions · 4")) and
                       node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
              "summary row keyboard focus")
@@ -905,7 +910,13 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                       node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
              "Tab focuses the next summary row")
         send_key("Return")
-        wait(lambda: find("Viewing CPython · 2 of 2 · largest first"), "keyboard-selected group")
+        def keyboard_group_selected():
+            node = group_matches("CPython · 2", py_bytes)
+            if not node or not node.get_state_set().contains(Atspi.StateType.FOCUSED) or "Currently viewing." not in (node.get_description() or ""):
+                return None
+            visible = [n.get_description() or "" for n in tree(app()) if n.get_name() in ("Show full path", "Hide full path")]
+            return node if len(visible) == 2 and all(any(folder in path for path in visible) for folder in ("نمونه-Alpha", "نمونه-Beta")) else None
+        wait(keyboard_group_selected, "keyboard-selected exact CPython group and rows")
         print("Cleanup groups: exact all-group logical bytes and shares, native keyboard filter.")
         for folder in ("نمونه-Beta", "نمونه-Alpha"):
             relative = f"{folder}/__pycache__/module.cpython-312.pyc"

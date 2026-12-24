@@ -52,6 +52,16 @@ class ExplorerTarget(unittest.TestCase):
         joined = row("Copy path", 230, 350)
         self.assertEqual(target([summary, summary_end, joined]), joined)
 
+    def test_up_icon_fusion_requires_toolbar_neighbor(self):
+        target = SMOKE["up_button_target"]
+        forward = row("Forward", 287, 80)
+        fused = row("tUp", 360, 80)
+        unrelated = row("tUp", 360, 220)
+        self.assertEqual(target([forward, fused, unrelated]), fused)
+        self.assertEqual(target([forward, row("Up", 357, 81)]), row("Up", 357, 81))
+        self.assertIsNone(target([fused, unrelated]))
+        self.assertIsNone(target([forward, unrelated, row("Up", 690, 80)]))
+
     def test_single_ocr_word_can_include_the_selection_count(self):
         find = SMOKE["find"]
         whole = row("1selected", 50, 25)
