@@ -1393,9 +1393,31 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         except (GLib.Error, AttributeError):
             return None
 
+    def selection_exact(*names):
+        # The visible counter and the actual toggled rows are independent
+        # signals; focus or a highlight is not evidence of selection.
+        rows = {name: indexed_named("Select " + name)
+                for name in ("read-only.txt", "small-sort.txt")}
+        if any(row is None for row in rows.values()):
+            return False
+        selected = {name for name, row in rows.items()
+                    if row.get_state_set().contains(Atspi.StateType.PRESSED)}
+        counter = find(f"{len(names)} selected") if names else None
+        return (selected == set(names)
+                and (bool(counter) and bool(find("Clear selection")) if names
+                     else not find("1 selected") and not find("2 selected")
+                     and not find("Clear selection")))
+
+    def pointer_click(node):
+        rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+        # GPUI's AT-SPI bounds are window-local on this X11 runner.
+        subprocess.run(["xdotool", "mousemove", "--window", sort_windows[0],
+                        str(rect.x + rect.width // 2), str(rect.y + rect.height // 2),
+                        "click", "1"], check=True, timeout=5)
+
     before = wait(indexed_geometry, "inset indexed rows align with headers and 30 px action targets")
     click(wait(lambda: indexed_named("Select read-only.txt"), "select through inset row"))
-    wait(lambda: find("1 selected"), "selected file still announced")
+    wait(lambda: selection_exact("read-only.txt"), "AT-SPI selects exact file and announces 1 selected")
     after = wait(indexed_geometry, "selected rows preserve pitch and alignment")
     # Selection adds its existing toolbar, so absolute row y may move. The
     # surface width/height and row-to-row pitch must remain unchanged.
@@ -1407,18 +1429,33 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     subprocess.run(["xdotool", "mousemove", "--window", sort_windows[0],
                     str(hover[0] + hover[2] // 2), str(hover[1] + hover[3] // 2)],
                    check=True, timeout=5)
-    wait(lambda: find("1 selected") and indexed_geometry(), "hover leaves selection and geometry intact")
+    time.sleep(.2)
+    wait(lambda: selection_exact("read-only.txt") and indexed_geometry(),
+         "hover leaves exact selection and geometry intact")
     if screenshots:
         subprocess.run(["import", "-window", sort_windows[0], str(screenshots / "indexed-row-inset.png")],
                        check=True, timeout=7)
+
+    pointer_click(wait(lambda: indexed_named("Select small-sort.txt"), "native second file target"))
+    wait(lambda: selection_exact("small-sort.txt"), "plain click replaces exact file selection")
+    pointer_click(wait(lambda: find("Add file to selection"), "add first file checkbox"))
+    wait(lambda: selection_exact("read-only.txt", "small-sort.txt"), "checkbox adds exact second selection")
+    target = wait(lambda: indexed_named("Select read-only.txt"), "keyboard file target")
+    assert target.get_component_iface().grab_focus(), "could not focus exact file target"
+    wait(lambda: (node if (node := indexed_named("Select read-only.txt")) and
+                  node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+         "exact file receives keyboard focus")
+    send_key("space")
+    wait(lambda: selection_exact("read-only.txt"), "keyboard replaces selection with exact focused file")
     click(wait(lambda: find("Clear selection"), "clear inset row selection"))
-    wait(lambda: not find("1 selected") and indexed_geometry(), "selection clear restores plain rows")
+    wait(lambda: selection_exact() and indexed_geometry(), "selection clear restores plain rows")
+    print("Indexed row selection: exact AT-SPI state and counter, mouse replacement, checkbox, keyboard, hover, clear, and unchanged row pitch.")
 
     def focused_sort(label):
         node = find(label)
         return node if node and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None
 
-    click(sort_button)
+    click(wait(lambda: find("Sort by LOGICAL SIZE: descending"), "current descending size header"))
     wait(lambda: find("Sort by LOGICAL SIZE: ascending"), "ascending sort after AT-SPI action")
     wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "actual smallest-first rows")
     wait(lambda: focused_sort("Sort by LOGICAL SIZE: ascending"), "ascending header retains keyboard focus")

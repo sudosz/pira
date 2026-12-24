@@ -105,14 +105,17 @@ impl Selection {
 pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let count = this.file_selection.items.len();
     div().flex().items_center().gap_2().when(count > 0, |bar| {
-        bar.child(label(
-            if count == SELECTION_LIMIT {
-                format!("{count} selected · selection limit reached")
-            } else {
-                format!("{count} selected")
-            },
-            p.text,
-        ))
+        let message = if count == SELECTION_LIMIT {
+            format!("{count} selected · selection limit reached")
+        } else {
+            format!("{count} selected")
+        };
+        bar.child(
+            label(message.clone(), p.text)
+                .id("indexed-file-selection-count")
+                .role(Role::Status)
+                .aria_label(message),
+        )
         .child(action(
             "clear-files-selection",
             "Clear selection",
