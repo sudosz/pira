@@ -3,7 +3,7 @@
 //! These are location and candidate hints, not verified ownership, file types,
 //! cleanup approvals or free-space estimates. No path is reopened here.
 use crate::{
-    plan::{self, CandidateKind},
+    plan::{self, CandidateKind, CleanupPlan},
     scan::Scan,
 };
 use std::{
@@ -372,6 +372,16 @@ pub enum RoleError {
 /// follow the scan's existing logical-per-path convention; per-entry allocated
 /// bytes are never summed as those can describe the same inode twice.
 pub fn role_summary(scan: &Scan, scope: &RoleScope) -> Result<RoleSummary, RoleError> {
+    role_summary_and_plan(scan, scope).map(|(summary, _)| summary)
+}
+
+/// Produce the storage-purpose summary and the usual review-only cleanup plan
+/// together. Both results describe the same immutable snapshot and reuse one
+/// planner pass. The returned plan grants no authorization or new I/O.
+pub fn role_summary_and_plan(
+    scan: &Scan,
+    scope: &RoleScope,
+) -> Result<(RoleSummary, CleanupPlan), RoleError> {
     if !absolute_path(&scan.root) {
         return Err(RoleError::InvalidRoot);
     }
@@ -409,17 +419,23 @@ pub fn role_summary(scan: &Scan, scope: &RoleScope) -> Result<RoleSummary, RoleE
     }
 
     // Reuse the review planner's exact, marker-backed, protected-scope rules.
-    // Move its path keys instead of cloning them again; no extra walk.
-    let candidates: HashMap<_, _> = plan::propose(scan)
+    // Borrow its keys rather than copying them; the caller can reuse the plan
+    // instead of repeating the default planner pass on the same snapshot.
+    let cleanup = plan::propose(scan);
+    let candidates: HashMap<_, _> = cleanup
         .candidates
-        .into_iter()
-        .map(|candidate| (candidate.path, candidate.kind))
+        .iter()
+        .map(|candidate| (candidate.path.as_path(), candidate.kind))
         .collect();
     let mut counts = [0usize; StorageRole::ALL.len()];
     let mut bytes = [0u128; StorageRole::ALL.len()];
     let mut hints = Vec::with_capacity(scan.files.len());
     for entry in &scan.files {
-        let hint = classify_role(&entry.path, scope, candidates.get(&entry.path).copied());
+        let hint = classify_role(
+            &entry.path,
+            scope,
+            candidates.get(entry.path.as_path()).copied(),
+        );
         counts[hint.role.index()] += 1;
         bytes[hint.role.index()] += u128::from(entry.bytes);
         hints.push(hint);
@@ -429,7 +445,7 @@ pub fn role_summary(scan: &Scan, scope: &RoleScope) -> Result<RoleSummary, RoleE
         logical_bytes: bytes[index].min(u128::from(u64::MAX)) as u64,
         saturated: bytes[index] > u128::from(u64::MAX),
     });
-    Ok(RoleSummary {
+    let summary = RoleSummary {
         totals,
         hints,
         applicable_locations: scope.locations_in_scope(&scan.root),
@@ -442,7 +458,8 @@ pub fn role_summary(scan: &Scan, scope: &RoleScope) -> Result<RoleSummary, RoleE
             excluded_directories: scan.excluded_directories,
             skipped_links: scan.skipped_links,
         },
-    })
+    };
+    Ok((summary, cleanup))
 }
 
 #[cfg(test)]
@@ -752,6 +769,34 @@ mod tests {
         assert!(!summary.applicable(CacheLocation));
         assert_eq!(summary.share(CacheLocation), None);
         assert_eq!(summary.hints[0].role, Other);
+    }
+
+    #[test]
+    fn combined_summary_and_cleanup_preserve_the_default_plan() {
+        let root = fixture_root();
+        let scan = synthetic(
+            &root,
+            &[
+                ("project/pyproject.toml", 10),
+                ("project/.pytest_cache/README.md", 1),
+                ("project/.pytest_cache/.gitignore", 1),
+                ("project/.pytest_cache/CACHEDIR.TAG", 1),
+                ("project/.pytest_cache/v/cache/lastfailed", 9),
+                ("ordinary.txt", 100),
+            ],
+        );
+        let scope = RoleScope::default();
+        let (summary, plan) = role_summary_and_plan(&scan, &scope).unwrap();
+        assert_eq!(summary, role_summary(&scan, &scope).unwrap());
+        assert_eq!(
+            serde_json::to_value(plan).unwrap(),
+            serde_json::to_value(plan::propose(&scan)).unwrap()
+        );
+        partition(&summary, &scan);
+        assert_eq!(
+            summary.total(StorageRole::DeveloperArtifact).logical_bytes,
+            9
+        );
     }
 
     #[test]
