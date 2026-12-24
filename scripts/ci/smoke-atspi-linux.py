@@ -1338,6 +1338,62 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     assert len(sort_windows) == 1
     subprocess.run(["xdotool", "windowfocus", "--sync", sort_windows[0]], check=True, timeout=5)
 
+    def indexed_named(name):
+        return next((node for node in tree(app())
+                     if (node.get_name() or "").translate({0x2066: None, 0x2069: None}) == name), None)
+
+    def indexed_geometry():
+        try:
+            extent = lambda node: node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            name_header = find("Sort by NAME / PATH: not sorted")
+            date_header = next((node for node in tree(app())
+                                if (node.get_name() or "").startswith("Sort by MODIFIED:")), None)
+            if name_header is None or date_header is None:
+                return None
+            name_x, date_x = extent(name_header).x, extent(date_header).x
+            shapes = {}
+            for name, modified in (("read-only.txt", "2001-09-09 01:46 UTC"),
+                                   ("small-sort.txt", "2023-11-14 22:13 UTC")):
+                row = indexed_named("Select " + name)
+                action = indexed_named("Actions for " + name)
+                date = find("Indexed modified time: " + modified)
+                if row is None or action is None or date is None:
+                    return None
+                row, action, date = map(extent, (row, action, date))
+                # Name selection and action targets fit within the same
+                # inset 34 px surface; neither reflows the virtual 38 px pitch.
+                if not (30 <= row.height <= 34 and action.width >= 30 and action.height == 30
+                        and abs(row.x - name_x) <= 2 and abs(date.x - date_x) <= 2
+                        and abs(row.y + row.height / 2 - action.y - action.height / 2) <= 2):
+                    return None
+                shapes[name] = (row.x, row.y, row.width, row.height)
+            if abs(abs(shapes["read-only.txt"][1] - shapes["small-sort.txt"][1]) - 38) > 1:
+                return None
+            return shapes
+        except (GLib.Error, AttributeError):
+            return None
+
+    before = wait(indexed_geometry, "inset indexed rows align with headers and 30 px action targets")
+    click(wait(lambda: indexed_named("Select read-only.txt"), "select through inset row"))
+    wait(lambda: find("1 selected"), "selected file still announced")
+    after = wait(indexed_geometry, "selected rows preserve pitch and alignment")
+    # Selection adds its existing toolbar, so absolute row y may move. The
+    # surface width/height and row-to-row pitch must remain unchanged.
+    assert all((before[name][0], *before[name][2:]) == (after[name][0], *after[name][2:])
+               for name in before), "Selection changed the row geometry"
+    # Hover another row without selecting it; optional screenshots show the
+    # restrained highlight and separated selected surface together.
+    hover = after["small-sort.txt"]
+    subprocess.run(["xdotool", "mousemove", "--window", sort_windows[0],
+                    str(hover[0] + hover[2] // 2), str(hover[1] + hover[3] // 2)],
+                   check=True, timeout=5)
+    wait(lambda: find("1 selected") and indexed_geometry(), "hover leaves selection and geometry intact")
+    if screenshots:
+        subprocess.run(["import", "-window", sort_windows[0], str(screenshots / "indexed-row-inset.png")],
+                       check=True, timeout=7)
+    click(wait(lambda: find("Clear selection"), "clear inset row selection"))
+    wait(lambda: not find("1 selected") and indexed_geometry(), "selection clear restores plain rows")
+
     def focused_sort(label):
         node = find(label)
         return node if node and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None
@@ -1382,6 +1438,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         return (name.width >= 100 and date.width >= 85 and
                 name.x + name.width <= date.x and date.x + date.width <= 880)
     wait(compact_headers_fit, "compact name and modified headers fit without overlap")
+    wait(indexed_geometry, "compact inset rows still align with column headers and action targets")
     click(wait(lambda: find("Sort by MODIFIED: not sorted"), "compact modified sort"))
     wait(lambda: find("Sort by MODIFIED: descending"), "modified sorting available at compact width")
     wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "compact newest-first rows")

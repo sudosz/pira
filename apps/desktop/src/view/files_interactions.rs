@@ -10,6 +10,40 @@ use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 const SELECTION_LIMIT: usize = 4096;
 pub(super) const RAIL_WIDTH: f32 = 12.;
+// Keep one virtual-list measurement for file/folder, hover, selection and
+// focus. The state surface is inset within the pitch rather than changing it.
+const ROW_PITCH: f32 = 38.;
+const ROW_INSET_Y: f32 = 2.;
+const ROW_INSET_X: f32 = 4.;
+const ROW_PADDING_X: f32 = 5.;
+const ROW_BORDER: f32 = 1.;
+const ROW_SURFACE_HEIGHT: f32 = ROW_PITCH - ROW_INSET_Y * 2.;
+pub(super) const ROW_CONTENT_INSET: f32 = ROW_INSET_X + ROW_PADDING_X + ROW_BORDER;
+
+pub(super) fn indexed_row_surface(
+    name: impl IntoElement,
+    kind: String,
+    bytes: u64,
+    p: Palette,
+) -> Div {
+    file_row_with_name(name, kind, bytes, p)
+        .h(px(ROW_SURFACE_HEIGHT))
+        .px(px(ROW_PADDING_X))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+}
+
+pub(super) fn indexed_row_frame(surface: impl IntoElement) -> Div {
+    div()
+        .w_full()
+        .h(px(ROW_PITCH))
+        .flex()
+        .flex_col()
+        .px(px(ROW_INSET_X))
+        .py(px(ROW_INSET_Y))
+        .child(surface)
+}
 
 #[derive(Default)]
 pub(crate) struct Selection {
@@ -128,7 +162,10 @@ pub(super) fn row(
         .items_center()
         .gap_2()
         .cursor_pointer()
-        .focus_visible(move |s| s.bg(rgb(p.active)))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.bg(rgb(p.border)).border_color(rgb(p.focus)))
         .when(multi, |cell| {
             let mark = div()
                 .id(("indexed-file-checkbox", id))
@@ -192,7 +229,7 @@ pub(super) fn row(
             cx.notify();
         }));
     let path = entry.path.clone();
-    file_row_with_name(
+    let surface = indexed_row_surface(
         name,
         table_order::category_label(entry.category).to_owned(),
         entry.bytes,
@@ -202,7 +239,7 @@ pub(super) fn row(
     .when(selected, |row| {
         row.bg(rgb(p.active)).border_color(rgb(p.focus))
     })
-    .hover(move |row| row.bg(rgb(if selected { p.active } else { p.border })))
+    .hover(move |row| row.bg(rgb(p.active)))
     .on_mouse_down(
         MouseButton::Right,
         cx.listener(move |this, _: &MouseDownEvent, window, cx| {
@@ -237,7 +274,8 @@ pub(super) fn row(
                 cx,
             ))
             .child(overview_files::options(this, id, entry, p, cx)),
-    )
+    );
+    indexed_row_frame(surface)
 }
 
 fn scrollbar_geometry(height: Pixels, maximum: Pixels, offset: Pixels) -> Option<(Pixels, Pixels)> {
@@ -355,6 +393,16 @@ pub(super) fn named_scrollbar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_row_insets_preserve_the_pitch_and_action_height() {
+        assert_eq!(ROW_PITCH, 38.);
+        assert_eq!(ROW_SURFACE_HEIGHT, 34.);
+        assert_eq!(ROW_CONTENT_INSET, 10.);
+        // Stable transparent border and the 30 px action targets both fit.
+        assert_eq!(ROW_SURFACE_HEIGHT - 2. * ROW_BORDER, 32.);
+        assert_eq!(ROW_SURFACE_HEIGHT + 2. * ROW_INSET_Y, ROW_PITCH);
+    }
 
     #[test]
     fn selection_toggle_and_range_use_stable_ids() {

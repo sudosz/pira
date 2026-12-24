@@ -3913,21 +3913,26 @@ fn indexed_folder_row(
 ) -> impl IntoElement {
     let name = path.file_name().map_or(path, Path::new);
     let target = path.to_owned();
-    file_row_with_name(explorer_name_cell(name, true, p), "Folder".into(), bytes, p)
-        .id(("indexed-folder", index))
-        .role(gpui::Role::Button)
-        .aria_label(format!("Open folder {}", typography::path_label(name)))
-        .tab_index(0)
-        .border_color(rgb(p.border))
-        .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
-        .cursor_pointer()
-        .hover(move |style| style.bg(rgb(p.active)))
-        .child(indexed_modified_cell(("folder-modified", index), None, p))
-        .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            window.focus(&this.focus, cx);
-            this.set_files_folder(Some(target.clone()), cx);
-        }))
+    let surface = files_interactions::indexed_row_surface(
+        explorer_name_cell(name, true, p),
+        "Folder".into(),
+        bytes,
+        p,
+    )
+    .id(("indexed-folder", index))
+    .role(gpui::Role::Button)
+    .aria_label(format!("Open folder {}", typography::path_label(name)))
+    .tab_index(0)
+    .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
+    .cursor_pointer()
+    .hover(move |style| style.bg(rgb(p.active)))
+    .child(indexed_modified_cell(("folder-modified", index), None, p))
+    .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
+    .on_click(cx.listener(move |this, _, window, cx| {
+        window.focus(&this.focus, cx);
+        this.set_files_folder(Some(target.clone()), cx);
+    }));
+    files_interactions::indexed_row_frame(surface)
 }
 
 fn subfolder_toggle(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
@@ -5228,7 +5233,8 @@ impl Render for Workspace {
                                         cx,
                                     )
                                     .child(div().w(px(72.)).flex_none())
-                                    .pr(px(files_interactions::RAIL_WIDTH)),
+                                    .pl(px(files_interactions::ROW_CONTENT_INSET))
+                                    .pr(px(files_interactions::RAIL_WIDTH + files_interactions::ROW_CONTENT_INSET)),
                                 )
                             })
                             .when(count == 0, |panel| {
