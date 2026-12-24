@@ -95,8 +95,10 @@ def drive(binary, stage):
                             str(rect.x + rect.width//2), str(rect.y + rect.height//2), "click", "1")
                         time.sleep(.25)
                         return
+                    # A partly clipped bottom edge still needs downward scroll.
+                    # Using rect.y alone oscillates by one wheel notch.
                     run("xdotool", "mousemove", "--window", win, str(width // 2), str(height // 2),
-                        "click", "5" if rect.y >= height else "4")
+                        "click", "5" if rect.y + rect.height > height else "4")
                     time.sleep(.15)
                 raise AssertionError("Cannot expose " + prefix)
             status = wait(lambda: button("Folder scan details: Partial scan · 5 read issues"), "five permission issues")
