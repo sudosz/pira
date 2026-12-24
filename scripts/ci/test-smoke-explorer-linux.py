@@ -24,6 +24,17 @@ class ExplorerTarget(unittest.TestCase):
         folder = row("Atlas", 245, 280)
         self.assertEqual(PICK([breadcrumb, file_path, folder_kind, folder], "Atlas"), folder)
 
+    def test_responsive_header_witness_requires_aligned_columns(self):
+        header = SMOKE["indexed_category_header"]
+        stray = row("Category", 540, 105)
+        category = row("caTEGoRY", 435, 235)
+        logical = row("LOGICAL", 565, 236)
+        modified = row("MODIFIED", 669, 235)
+        self.assertEqual(header([stray, category, logical, modified]), category)
+        self.assertIsNone(header([stray, logical, modified]))
+        self.assertIsNone(header([category, logical, row("MODIFIED", 669, 281)]))
+        self.assertIsNone(header([category, row("LOGICAL", 402, 235), modified]))
+
     def test_single_ocr_word_can_include_the_selection_count(self):
         find = SMOKE["find"]
         whole = row("1selected", 50, 25)

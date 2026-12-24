@@ -217,6 +217,34 @@ def check_rail_grab(window, image):
     print("Off-center thumb grab, off-rail drag and release passed.", flush=True)
 
 
+def indexed_category_header(rows):
+    """Locate the real indexed column band, independent of responsive widths."""
+    for category in rows:
+        if normalize(category["text"] or "") != "category" or int(category["left"]) <= 185:
+            continue
+        y = int(category["top"])
+        x = int(category["left"])
+        logical = next((row for row in rows if
+                        normalize(row["text"] or "").startswith("logical")
+                        and int(row["left"]) > x
+                        and abs(int(row["top"]) - y) <= 6), None)
+        if logical and any(normalize(row["text"] or "") == "modified"
+                           and int(row["left"]) > int(logical["left"])
+                           and abs(int(row["top"]) - y) <= 6 for row in rows):
+            return category
+    return None
+
+
+def wait_indexed_header(window, image):
+    expiry = time.monotonic() + 18
+    while time.monotonic() < expiry:
+        rows = words(window, image)
+        if column := indexed_category_header(rows):
+            return column
+        time.sleep(.18)
+    raise RuntimeError("Expected the aligned Category, Logical size and Modified header band")
+
+
 def check_page_scroll(window, image):
     def title(row):
         return (185 < int(row["left"]) < 570
@@ -234,14 +262,15 @@ def check_page_scroll(window, image):
     click(window, wait_for(window, image, "Folders"))
     click(window, wait_for(window, image, "ScrollFixture"))
     wait_for(window, image, "Anchor.txt")
-    column = wait_for(window, image, "CATEGORY", region=lambda row: int(row["left"]) > 500)
+    column = wait_indexed_header(window, image)
 
     def check_fixed_header(rows):
         current = find(rows, "files", region=title)
-        current_column = find(rows, "category", region=lambda row: int(row["left"]) > 500)
+        current_column = indexed_category_header(rows)
         if not current or abs(int(current["top"]) - int(heading["top"])) > 3:
             raise RuntimeError("Files heading moved when the wheel was over its rows")
-        if not current_column or abs(int(current_column["top"]) - int(column["top"])) > 3:
+        if not current_column or any(abs(int(current_column[key]) - int(column[key])) > 3
+                                     for key in ("left", "top")):
             raise RuntimeError("Files column headings moved when the wheel was over its rows")
 
     # Group mode is opt-in. Right-click reviews a single file after clearing
@@ -256,14 +285,16 @@ def check_page_scroll(window, image):
     # Read a blank part of the row so a delayed tooltip cannot satisfy
     # the test merely by drawing over the original text.
     row_y = int(first["top"]) + int(first["height"]) // 2
+    # Blank end of the flexible name cell, before the responsive Category header.
+    row_x = int(column["left"]) - 16
     def row_pixel():
         run("import", "-window", window, str(image), stdout=subprocess.DEVNULL)
-        return run("convert", str(image), "-crop", f"1x1+490+{row_y}",
+        return run("convert", str(image), "-crop", f"1x1+{row_x}+{row_y}",
                    "txt:-", capture_output=True, text=True).stdout
     run("xdotool", "mousemove", "--window", window, "110", str(row_y))
     idle = row_pixel()
     hover_started = time.monotonic()
-    run("xdotool", "mousemove", "--window", window, "490", str(row_y))
+    run("xdotool", "mousemove", "--window", window, str(row_x), str(row_y))
     active = row_pixel()
     hover_elapsed = time.monotonic() - hover_started
     if idle == active:
