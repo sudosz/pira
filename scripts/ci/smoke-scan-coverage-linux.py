@@ -181,8 +181,12 @@ def drive(binary, stage):
             click("View Empty files · 1 indexed file")
             wait(lambda: button("Clear size filter: Empty files"), "active size filter")
             wait(lambda: find("1 of 3 files"), "exact filtered count")
-            wait(lambda: button("Select empty.txt"), "empty result")
-            assert not button("Select small/file") and not button("Select large/file"), "unfiltered rows leaked"
+            def selected_row(name):
+                return [n for n in find("Select " + name)
+                        if n.get_role() == Atspi.Role.TOGGLE_BUTTON
+                        and (n.get_name() or "").translate(BIDI) == "Select " + name]
+            wait(lambda: len(selected_row("empty.txt")) == 1, "exact empty-file selection control")
+            assert not selected_row("small/file") and not selected_row("large/file"), "unfiltered rows leaked"
             capture("size-filter.png")
             wait(lambda: focused("Clear size filter:"), "focus on clear filter")
             run("xdotool", "key", "Return")
