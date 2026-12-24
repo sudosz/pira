@@ -901,10 +901,13 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         wait(lambda: purpose_matches("Developer artifacts", 6, total),
              "six precise developer artifact hints in Overview")
-        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 6, indexed_bytes - total),
+        personal_bytes = (fixture / "Personal/report.png").stat().st_size
+        wait(lambda: purpose_matches("Personal folders", 1, personal_bytes),
+             "one exact configured native Documents location")
+        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 7, indexed_bytes - total - personal_bytes),
              "unclassified + protected indexed remainder without overlap")
         assert not find("Cache locations") and not find("Trash location"), "fixture invented native anchors"
-        print("Purpose: exact developer/other partition, protected/lookalike paths not counted twice.")
+        print("Purpose: exact developer/personal/other partition; same extension, different purpose; protected/lookalike paths not counted twice.")
         click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
         wait(lambda: current("Cleanup"), "active Cleanup section")
 
@@ -1472,6 +1475,15 @@ def main():
         (fixture / "گزارش.txt").write_bytes(b"abc")
         (fixture / "photo.png").write_bytes(b"image")
     elif args.cleanup:
+        # Isolated XDG profile: one explicitly configured Documents path.
+        # Two identical extensions demonstrate that purpose is not file type.
+        personal = fixture / "Personal"
+        personal.mkdir()
+        (personal / "report.png").write_bytes(b"synthetic personal file")
+        (fixture / "unclassified.png").write_bytes(b"same extension, no location hint")
+        (stage / "config/user-dirs.dirs").write_text(
+            f'XDG_DOCUMENTS_DIR="{personal}"\n', encoding="utf-8"
+        )
         for folder in ("نمونه-Alpha", "نمونه-Beta"):
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
             file.parent.mkdir(parents=True)
