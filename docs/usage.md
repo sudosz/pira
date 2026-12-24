@@ -23,6 +23,21 @@ In indexed **Files**:
 - Select a file, use Ctrl-click (Cmd-click on macOS) to add or remove files, or Shift-click for a range. Selection boxes appear only while a selection is active. The address bar, search and column headings stay visible as the list scrolls.
 - Right-click or open **⋮** for available actions. On Linux, the single-file Trash action first opens a review; selection alone never changes anything.
 
+**Storage composition** groups indexed logical bytes by file type using
+filename hints, without opening content. It includes AI model formats
+(GGUF, safetensors, ONNX), compiled files (libraries such as DLL, SO and dylib,
+Rust artifacts and WebAssembly), fonts, databases and data records
+(SQLite, DB, JSONL, Parquet and related formats), and disk images
+(such as ISO, VHDX, VMDK and QCOW2), alongside the existing categories.
+A bounded numeric version suffix such as `libfoo.so.1.2` is also recognized.
+Ambiguous names such as `.pt`, `.pth`, `.ckpt`, `.obj`, `.bin`,
+`.img` and extensionless files stay **Other** unless an explicit user rule
+is applied to a catalog. These are format hints, not evidence of valid
+contents, app ownership, or safe deletion. **Space by purpose** is a separate
+location-based view; **Cleanup** independently checks its usual review rules.
+Each file contributes to exactly one file-type category. Scan coverage,
+allocation, permissions and cleanup authorization are unchanged.
+
 **Compare** checks paths and sizes across two folders without changing either. In the sidebar, choose **Light**, **Dark**, or **System**, and set **Reduce motion** separately. System follows the desktop preference where the platform reports one without changing that preference.
 
 While scanning, the activity bar shows the actual files, folders, logical bytes, and issues found so far. There is no percentage until the size of the work is known; for a folder walk the total is unknown. **Stop scan** requests cancellation and labels what was found as partial. Turn on **Reduce motion** to keep the state and counts without the moving indicator.
@@ -855,7 +870,7 @@ changing an existing item or starting a scan. On Unix the new folder is created
 without group or other access. On Windows choose a parent only your account can
 access: the folder inherits its permissions, and Pira does not verify the ACL.
 
-Search, filter by category or size, choose largest/smallest/path order and copy exact original paths from a saved snapshot without rescanning. These are indexed logical sizes, not current filesystem allocation.
+Search, filter by category or size, choose largest/smallest/path order and copy exact original paths from a saved snapshot without rescanning. These are indexed logical sizes, not current filesystem allocation. Type hints remain exactly as stored at the last index refresh, so an older snapshot may still show a now-recognized extension as Other. No automatic reinterpretation or schema migration is performed. An explicit refresh uses the current classifier; older Pira versions may not recognize new category IDs written by that refresh.
 To build or rebuild the index, separately choose **Review refresh**, then **Scan
 and save index**. While it runs, the progress display shows actual files and
 logical bytes found, not an estimated percentage. Cancel stops the refresh when
