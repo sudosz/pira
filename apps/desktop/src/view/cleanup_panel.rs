@@ -24,6 +24,9 @@ fn removal_effect(kind: CandidateKind) -> &'static str {
         CandidateKind::VitePrebundle => {
             "Vite may rebundle dependencies. Stop the dev server before review. Pira does not offer removal for these files."
         }
+        CandidateKind::RuffCache => {
+            "Ruff may need to lint or format-check files again. Stop active checks before review. Pira does not offer removal for these files."
+        }
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => {
             "Pira does not offer a cleanup action for this item."
         }

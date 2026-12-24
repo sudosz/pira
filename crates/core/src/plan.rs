@@ -16,6 +16,7 @@ pub enum CandidateKind {
     PythonBytecode,
     NpmContent,
     VitePrebundle,
+    RuffCache,
     FirefoxHttp,
     /// Legacy filter retained for callers; arbitrary cache directories no longer yield candidates.
     CacheDirectory,
@@ -165,47 +166,123 @@ fn vite_project(path: &Path) -> Option<&Path> {
     vite_cache_project(path.parent()?)
 }
 
-fn vite_evidence(scan: &Scan, filter: ProposalFilter) -> HashMap<&Path, u8> {
-    let mut projects = HashMap::new();
-    if filter
+/// Ruff stores a u64 package/settings cache key directly below its versioned
+/// default cache. Recognize stable release versions only, with no arbitrary
+/// nested files, custom locations, or marker contents read.
+fn ruff_project(path: &Path) -> Option<&Path> {
+    fn decimal(value: &str) -> bool {
+        !value.is_empty()
+            && (value.len() == 1 || !value.starts_with('0'))
+            && value.bytes().all(|byte| byte.is_ascii_digit())
+    }
+    let name = path.file_name()?.to_str()?;
+    if !decimal(name) || name.parse::<u64>().is_err() {
+        return None;
+    }
+    let version = path.parent()?;
+    let mut parts = version.file_name()?.to_str()?.split('.');
+    for _ in 0..3 {
+        let part = parts.next()?;
+        if !decimal(part) || part.parse::<u64>().is_err() {
+            return None;
+        }
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    let cache = version.parent()?;
+    if cache.file_name()? != ".ruff_cache" {
+        return None;
+    }
+    cache.parent()
+}
+
+#[derive(Default)]
+struct IndexedEvidence<'a> {
+    vite: HashMap<&'a Path, u8>,
+    ruff: HashMap<&'a Path, u8>,
+}
+
+// Gather both kinds of marker evidence in the same pair of inventory passes.
+// None of these lookups opens a candidate or reads a manifest.
+fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> {
+    let mut evidence = IndexedEvidence::default();
+    let check_vite = filter
         .kind
-        .is_some_and(|kind| kind != CandidateKind::VitePrebundle)
-    {
-        return projects;
+        .is_none_or(|kind| kind == CandidateKind::VitePrebundle);
+    let check_ruff = filter
+        .kind
+        .is_none_or(|kind| kind == CandidateKind::RuffCache);
+    if !check_vite && !check_ruff {
+        return evidence;
     }
     for entry in &scan.files {
-        if let Some(project) = vite_project(&entry.path)
+        let candidate = if check_vite {
+            vite_project(&entry.path).map(|project| (project, &mut evidence.vite))
+        } else {
+            None
+        };
+        let candidate = candidate.or_else(|| {
+            if check_ruff {
+                ruff_project(&entry.path).map(|project| (project, &mut evidence.ruff))
+            } else {
+                None
+            }
+        });
+        if let Some((project, projects)) = candidate
             && project.starts_with(&scan.root)
             && !is_protected_cleanup_path(&entry.path, false)
         {
             projects.entry(project).or_insert(0);
         }
     }
-    if projects.is_empty() {
-        return projects;
+    if evidence.vite.is_empty() && evidence.ruff.is_empty() {
+        return evidence;
     }
     for entry in &scan.files {
         let Some(parent) = entry.path.parent() else {
             continue;
         };
         let name = entry.path.file_name();
-        if name == Some(OsStr::new("package.json")) {
-            if let Some(bits) = projects.get_mut(parent) {
+        if !evidence.vite.is_empty() {
+            if name == Some(OsStr::new("package.json")) {
+                if let Some(bits) = evidence.vite.get_mut(parent) {
+                    *bits |= 1;
+                }
+                if let Some(project) = vite_cache_project(parent)
+                    && let Some(bits) = evidence.vite.get_mut(project)
+                {
+                    *bits |= 2;
+                }
+            } else if name == Some(OsStr::new("_metadata.json"))
+                && let Some(project) = vite_cache_project(parent)
+                && let Some(bits) = evidence.vite.get_mut(project)
+            {
+                *bits |= 4;
+            }
+        }
+        if !evidence.ruff.is_empty() {
+            if matches!(
+                name.and_then(OsStr::to_str),
+                Some("ruff.toml" | ".ruff.toml" | "pyproject.toml")
+            ) && let Some(bits) = evidence.ruff.get_mut(parent)
+            {
                 *bits |= 1;
             }
-            if let Some(project) = vite_cache_project(parent)
-                && let Some(bits) = projects.get_mut(project)
+            if parent.file_name() == Some(OsStr::new(".ruff_cache"))
+                && let Some(project) = parent.parent()
+                && let Some(bits) = evidence.ruff.get_mut(project)
             {
-                *bits |= 2;
+                if name == Some(OsStr::new("CACHEDIR.TAG")) {
+                    *bits |= 2;
+                }
+                if name == Some(OsStr::new(".gitignore")) {
+                    *bits |= 4;
+                }
             }
-        } else if name == Some(OsStr::new("_metadata.json"))
-            && let Some(project) = vite_cache_project(parent)
-            && let Some(bits) = projects.get_mut(project)
-        {
-            *bits |= 4;
         }
     }
-    projects
+    evidence
 }
 
 fn cargo_project(path: &Path) -> Option<&Path> {
@@ -353,7 +430,7 @@ fn propose_with_probe(
         return plan;
     }
     let mut project_hints = HashMap::<&Path, bool>::new();
-    let vite = vite_evidence(scan, filter);
+    let evidence = indexed_evidence(scan, filter);
     for entry in &scan.files {
         if filter
             .file_category
@@ -391,12 +468,20 @@ fn propose_with_probe(
                 "Possible npm content entry; package-manager activity has not been checked",
             )
         } else if let Some(project) = vite_project(&entry.path) {
-            if vite.get(project) != Some(&7) {
+            if evidence.vite.get(project) != Some(&7) {
                 continue;
             }
             (
                 CandidateKind::VitePrebundle,
                 "Possible Vite dependency prebundle; project and optimizer markers were indexed, not read. Stop the dev server before reviewing.",
+            )
+        } else if let Some(project) = ruff_project(&entry.path) {
+            if evidence.ruff.get(project) != Some(&7) {
+                continue;
+            }
+            (
+                CandidateKind::RuffCache,
+                "Possible Ruff lint/format cache; project and cache marker names were indexed, not read. Stop Ruff before reviewing.",
             )
         } else if let Some(project) = cargo_project(&entry.path) {
             if filter.kind.is_some_and(|kind| kind != CandidateKind::Cargo)
@@ -436,6 +521,99 @@ mod tests {
     use super::*;
     use crate::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn ruff_review_is_marker_backed_and_never_reads_file_contents() {
+        let root = tempfile::tempdir().unwrap();
+        let put = |path: &str| {
+            let path = root.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"unparsed synthetic bytes").unwrap();
+        };
+        for project in [
+            "valid",
+            "missing-tag",
+            "missing-project",
+            "missing-ignore",
+            ".git/protected",
+            ".config/google-chrome/protected",
+        ] {
+            put(&format!(
+                "{project}/.ruff_cache/0.12.3/18446744073709551615"
+            ));
+            if project != "missing-project" {
+                put(&format!("{project}/ruff.toml"));
+            }
+            if project != "missing-tag" {
+                put(&format!("{project}/.ruff_cache/CACHEDIR.TAG"));
+            }
+            if project != "missing-ignore" {
+                put(&format!("{project}/.ruff_cache/.gitignore"));
+            }
+        }
+        for invalid in [
+            "0.12.3/18446744073709551616",
+            "0.12.3/0001",
+            "0.12.3/1.json",
+            "0.12.3/nested/1",
+            "0.12.3-beta/42",
+            "0.12/42",
+            "0.12.03/4",
+        ] {
+            put(&format!("valid/.ruff_cache/{invalid}"));
+        }
+        put("valid/.ruff_cache/0.12.3/0");
+        let filter = ProposalFilter {
+            kind: Some(CandidateKind::RuffCache),
+            file_category: None,
+        };
+        let take_scan =
+            |path: &Path| scan(path, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let snapshot = take_scan(root.path());
+        let result = propose_with_probe(&snapshot, filter, |_| {
+            panic!("Ruff must not probe after scan")
+        });
+        let mut paths: Vec<_> = result
+            .candidates
+            .iter()
+            .map(|entry| entry.path.strip_prefix(&snapshot.root).unwrap())
+            .collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                Path::new("valid/.ruff_cache/0.12.3/0"),
+                Path::new("valid/.ruff_cache/0.12.3/18446744073709551615")
+            ]
+        );
+        assert!(
+            !result.executable
+                && result
+                    .candidates
+                    .iter()
+                    .all(|entry| !entry.selected && entry.risk == "unverified")
+        );
+        assert!(
+            propose_filtered(&take_scan(&root.path().join("valid/.ruff_cache")), filter)
+                .candidates
+                .is_empty()
+        );
+        #[cfg(unix)]
+        {
+            let marker = root.path().join("valid/.ruff_cache/CACHEDIR.TAG");
+            fs::remove_file(&marker).unwrap();
+            std::os::unix::fs::symlink(
+                root.path().join("missing-ignore/.ruff_cache/CACHEDIR.TAG"),
+                marker,
+            )
+            .unwrap();
+            assert!(
+                propose_filtered(&take_scan(root.path()), filter)
+                    .candidates
+                    .is_empty()
+            );
+        }
+    }
 
     #[test]
     fn vite_review_requires_all_indexed_markers_without_any_new_probe() {

@@ -74,6 +74,49 @@ fn cli_clean_category_narrows_hints_without_suggesting_loose_temporary_files() {
 }
 
 #[test]
+fn cli_clean_ruff_only_reports_marker_backed_versioned_numeric_cache() {
+    let root = tempfile::tempdir().unwrap();
+    for name in [
+        "app/pyproject.toml",
+        "app/.ruff_cache/CACHEDIR.TAG",
+        "app/.ruff_cache/.gitignore",
+        "app/.ruff_cache/0.12.3/42",
+        "app/.ruff_cache/0.12.3/42.json",
+        "app/.ruff_cache/0.12.3/nested/42",
+        "app/.ruff_cache/0.12.3-beta/123",
+        "other/.ruff_cache/0.12.3/42",
+        "other/.ruff_cache/CACHEDIR.TAG",
+        "other/.ruff_cache/.gitignore",
+    ] {
+        let file = root.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"fixture").unwrap();
+    }
+    let plan = json(run(&["clean", path(root.path()), "--kind", "ruff-cache"]));
+    let entries = plan["candidates"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(plan["executable"], false);
+    assert_eq!(plan["candidate_logical_bytes"], 7);
+    assert_eq!(entries[0]["kind"], "ruff_cache");
+    assert_eq!(entries[0]["selected"], false);
+    assert_eq!(entries[0]["risk"], "unverified");
+    assert_eq!(
+        entries[0]["path"],
+        path(
+            &root
+                .path()
+                .join("app/.ruff_cache/0.12.3/42")
+                .canonicalize()
+                .unwrap()
+        )
+    );
+    assert_eq!(
+        fs::read(root.path().join("app/.ruff_cache/0.12.3/42")).unwrap(),
+        b"fixture"
+    );
+}
+
+#[test]
 fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

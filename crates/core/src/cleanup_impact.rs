@@ -21,6 +21,7 @@ pub fn inspect(
             | CandidateKind::PythonBytecode
             | CandidateKind::NpmContent
             | CandidateKind::VitePrebundle
+            | CandidateKind::RuffCache
     ) {
         return None;
     }

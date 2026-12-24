@@ -845,6 +845,21 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                    if node.get_name() in ("Show full path", "Hide full path")]
         assert len(visible) == 1 and "vite-fixture" in visible[0], "Unexpected Vite suggestions"
         print("Cleanup Vite: exact indexed-marker review, incomplete/protected lookalikes absent, no selected or removed files.")
+        click(wait(lambda: find("Ruff · 1"), "one marker-backed Ruff cache entry"))
+        def ruff_candidate():
+            return next((node for node in tree(app()) if node.get_name() == "Show full path" and
+                         "ruff-fixture" in (node.get_description() or "") and
+                         "0.12.3/42" in (node.get_description() or "") and
+                         "indexed, not read" in (node.get_description() or "") and
+                         "Unverified for removal" in (node.get_description() or "")), None)
+        click(wait(ruff_candidate, "exact Ruff cache with indexed evidence"))
+        click(wait(lambda: find("Copy path"), "copy exact Ruff path"))
+        wait(lambda: clipboard_is(os.fsencode(fixture / "ruff-fixture/.ruff_cache/0.12.3/42")),
+             "exact Ruff cache path")
+        visible = [node.get_description() or "" for node in tree(app())
+                   if node.get_name() in ("Show full path", "Hide full path")]
+        assert len(visible) == 1 and "ruff-fixture" in visible[0], "Unexpected Ruff hints"
+        print("Cleanup Ruff: exact version/key and indexed markers, protected/lookalike paths absent, no file mutations.")
         return
 
     def theme(mode):
@@ -1251,6 +1266,14 @@ def main():
                 file = fixture / project / relative
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"synthetic Vite marker or artifact")
+        for project in ("ruff-fixture", "ruff-lookalike", ".config/google-chrome/ruff-protected"):
+            for relative in ("pyproject.toml", ".ruff_cache/.gitignore", ".ruff_cache/CACHEDIR.TAG",
+                             ".ruff_cache/0.12.3/42", ".ruff_cache/0.12.3/42.json"):
+                if project == "ruff-lookalike" and relative.endswith("CACHEDIR.TAG"):
+                    continue
+                file = fixture / project / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic Ruff marker or artifact")
     elif args.compare_summary:
         second = stage / "fixtures/compare-second"
         second.mkdir(mode=0o700)
