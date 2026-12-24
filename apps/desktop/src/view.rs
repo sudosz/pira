@@ -19,6 +19,7 @@ mod health_capacity;
 pub(crate) mod live_browse;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_health;
+mod motion;
 pub(crate) mod navigation_palette;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_delete;
@@ -48,9 +49,8 @@ use crate::{
     workspace::{Page, Workspace, catalog_clipboard_path},
 };
 use gpui::{
-    Animation, AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding,
-    Role, Window, div, ease_in_out, prelude::*, px, relative, rgb, svg, transparent_black,
-    uniform_list,
+    AnimationExt, App, ClipboardItem, Context, Div, Focusable, FontWeight, KeyBinding, Role,
+    Window, div, prelude::*, px, relative, rgb, svg, transparent_black, uniform_list,
 };
 use pira_core::{
     classify::Category,
@@ -221,14 +221,12 @@ fn reveal(
     element
         .with_animation(
             id,
-            Animation::new(std::time::Duration::from_millis(duration_ms))
-                .with_easing(ease_in_out)
-                .with_max_fps(60.0),
+            motion::transition_for(duration_ms),
             move |element, progress| {
                 element
                     .relative()
                     .top(px(offset_px * (1.0 - progress)))
-                    .opacity(0.60 + 0.40 * progress)
+                    .opacity(motion::entry_opacity(progress))
             },
         )
         .into_any_element()
@@ -1240,13 +1238,9 @@ fn folder_usage(
     let epoch = this.ring_navigation.epoch();
     let chart = if epoch != 0 && this.motion && !cx.reduce_motion() {
         chart
-            .with_animation(
-                ("chart-scope", epoch),
-                Animation::new(std::time::Duration::from_millis(145))
-                    .with_easing(ease_in_out)
-                    .with_max_fps(45.0),
-                |chart, t| chart.opacity(0.82 + 0.18 * t),
-            )
+            .with_animation(("chart-scope", epoch), motion::transition(), |chart, t| {
+                chart.opacity(0.82 + 0.18 * t)
+            })
             .into_any_element()
     } else {
         chart.into_any_element()
@@ -4661,16 +4655,7 @@ impl Render for Workspace {
                         .bg(rgb(if self.page == page { p.active } else { p.side }))
                         .hover(move |s| s.bg(rgb(p.active)))
                         .when(self.page == page, |row| {
-                            row.child(
-                                div()
-                                    .absolute()
-                                    .left(px(2.))
-                                    .top(px(9.))
-                                    .bottom(px(9.))
-                                    .w(px(2.))
-                                    .rounded(px(2.))
-                                    .bg(rgb(p.muted)),
-                            )
+                            row.child(motion::active_marker(self, p.muted, cx))
                         })
                         .child(sidebar_icon::icon(
                             page,
@@ -4807,8 +4792,8 @@ impl Render for Workspace {
                                     .child(self.page.title()),
                                 ("page-heading", self.motion_epoch),
                                 self.motion && !files_page && !cx.reduce_motion(),
-                                210,
-                                7.0,
+                                motion::STANDARD_MS,
+                                4.0,
                             ))
                             .when(
                                 !files_page || (!live_files && self.scan.is_none()),

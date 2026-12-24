@@ -255,6 +255,7 @@ pub struct Workspace {
     pub ring_navigation: crate::folder_rings::Navigation,
     pub motion: bool,
     pub motion_epoch: u64,
+    pub modal_motion_epoch: u64,
     pub root: Option<PathBuf>,
     pub scan: Option<Arc<Scan>>,
     pub folders: Option<Arc<Folders>>,
@@ -387,6 +388,12 @@ impl Workspace {
         open
     }
 
+    /// A new modal session receives its own one-shot motion identity.
+    /// In-dialog edits, focus changes and results must never restart it.
+    pub(crate) fn begin_modal_motion(&mut self) {
+        self.modal_motion_epoch = self.modal_motion_epoch.wrapping_add(1);
+    }
+
     fn new(
         bundled_fonts: bool,
         focus: FocusHandle,
@@ -477,6 +484,7 @@ impl Workspace {
             ring_navigation: crate::folder_rings::Navigation::new(cx),
             motion: appearance.motion,
             motion_epoch: 0,
+            modal_motion_epoch: 0,
             root: None,
             scan: None,
             folders: None,

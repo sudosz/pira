@@ -118,6 +118,7 @@ pub(super) fn open(
     if this.overview_trash.open() || this.overview_delete.open() {
         return;
     }
+    this.begin_modal_motion();
     this.quick_start = Some(QuickStart {
         view,
         return_focus: window.focused(cx),
@@ -313,7 +314,7 @@ pub(super) fn dialog(
     } else {
         "Using Pira"
     };
-    div()
+    let overlay = div()
         .id("quick-start-layer")
         .absolute()
         .inset_0()
@@ -379,7 +380,8 @@ pub(super) fn dialog(
                             cx,
                         )),
                 ),
-        )
+        );
+    super::motion::modal(overlay, "quick-start-enter", this, cx)
 }
 
 #[cfg(test)]

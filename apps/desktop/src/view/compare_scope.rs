@@ -107,6 +107,7 @@ fn open(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) 
         .map(|path| (path.clone(), cx.focus_handle()))
         .collect();
     window.focus(&input.read(cx).focus_handle(cx), cx);
+    this.begin_modal_motion();
     this.compare_scope_dialog = Some(ScopeDialog {
         left,
         right,
@@ -310,7 +311,7 @@ pub(super) fn dialog(
                 }),
         );
     let count = format!("{} of 64 paths", state.draft.len());
-    div().id("compare-scope-layer").absolute().inset_0().occlude()
+    let overlay = div().id("compare-scope-layer").absolute().inset_0().occlude()
         .bg(rgb(0).alpha(if this.dark {0.63} else {0.40})).flex().items_center().justify_center().p_4()
         .child(panel(p).id("compare-scope-dialog").role(Role::Dialog).aria_label("Exclude paths from comparison")
             .w_full().max_w(px(620.)).max_h_full().shadow_lg()
@@ -324,5 +325,6 @@ pub(super) fn dialog(
                 .child(super::files_interactions::named_scrollbar("compare-exclusion-scrollbar", state.scroll.clone(), p))))
             .child(div().flex().items_center().justify_end().gap_2().pt_2().border_t_1().border_color(rgb(p.border))
                 .child(control("compare-exclusion-cancel", &state.cancel, "Cancel", false, p, close, cx))
-                .child(control("compare-exclusion-apply", &state.apply, "Apply and compare", true, p, apply, cx))))
+                .child(control("compare-exclusion-apply", &state.apply, "Apply and compare", true, p, apply, cx))));
+    super::motion::modal(overlay, "compare-scope-enter", this, cx)
 }

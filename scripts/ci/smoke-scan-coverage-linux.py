@@ -33,6 +33,7 @@ def drive(binary, stage):
     assert all(not os.access(path, os.R_OK) for path in blocked_paths)
     width, height = (880, 550) if os.environ.get("PIRA_COVERAGE_COMPACT") == "1" else (1160, 850)
     screenshots = os.environ.get("PIRA_COVERAGE_SCREENSHOTS")
+    motion_enabled = os.environ.get("PIRA_COVERAGE_MOTION") == "1"
     def run(*args, **kwargs):
         return subprocess.run(args, check=True, timeout=8, **kwargs)
     run("gdbus", "call", "--session", "--dest", "org.a11y.Bus", "--object-path",
@@ -125,6 +126,28 @@ def drive(binary, stage):
             panel_rect = wait(dialog, "actual scan details dialog").get_component_iface().get_extents(
                 Atspi.CoordType.SCREEN)
             wait(lambda: focused("Close scan details"), "initial modal focus")
+            if motion_enabled:
+                # Capture two settled pixel frames, not PNG container metadata.
+                # No frame-timing claim depends on the Xvfb scheduling jitter.
+                # The app's own process CPU ticks are a diagnostic, not a
+                # cross-host performance budget or whole-desktop measurement.
+                def pixel_signature():
+                    frame = stage / "motion-settled.png"
+                    run("import", "-window", win, str(frame))
+                    return run("convert", str(frame), "-format", "%#", "info:",
+                               capture_output=True, text=True).stdout
+                def cpu_ticks():
+                    fields = Path(f"/proc/{app.pid}/stat").read_text().rsplit(")", 1)[1].split()
+                    return int(fields[11]) + int(fields[12])
+                time.sleep(.35)
+                before = pixel_signature()
+                start = cpu_ticks()
+                observed_at = time.monotonic()
+                time.sleep(1.0)
+                elapsed = time.monotonic() - observed_at
+                ticks = cpu_ticks() - start
+                assert before == pixel_signature(), "Modal did not settle to a stable rendered frame"
+                print(f"Motion settled: identical modal pixels; process CPU {ticks} ticks across {elapsed:.3f}s idle (HZ={os.sysconf('SC_CLK_TCK')}).")
             run("xdotool", "key", "Tab")
             wait(lambda: focused("No read permission:"), "modal tab cycle")
             wait(lambda: button("No read permission: 5 issues"), "grouped cause")
@@ -207,7 +230,15 @@ def drive(binary, stage):
                 move_to(points[1])
                 wait(tooltip_visible, "second geometric ring tooltip")
             run("xdotool", "key", "Return")
-            wait(dialog, "keyboard reopens modal")
+            opened = wait(dialog, "keyboard reopens modal")
+            if motion_enabled:
+                def extent(node):
+                    rect = node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                    return rect.x, rect.y, rect.width, rect.height
+                during = extent(opened)
+                time.sleep(.25)
+                assert during == extent(wait(dialog, "settled modal")), "Motion moved the panel hitbox"
+                wait(lambda: focused("Close scan details"), "modal focus during and after motion")
             if points:
                 assert not tooltip_visible(), "Ring tooltip remained visible on opening modal"
                 for point in points[:2]:
@@ -286,7 +317,8 @@ def main():
         config = stage/"config/pira"
         config.mkdir(mode=0o700)
         theme = "dark" if os.environ.get("PIRA_COVERAGE_DARK") == "1" else "light"
-        (config/"appearance.json").write_text('{"theme_mode":"' + theme + '","motion":false}')
+        motion = "true" if os.environ.get("PIRA_COVERAGE_MOTION") == "1" else "false"
+        (config/"appearance.json").write_text('{"theme_mode":"' + theme + '","motion":' + motion + '}')
         if path := os.environ.get("PIRA_COVERAGE_SCREENSHOTS"):
             assert Path(path).is_absolute()
             Path(path).mkdir(mode=0o700)

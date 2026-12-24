@@ -508,6 +508,7 @@ fn open_coverage(this: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
         summary_copied: false,
     };
     window.focus(&state.close, cx);
+    this.begin_modal_motion();
     this.scan_coverage_dialog = Some(state);
     cx.notify();
 }
@@ -798,7 +799,7 @@ pub(super) fn coverage_dialog(
     } else {
         "Read-only scan report"
     };
-    div().id("scan-coverage-layer").absolute().inset_0().occlude()
+    let overlay = div().id("scan-coverage-layer").absolute().inset_0().occlude()
         .bg(rgb(0).alpha(if this.dark { 0.63 } else { 0.40 }))
         .flex().items_center().justify_center().p_4()
         .child(panel(p).id("scan-coverage-dialog").role(Role::Dialog)
@@ -833,7 +834,8 @@ pub(super) fn coverage_dialog(
                 }, cx).aria_label("Copy scan summary without paths").flex_none().h(px(32.)).px_3().border_color(rgb(p.border))
                     .child(label("Copy summary", p.text)))
                 .child(coverage_control("close-scan-coverage", &state.close, p, close_coverage, cx)
-                    .aria_label("Close scan details").h(px(32.)).bg(rgb(p.button)).px_4().child(label("Close", p.button_text).font_weight(FontWeight::MEDIUM)))))
+                    .aria_label("Close scan details").h(px(32.)).bg(rgb(p.button)).px_4().child(label("Close", p.button_text).font_weight(FontWeight::MEDIUM)))));
+    super::motion::modal(overlay, "scan-coverage-enter", this, cx)
 }
 
 pub(super) fn coverage_summary(scan: &Scan) -> Option<String> {

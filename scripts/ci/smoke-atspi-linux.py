@@ -1346,7 +1346,8 @@ def main():
     os.environ.update(GSETTINGS_BACKEND="memory", LIBGL_ALWAYS_SOFTWARE="1")
     prefs = stage / "config/pira"
     prefs.mkdir(mode=0o700)
-    (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":false}')
+    motion = "true" if os.environ.get("PIRA_SMOKE_MOTION") == "1" else "false"
+    (prefs / "appearance.json").write_text('{"theme_mode":"light","motion":' + motion + '}')
     fixture = (stage / "fixtures" / ("compare-first" if args.compare_summary else "catalog" if args.catalog else "browse")
                if args.live_browse or args.catalog or args.compare_summary else stage / "fixture")
     fixture.mkdir(parents=args.live_browse or args.catalog or args.compare_summary, mode=0o700)

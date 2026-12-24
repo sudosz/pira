@@ -151,6 +151,7 @@ pub(super) fn toggle(this: &mut Workspace, window: &mut Window, cx: &mut Context
     this.largest_file_menu = None;
     this.categories_open = false;
     window.focus(&query.read(cx).focus_handle(cx), cx);
+    this.begin_modal_motion();
     this.navigation_palette = Some(NavigationPalette {
         query,
         return_focus,
@@ -203,7 +204,7 @@ pub(super) fn dialog(
 ) -> impl IntoElement {
     let pages = matches(state.query.read(cx).query());
     let start = (state.index / VISIBLE) * VISIBLE;
-    div()
+    let overlay = div()
         .id("navigation-palette-layer")
         .absolute()
         .inset_0()
@@ -267,7 +268,8 @@ pub(super) fn dialog(
                     )
                 })
                 .child(caption("↑ ↓  Choose    Enter  Open    Esc  Close", p)),
-        )
+        );
+    super::motion::modal(overlay, "navigation-palette-enter", this, cx)
 }
 
 #[cfg(test)]
