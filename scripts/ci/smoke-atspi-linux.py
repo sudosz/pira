@@ -419,7 +419,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
              "comparison rescanned exact symmetric path exclusion")
         wait(lambda: find("Excluded paths: 1 · Files skipped: 1 first / 1 second · Folders skipped: 0 first / 0 second"),
              "actual per-side excluded path counts")
-        click(wait(lambda: find("Rescan"), "rescan same pair"))
+        click(wait(lambda: find("Refresh compare"), "rescan same pair"))
         wait(lambda: find("Excluded paths · 1") and find("3 file paths")
              and set(compared_paths()) == {"first.txt", "second.txt", "same.txt"},
              "same-pair scope retained")
