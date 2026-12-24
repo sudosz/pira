@@ -57,9 +57,7 @@ pub fn propose(scan: &Scan) -> CleanupPlan {
 }
 
 pub fn propose_filtered(scan: &Scan, filter: ProposalFilter) -> CleanupPlan {
-    propose_with_probe(scan, filter, |manifest| {
-        manifest.symlink_metadata().is_ok_and(|meta| meta.is_file())
-    })
+    propose_indexed(scan, filter)
 }
 
 /// Narrow hint for the Mozilla Firefox HTTP disk-cache entry layout.
@@ -201,9 +199,10 @@ fn ruff_project(path: &Path) -> Option<&Path> {
 struct IndexedEvidence<'a> {
     vite: HashMap<&'a Path, u8>,
     ruff: HashMap<&'a Path, u8>,
+    cargo: HashMap<&'a Path, u8>,
 }
 
-// Gather both kinds of marker evidence in the same pair of inventory passes.
+// Gather all project marker evidence in the same pair of inventory passes.
 // None of these lookups opens a candidate or reads a manifest.
 fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> {
     let mut evidence = IndexedEvidence::default();
@@ -213,7 +212,8 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
     let check_ruff = filter
         .kind
         .is_none_or(|kind| kind == CandidateKind::RuffCache);
-    if !check_vite && !check_ruff {
+    let check_cargo = filter.kind.is_none_or(|kind| kind == CandidateKind::Cargo);
+    if !check_vite && !check_ruff && !check_cargo {
         return evidence;
     }
     for entry in &scan.files {
@@ -229,6 +229,13 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
                 None
             }
         });
+        let candidate = candidate.or_else(|| {
+            if check_cargo {
+                cargo_project(&entry.path).map(|project| (project, &mut evidence.cargo))
+            } else {
+                None
+            }
+        });
         if let Some((project, projects)) = candidate
             && project.starts_with(&scan.root)
             && !is_protected_cleanup_path(&entry.path, false)
@@ -236,7 +243,7 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
             projects.entry(project).or_insert(0);
         }
     }
-    if evidence.vite.is_empty() && evidence.ruff.is_empty() {
+    if evidence.vite.is_empty() && evidence.ruff.is_empty() && evidence.cargo.is_empty() {
         return evidence;
     }
     for entry in &scan.files {
@@ -244,6 +251,12 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
             continue;
         };
         let name = entry.path.file_name();
+        if !evidence.cargo.is_empty()
+            && name == Some(OsStr::new("Cargo.toml"))
+            && let Some(bits) = evidence.cargo.get_mut(parent)
+        {
+            *bits |= 1;
+        }
         if !evidence.vite.is_empty() {
             if name == Some(OsStr::new("package.json")) {
                 if let Some(bits) = evidence.vite.get_mut(parent) {
@@ -410,11 +423,7 @@ pub(crate) fn is_protected_cleanup_path(path: &Path, inspect_firefox: bool) -> b
         })
 }
 
-fn propose_with_probe(
-    scan: &Scan,
-    filter: ProposalFilter,
-    mut is_file: impl FnMut(&Path) -> bool,
-) -> CleanupPlan {
+fn propose_indexed(scan: &Scan, filter: ProposalFilter) -> CleanupPlan {
     let mut plan = CleanupPlan {
         root: scan.root.clone(),
         candidates: Vec::new(),
@@ -429,7 +438,6 @@ fn propose_with_probe(
     if is_protected_cleanup_path(&scan.root, inspect_firefox) {
         return plan;
     }
-    let mut project_hints = HashMap::<&Path, bool>::new();
     let evidence = indexed_evidence(scan, filter);
     for entry in &scan.files {
         if filter
@@ -484,17 +492,12 @@ fn propose_with_probe(
                 "Possible Ruff lint/format cache; project and cache marker names were indexed, not read. Stop Ruff before reviewing.",
             )
         } else if let Some(project) = cargo_project(&entry.path) {
-            if filter.kind.is_some_and(|kind| kind != CandidateKind::Cargo)
-                || !project.starts_with(&scan.root)
-                || !*project_hints
-                    .entry(project)
-                    .or_insert_with(|| is_file(&project.join("Cargo.toml")))
-            {
+            if evidence.cargo.get(project) != Some(&1) {
                 continue;
             }
             (
                 CandidateKind::Cargo,
-                "Possible Cargo dependency record; active builds have not been checked",
+                "Possible Cargo dependency record; project Cargo.toml was indexed, not read. Active builds have not been checked.",
             )
         } else {
             continue;
@@ -570,9 +573,7 @@ mod tests {
         let take_scan =
             |path: &Path| scan(path, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
         let snapshot = take_scan(root.path());
-        let result = propose_with_probe(&snapshot, filter, |_| {
-            panic!("Ruff must not probe after scan")
-        });
+        let result = propose_filtered(&snapshot, filter);
         let mut paths: Vec<_> = result
             .candidates
             .iter()
@@ -652,9 +653,7 @@ mod tests {
             kind: Some(CandidateKind::VitePrebundle),
             file_category: None,
         };
-        let plan = propose_with_probe(&snapshot, filter, |_| {
-            panic!("Vite must not probe files after scan")
-        });
+        let plan = propose_filtered(&snapshot, filter);
         let mut paths: Vec<_> = plan
             .candidates
             .iter()
@@ -724,7 +723,7 @@ mod tests {
     }
 
     #[test]
-    fn protected_review_rejects_generated_lookalikes_before_any_manifest_probe() {
+    fn protected_review_rejects_generated_lookalikes_with_indexed_markers() {
         let dir = tempfile::tempdir().unwrap();
         let protected = [
             "AppData/Local/Google/Chrome/User Data",
@@ -755,23 +754,23 @@ mod tests {
         }
         let scan_path =
             |p: &Path| scan(p, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
-        let mut manifests = Vec::new();
-        let plan = propose_with_probe(&scan_path(dir.path()), ProposalFilter::default(), |path| {
-            manifests.push(path.to_owned());
-            path.is_file()
-        });
+        let plan = propose(&scan_path(dir.path()));
         assert_eq!(plan.candidates.len(), 2);
         assert_eq!(plan.candidate_logical_bytes, 18);
         assert!(!plan.executable);
         assert!(plan.candidates.iter().all(|c| !c.selected));
-        assert_eq!(manifests.len(), 1);
-        assert!(manifests[0].ends_with("chrome-extension-project/Cargo.toml"));
+        assert!(plan.candidates.iter().all(|candidate| {
+            candidate.path.starts_with(
+                dir.path()
+                    .canonicalize()
+                    .unwrap()
+                    .join("work/chrome-extension-project"),
+            )
+        }));
         for scope in protected {
             let scan = scan_path(&dir.path().join(scope));
             assert_eq!(scan.files.len(), 3);
-            let plan = propose_with_probe(&scan, ProposalFilter::default(), |_| {
-                panic!("protected roots must not probe manifests");
-            });
+            let plan = propose(&scan);
             assert!(plan.candidates.is_empty(), "{scope}");
             for file in scan.files {
                 assert_eq!(fs::read(file.path).unwrap(), b"untouched");
@@ -780,7 +779,7 @@ mod tests {
     }
 
     #[test]
-    fn probes_each_in_scope_cargo_project_once_and_only_for_dependency_records() {
+    fn cargo_requires_an_indexed_in_scope_manifest_and_never_reopens_it() {
         let dir = tempfile::tempdir().unwrap();
         for path in [
             "project/Cargo.toml",
@@ -799,26 +798,24 @@ mod tests {
             fs::write(file, b"one").unwrap();
         }
         let inventory = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
-        let mut calls = Vec::new();
-        let plan = propose_with_probe(&inventory, ProposalFilter::default(), |manifest| {
-            calls.push(manifest.to_owned());
-            manifest.is_file()
-        });
-        assert_eq!(calls.len(), 2);
-        assert_eq!(
-            calls
-                .iter()
-                .filter(|path| path.ends_with("project/Cargo.toml"))
-                .count(),
-            1
-        );
+        // After the inventory, remove the observed marker and create the
+        // missing one. The preview must refer only to the original snapshot.
+        fs::remove_file(dir.path().join("project/Cargo.toml")).unwrap();
+        fs::write(dir.path().join("other/Cargo.toml"), b"new marker").unwrap();
+        let plan = propose(&inventory);
         assert_eq!(plan.candidates.len(), 3);
         assert_eq!(plan.candidate_logical_bytes, 9);
         assert!(!plan.executable);
+        assert!(plan.candidates.iter().all(|c| !c.selected
+            && c.kind == CandidateKind::Cargo
+            && c.path.starts_with(inventory.root.join("project"))));
+        let refreshed = scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let refreshed_plan = propose(&refreshed);
+        assert_eq!(refreshed_plan.candidates.len(), 1);
         assert!(
-            plan.candidates
-                .iter()
-                .all(|c| !c.selected && c.kind == CandidateKind::Cargo)
+            refreshed_plan.candidates[0]
+                .path
+                .ends_with("other/target/debug/manifestless.d")
         );
     }
 
@@ -944,13 +941,12 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, b"untouched").unwrap();
             let inventory = scan(&scope, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
-            let plan = propose_with_probe(
+            let plan = propose_filtered(
                 &inventory,
                 ProposalFilter {
                     kind: Some(kind),
                     file_category: None,
                 },
-                |_| panic!("path-only hints must not probe the filesystem"),
             );
             assert!(!plan.executable);
             assert_eq!(plan.candidates.len(), 1);
@@ -968,9 +964,7 @@ mod tests {
         fs::write(project.join("Cargo.toml"), b"[package]").unwrap();
         fs::write(target.join("debug/build-output.d"), b"untouched").unwrap();
         let inventory = scan(&target, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
-        let plan = propose_with_probe(&inventory, ProposalFilter::default(), |_| {
-            panic!("manifest outside the selected root must not be probed")
-        });
+        let plan = propose(&inventory);
         assert!(plan.candidates.is_empty());
     }
 }

@@ -10,7 +10,7 @@ pub const FILTERS: [&str; 6] = ["All suggestions", "Cargo", "CPython", "npm", "V
 pub fn candidate_evidence(candidate: &Candidate) -> &'static str {
     match candidate.kind {
         CandidateKind::Cargo => {
-            "Cargo .d record under target/debug or target/release; project Cargo.toml found."
+            "Cargo .d record under target/debug or target/release; project Cargo.toml was indexed, not read."
         }
         CandidateKind::PythonBytecode => "CPython .pyc filename in __pycache__.",
         CandidateKind::NpmContent => "Digest-shaped path in npm’s _cacache/content-v2 layout.",
@@ -199,7 +199,7 @@ mod tests {
         let expected = [
             (
                 "project/target/debug/deps/crate.d",
-                "Cargo .d record under target/debug or target/release; project Cargo.toml found.",
+                "Cargo .d record under target/debug or target/release; project Cargo.toml was indexed, not read.",
             ),
             (
                 "project/__pycache__/sample.cpython-313.pyc",
