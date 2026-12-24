@@ -194,11 +194,74 @@ pub struct ScanSummary {
     pub truncated: bool,
 }
 
+/// Explicit sharing schema: contains neither source paths nor raw error strings.
+/// Counts describe the bounded walk, not an estimate of unvisited contents.
+#[derive(Debug, Serialize)]
+pub struct ShareScanSummary {
+    pub schema_version: u32,
+    pub mode: &'static str,
+    pub paths_omitted: bool,
+    pub files: usize,
+    pub directories: u64,
+    pub logical_bytes: u64,
+    pub allocated_bytes: Option<u64>,
+    pub category_bytes: BTreeMap<Category, u64>,
+    pub skipped_links: u64,
+    pub excluded_directories: u64,
+    pub error_count: u64,
+    pub permission_denied: u64,
+    pub changed_during_scan: u64,
+    pub other_errors: u64,
+    pub cancelled: bool,
+    pub truncated: bool,
+    pub max_entries: usize,
+    pub cross_filesystems: bool,
+}
+
 pub fn summarize(
     root: &Path,
     options: &ScanOptions,
     cancel: &AtomicBool,
 ) -> io::Result<ScanSummary> {
+    summarize_with_coverage(root, options, cancel).map(|(summary, _)| summary)
+}
+
+pub fn summarize_for_sharing(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+) -> io::Result<ShareScanSummary> {
+    let (summary, coverage) = summarize_with_coverage(root, options, cancel)?;
+    Ok(ShareScanSummary {
+        schema_version: 1,
+        mode: "logical_share_summary",
+        paths_omitted: true,
+        files: summary.files,
+        directories: summary.directories,
+        logical_bytes: summary.logical_bytes,
+        allocated_bytes: None,
+        category_bytes: summary.category_bytes,
+        skipped_links: summary.skipped_links,
+        excluded_directories: summary.excluded_directories,
+        error_count: summary.error_count,
+        permission_denied: coverage.permission_denied,
+        changed_during_scan: coverage.changed_during_scan,
+        other_errors: summary
+            .error_count
+            .saturating_sub(coverage.permission_denied)
+            .saturating_sub(coverage.changed_during_scan),
+        cancelled: summary.cancelled,
+        truncated: summary.truncated,
+        max_entries: options.max_entries,
+        cross_filesystems: options.cross_filesystems,
+    })
+}
+
+fn summarize_with_coverage(
+    root: &Path,
+    options: &ScanOptions,
+    cancel: &AtomicBool,
+) -> io::Result<(ScanSummary, ScanCoverage)> {
     let mut logical_bytes = 0u64;
     let mut categories = BTreeMap::<Category, u64>::new();
     let mut aggregate = |_: &Path, bytes: u64, category: Category| {
@@ -215,21 +278,24 @@ pub fn summarize(
         |_| {},
         Some(&mut aggregate),
     )?;
-    Ok(ScanSummary {
-        mode: "logical_summary",
-        root: result.root,
-        files,
-        directories: result.directories,
-        logical_bytes,
-        allocated_bytes: None,
-        category_bytes: categories,
-        skipped_links: result.skipped_links,
-        excluded_directories: result.excluded_directories,
-        errors: result.errors,
-        error_count: result.error_count,
-        cancelled: result.cancelled,
-        truncated: result.truncated,
-    })
+    Ok((
+        ScanSummary {
+            mode: "logical_summary",
+            root: result.root,
+            files,
+            directories: result.directories,
+            logical_bytes,
+            allocated_bytes: None,
+            category_bytes: categories,
+            skipped_links: result.skipped_links,
+            excluded_directories: result.excluded_directories,
+            errors: result.errors,
+            error_count: result.error_count,
+            cancelled: result.cancelled,
+            truncated: result.truncated,
+        },
+        result.coverage,
+    ))
 }
 
 fn walk_bounded(
@@ -740,11 +806,27 @@ mod tests {
             &ScanOptions::default(),
             &AtomicBool::new(false),
         );
+        let shared = summarize_for_sharing(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        );
         fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
         if bypassed {
             eprintln!("permission fixture skipped: effective account can bypass mode 000");
             return;
         }
+        let shared = shared.unwrap();
+        let output = serde_json::to_string(&shared).unwrap();
+        assert!(!output.contains("پوشه-بسته"));
+        assert!(!output.contains("hidden.txt"));
+        assert!(!output.contains("visible.txt"));
+        assert!(!output.contains(root.path().to_str().unwrap()));
+        assert_eq!(shared.error_count, 1);
+        assert_eq!(shared.permission_denied, 1);
+        assert_eq!(shared.changed_during_scan, 0);
+        assert_eq!(shared.other_errors, 0);
+        assert_eq!(shared.logical_bytes, 5);
         let result = result.unwrap();
         assert_eq!(result.files.len(), 1);
         assert!(result.files[0].path.ends_with("visible.txt"));

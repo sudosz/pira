@@ -454,7 +454,7 @@ fingerprints do not authorize deletion.
 
 Use `pira scan /path/to/folder --exclude-dir cache --exclude-dir projects/build` to skip exact subtrees relative to the scan root. The JSON reports how many directories were excluded; totals cover the remaining scope. It stays on the root filesystem unless you deliberately pass `--cross-filesystems`.
 
-Use `pira scan /path/to/folder --summary` if only logical totals, categories and coverage are needed. It uses the same bounded walk without retaining the inventory, and reports allocated bytes as unknown (not zero); hard-linked names contribute to logical totals. Use the normal scan for per-file rows and allocation estimates.
+Use `pira scan /path/to/folder --summary` if only logical totals, categories and coverage are needed. It uses the same bounded walk without retaining the inventory, and reports allocated bytes as unknown (not zero); hard-linked names contribute to logical totals. Use the normal scan for per-file rows and allocation estimates. To share diagnostics, use `pira scan /path/to/folder --share-summary` instead. This versioned JSON emits logical totals, category bytes, grouped error counts, scan limits and traversal settings, but omits the root, filenames, exclusion paths and raw error strings. Counts may still be sensitive; inspect the output before sharing. No upload or file write is performed by Pira. The legacy `--summary` output is unchanged.
 
 Run `pira --help` for all commands. See [optional tools and safety](optional-tools.md) before configuring a backup, connecting a remote, or applying a file operation.
 

@@ -120,6 +120,9 @@ enum Command {
         /// Count logical bytes and categories without retaining individual paths or allocating physical-size identities.
         #[arg(long)]
         summary: bool,
+        /// Emit versioned logical totals and grouped coverage counts, without paths or raw errors.
+        #[arg(long, conflicts_with = "summary")]
+        share_summary: bool,
         #[arg(long, default_value_t = 1_000_000)]
         max_entries: usize,
         /// Exclude an exact directory relative to ROOT; repeat for more directories.
@@ -632,12 +635,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Scan {
             root,
             summary,
+            share_summary,
             max_entries,
             exclude_directories,
             cross_filesystems,
         } => run_scan(
             root,
             summary,
+            share_summary,
             ScanOptions {
                 max_entries,
                 exclude_directories,
@@ -675,8 +680,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 fn run_scan(
     root: PathBuf,
     summary: bool,
+    share_summary: bool,
     options: ScanOptions,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if share_summary {
+        let summary = scan::summarize_for_sharing(&root, &options, &AtomicBool::new(false))?;
+        let mut output = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+        serde_json::to_writer_pretty(&mut output, &summary)?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+        return Ok(());
+    }
     if summary {
         let summary = scan::summarize(&root, &options, &AtomicBool::new(false))?;
         if summary.root.to_str().is_none() {

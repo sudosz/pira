@@ -1356,6 +1356,70 @@ fn cli_scan_summary_is_logical_only_and_has_no_file_rows() {
 }
 
 #[test]
+fn cli_share_scan_summary_omits_paths_and_retains_coverage() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("private-exclusion")).unwrap();
+    fs::write(root.path().join("private-exclusion/hidden.txt"), b"hidden").unwrap();
+    fs::write(root.path().join("private-name.txt"), b"abc").unwrap();
+    fs::write(root.path().join("private-photo.png"), b"de").unwrap();
+    let args = [
+        "scan",
+        path(root.path()),
+        "--share-summary",
+        "--exclude-dir",
+        "private-exclusion",
+    ];
+    let result = run(&args);
+    assert!(result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(!text.contains(path(root.path())));
+    assert!(!text.contains("private-"));
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["mode"], "logical_share_summary");
+    assert_eq!(report["paths_omitted"], true);
+    assert_eq!(report["files"], 2);
+    assert_eq!(report["logical_bytes"], 5);
+    assert_eq!(report["excluded_directories"], 1);
+    assert_eq!(report["error_count"], 0);
+    assert!(report.get("root").is_none());
+    assert!(report.get("errors").is_none());
+    assert!(report["allocated_bytes"].is_null());
+    assert_eq!(report["truncated"], false);
+    let limited = json(run(&[
+        "scan",
+        path(root.path()),
+        "--share-summary",
+        "--max-entries",
+        "1",
+    ]));
+    assert_eq!(limited["truncated"], true);
+    assert_eq!(limited["max_entries"], 1);
+    assert_eq!(limited["files"], 1);
+    let conflict = run(&["scan", path(root.path()), "--share-summary", "--summary"]);
+    assert!(!conflict.status.success());
+    assert!(conflict.stdout.is_empty());
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        fs::write(
+            root.path().join(std::ffi::OsString::from_vec(
+                b"private-raw-\xff.txt".to_vec(),
+            )),
+            b"xyz",
+        )
+        .unwrap();
+        let result = run(&args);
+        assert!(result.status.success());
+        let text = String::from_utf8(result.stdout).unwrap();
+        assert!(!text.contains("private-"));
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(report["files"], 3);
+        assert_eq!(report["logical_bytes"], 8);
+    }
+}
+
+#[test]
 fn cli_scan_clean_and_copy() {
     let d = tempfile::tempdir().unwrap();
     fs::write(d.path().join("hello.txt"), b"hello").unwrap();
