@@ -1,5 +1,5 @@
 use super::{LISTING_TIMEOUT, Listing, OUTPUT_LIMIT, PreparedSftp, browse_prepared, invalid};
-use crate::classify::{Category, classify};
+use crate::classify::{Category, classify_posix_leaf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -227,15 +227,7 @@ impl FolderSummary {
             }
             // A Windows CLI must categorize the provider's POSIX leaf names
             // the same way as a Unix CLI, including literal backslashes.
-            let category = row
-                .name
-                .rsplit_once('.')
-                .filter(|(stem, ext)| {
-                    !stem.is_empty() && ext.bytes().all(|b| b.is_ascii_alphanumeric())
-                })
-                .map_or(Category::Other, |(_, ext)| {
-                    classify(Path::new(&format!("file.{ext}")))
-                });
+            let category = classify_posix_leaf(&row.name);
             report
                 .categories
                 .entry(category)
@@ -278,6 +270,35 @@ mod tests {
         assert_eq!(directory_path("/").unwrap(), "/");
         assert_eq!(directory_path("/folder").unwrap(), "/folder/");
         assert_eq!(directory_path("/folder/").unwrap(), "/folder/");
+    }
+
+    #[test]
+    fn provider_leaf_names_share_the_new_file_type_hints() {
+        let report = FolderSummary::from_listing(
+            "/".into(),
+            10,
+            json!([
+                file("weights.GGUF", 1),
+                file("libfoo.so.1.2", 2),
+                file("font.otf", 3),
+                file("records.jsonl", 4),
+                file("disk.vmdk", 5),
+                file("weights.pt", 6)
+            ]),
+        )
+        .unwrap();
+        for (category, bytes) in [
+            (Category::AiModel, 1),
+            (Category::Compiled, 2),
+            (Category::Font, 3),
+            (Category::Data, 4),
+            (Category::DiskImage, 5),
+            (Category::Other, 6),
+        ] {
+            assert_eq!(report.categories[&category].known_logical_bytes, bytes);
+            assert_eq!(report.categories[&category].files, 1);
+        }
+        assert_eq!(report.totals.known_logical_bytes, 21);
     }
 
     #[test]

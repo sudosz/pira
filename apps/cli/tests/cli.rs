@@ -1339,6 +1339,88 @@ fn cli_cleanup_holds_refuse_known_protected_scopes_and_leave_no_journal() {
 }
 
 #[test]
+fn cli_new_file_types_are_consistent_across_scan_summary_catalog_and_cleanup_filters() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path().join("fixture");
+    let store = area.path().join("catalog");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&store).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let fixture = [
+        ("weights.gguf", "ai_model"),
+        ("libfoo.so.2", "compiled"),
+        ("font.TTF", "font"),
+        ("history.sqlite", "data"),
+        ("disk.iso", "disk_image"),
+        ("weights.pt", "other"),
+        ("keep.txt", "document"),
+    ];
+    for (name, _) in fixture {
+        fs::write(root.join(name), b"not a valid format body").unwrap();
+    }
+    let full = json(run(&["scan", path(&root)]));
+    let summary = json(run(&["scan", path(&root), "--summary"]));
+    assert_eq!(summary["category_bytes"], full["category_bytes"]);
+    assert_eq!(
+        summary["logical_bytes"],
+        7 * b"not a valid format body".len()
+    );
+    let files = full["files"].as_array().unwrap();
+    for (name, category) in fixture {
+        let row = files
+            .iter()
+            .find(|row| {
+                Path::new(row["path"].as_str().unwrap())
+                    .file_name()
+                    .unwrap()
+                    == name
+            })
+            .unwrap();
+        assert_eq!(row["category"], category);
+        assert_eq!(
+            summary["category_bytes"][category],
+            b"not a valid format body".len()
+        );
+    }
+    assert_eq!(
+        json(run(&[
+            "catalog",
+            "--store",
+            path(&store),
+            "refresh",
+            path(&root)
+        ]))["entries"],
+        7
+    );
+    for (name, category) in fixture {
+        let result = json(run(&[
+            "catalog",
+            "--store",
+            path(&store),
+            "search",
+            path(&root),
+            "",
+            "--category",
+            category,
+        ]));
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"][0]["relative_path"], name);
+        assert_eq!(result["matches"][0]["category"], category);
+        let review = json(run(&["clean", path(&root), "--category", category]));
+        assert_eq!(review["executable"], false);
+        assert!(review["candidates"].as_array().unwrap().is_empty());
+        assert_eq!(
+            fs::read(root.join(name)).unwrap(),
+            b"not a valid format body"
+        );
+    }
+}
+
+#[test]
 fn cli_direct_scan_json_matches_typed_inventory_and_reports_partial_scan() {
     let root = tempfile::tempdir().unwrap();
     for (name, data) in [

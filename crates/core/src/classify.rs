@@ -13,18 +13,76 @@ pub enum Category {
     Executable,
     Temporary,
     Other,
+    // Append new hints so the previous ordering and serialized IDs remain stable.
+    AiModel,
+    Compiled,
+    Font,
+    Data,
+    DiskImage,
+}
+
+impl Category {
+    pub const ALL: [Self; 14] = [
+        Self::Image,
+        Self::Video,
+        Self::Audio,
+        Self::Document,
+        Self::Archive,
+        Self::Source,
+        Self::Executable,
+        Self::Temporary,
+        Self::Other,
+        Self::AiModel,
+        Self::Compiled,
+        Self::Font,
+        Self::Data,
+        Self::DiskImage,
+    ];
+
+    /// Stable serialized ID, also used as the catalog's stored text value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Image => "image",
+            Self::Video => "video",
+            Self::Audio => "audio",
+            Self::Document => "document",
+            Self::Archive => "archive",
+            Self::Source => "source",
+            Self::Executable => "executable",
+            Self::Temporary => "temporary",
+            Self::Other => "other",
+            Self::AiModel => "ai_model",
+            Self::Compiled => "compiled",
+            Self::Font => "font",
+            Self::Data => "data",
+            Self::DiskImage => "disk_image",
+        }
+    }
 }
 
 /// Extension-based hints only. Never evidence of safe deletion.
 pub fn classify(path: &Path) -> Category {
+    classify_extension(
+        path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
+        || path.file_name().and_then(|name| name.to_str()),
+    )
+}
+
+/// A provider's POSIX leaf name must not be interpreted using Windows path
+/// syntax (literal backslashes or colons can occur in remote names).
+pub(crate) fn classify_posix_leaf(name: &str) -> Category {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return Category::Other;
+    };
+    if stem.is_empty() || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return Category::Other;
+    }
+    classify_extension(extension, || Some(name))
+}
+
+fn classify_extension<'a>(extension: &str, leaf: impl FnOnce() -> Option<&'a str>) -> Category {
     use Category::*;
-    match path
-        .extension()
-        .and_then(|x| x.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+    match extension.to_ascii_lowercase().as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "heic" | "gif" | "svg" | "tiff" | "avif" => Image,
         "mp4" | "mov" | "mkv" | "avi" | "webm" => Video,
         "mp3" | "wav" | "flac" | "m4a" | "ogg" | "opus" => Audio,
@@ -36,8 +94,52 @@ pub fn classify(path: &Path) -> Category {
         | "yaml" | "yml" | "sh" => Source,
         "exe" | "msi" | "appimage" | "deb" | "rpm" | "dmg" | "pkg" => Executable,
         "tmp" | "temp" | "part" | "crdownload" => Temporary,
+        // These are explicit format names, not evidence that the file actually
+        // contains a model, executable code, database, font or usable image.
+        "gguf" | "safetensors" | "onnx" => AiModel,
+        "so" | "dll" | "dylib" | "rlib" | "rmeta" | "wasm" | "class" | "dex" | "pyc" | "pyo"
+        | "o" | "ko" | "a" | "lib" => Compiled,
+        "ttf" | "ttc" | "otf" | "otc" | "woff" | "woff2" => Font,
+        "sqlite" | "sqlite3" | "db" | "db3" | "duckdb" | "jsonl" | "ndjson" | "parquet"
+        | "arrow" | "feather" | "hdf5" | "h5" => Data,
+        "iso" | "vhd" | "vhdx" | "vmdk" | "qcow" | "qcow2" | "vdi" => DiskImage,
+        // Only the uncommon all-numeric suffix needs the whole leaf spelling.
+        // Do not guess a versioned library from a generic numeric extension.
+        _ if numeric_version_part(extension) && leaf().is_some_and(versioned_shared_library) => {
+            Compiled
+        }
         _ => Other,
     }
+}
+
+fn numeric_version_part(part: &str) -> bool {
+    (1..=10).contains(&part.len()) && part.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn versioned_shared_library(name: &str) -> bool {
+    // Conventional name.so.VERSION, where VERSION is one to four numeric
+    // dot-separated components. No general suffix guessing or content I/O.
+    if name.len() > 255 {
+        return false;
+    }
+    let Some(index) = name
+        .as_bytes()
+        .windows(4)
+        .rposition(|part| part.eq_ignore_ascii_case(b".so."))
+    else {
+        return false;
+    };
+    if index == 0 {
+        return false;
+    }
+    // The ASCII delimiter ends at a UTF-8 boundary.
+    let version = &name[index + 4..];
+    let mut count = 0;
+    (1..=32).contains(&version.len())
+        && version.split('.').all(|part| {
+            count += 1;
+            count <= 4 && numeric_version_part(part)
+        })
 }
 
 /// One lexical final-extension override. This never authorizes a file action.
@@ -231,6 +333,118 @@ impl ExtensionRules {
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+
+    #[test]
+    fn filename_hints_cover_common_formats_without_guessing_ambiguous_extensions() {
+        use Category::*;
+        for (name, expected) in [
+            ("weights.GGUF", AiModel),
+            ("مدل.SafeTensors", AiModel),
+            ("model.onnx", AiModel),
+            ("module.SO", Compiled),
+            ("libfoo.so.1.2.3", Compiled),
+            ("libfoo.So.1", Compiled),
+            ("app.DLL", Compiled),
+            ("plugin.dylib", Compiled),
+            ("lib.rlib", Compiled),
+            ("cache.rmeta", Compiled),
+            ("module.wasm", Compiled),
+            ("font.TTC", Font),
+            ("font.ttf", Font),
+            ("font.OTF", Font),
+            ("font.woff2", Font),
+            ("history.sqlite3", Data),
+            ("history.DB", Data),
+            ("events.jsonl", Data),
+            ("events.ndjson", Data),
+            ("data.parquet", Data),
+            ("disk.ISO", DiskImage),
+            ("disk.vhdx", DiskImage),
+            ("disk.qcow2", DiskImage),
+            ("old.EXE", Executable),
+            ("image.dmg", Executable),
+            ("source.JSON", Source),
+            ("record.csv", Document),
+            ("archive.tar.gz", Archive),
+            ("weights.pt", Other),
+            ("weights.pth", Other),
+            ("weights.ckpt", Other),
+            ("mesh.obj", Other),
+            ("payload.bin", Other),
+            ("dump.img", Other),
+            ("README", Other),
+            (".gguf", Other),
+            (".so.1", Other),
+            ("lib.so.1.2.3.4.5", Other),
+            ("lib.so..1", Other),
+            ("lib.so.alpha.2", Other),
+            ("book.2026", Other),
+            ("lib.so.99999999999", Other),
+            ("notso.1", Other),
+            ("folder.gguf/file", Other),
+            ("archive.gguf.zip", Archive),
+        ] {
+            assert_eq!(classify(Path::new(name)), expected, "{name}");
+            if !name.contains('/') {
+                assert_eq!(classify_posix_leaf(name), expected, "remote {name}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+            assert_eq!(
+                classify(Path::new(OsStr::from_bytes(b"bad-\xff.gguf"))),
+                AiModel
+            );
+        }
+        // A POSIX provider's literal backslash is part of its leaf name.
+        assert_eq!(classify_posix_leaf(r"name\weights.gguf"), AiModel);
+        assert_eq!(classify_posix_leaf(r"ignored.dll\file"), Other);
+    }
+
+    #[test]
+    fn category_ids_order_and_rule_roundtrips_are_backward_compatible() {
+        let ids = [
+            "image",
+            "video",
+            "audio",
+            "document",
+            "archive",
+            "source",
+            "executable",
+            "temporary",
+            "other",
+            "ai_model",
+            "compiled",
+            "font",
+            "data",
+            "disk_image",
+        ];
+        for (category, id) in Category::ALL.into_iter().zip(ids) {
+            assert_eq!(category.as_str(), id);
+            assert_eq!(serde_json::to_value(category).unwrap(), id);
+            assert_eq!(
+                serde_json::from_value::<Category>(serde_json::Value::String(id.into())).unwrap(),
+                category
+            );
+        }
+        assert!(Category::ALL.windows(2).all(|pair| pair[0] < pair[1]));
+        let old = br#"{"version":1,"rules":[{"suffix":"abc","category":"other"},{"suffix":"csv","category":"document"}]}"#;
+        assert_eq!(
+            ExtensionRules::from_json(old).unwrap().to_json().unwrap(),
+            old
+        );
+        let mut rules = ExtensionRules::default();
+        for (index, category) in Category::ALL.into_iter().enumerate() {
+            rules = rules
+                .with_rule(ExtensionRule::new(&format!("x{index}"), category).unwrap())
+                .unwrap();
+        }
+        assert_eq!(
+            ExtensionRules::from_json(&rules.to_json().unwrap()).unwrap(),
+            rules
+        );
+    }
 
     #[test]
     fn rule_matches_only_the_final_extension_and_preserves_default_hints() {

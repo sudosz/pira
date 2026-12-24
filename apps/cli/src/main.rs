@@ -492,8 +492,10 @@ enum HistoryAction {
 
 fn parse_category(name: &str) -> Result<Category, String> {
     serde_json::from_value(serde_json::Value::String(name.to_ascii_lowercase())).map_err(|_| {
-        "choose image, video, audio, document, archive, source, executable, temporary or other"
-            .into()
+        format!(
+            "choose one of: {}",
+            Category::ALL.map(Category::as_str).join(", ")
+        )
     })
 }
 

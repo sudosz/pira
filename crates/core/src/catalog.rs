@@ -473,17 +473,7 @@ fn refresh_inner(
 }
 
 fn category_text(category: Category) -> &'static str {
-    match category {
-        Category::Image => "image",
-        Category::Video => "video",
-        Category::Audio => "audio",
-        Category::Document => "document",
-        Category::Archive => "archive",
-        Category::Source => "source",
-        Category::Executable => "executable",
-        Category::Temporary => "temporary",
-        Category::Other => "other",
-    }
+    category.as_str()
 }
 
 /// Literal by default; the optional Persian mode equates only yeh and kaf variants.
@@ -683,6 +673,78 @@ mod tests {
         };
         builder.create(&store).unwrap();
         (root, store)
+    }
+
+    #[test]
+    fn new_category_filters_and_old_saved_hints_roundtrip_without_implicit_refresh() {
+        let (root, store) = fixture();
+        let root = root.path();
+        let cases = [
+            ("model.gguf", Category::AiModel),
+            ("lib.so.1", Category::Compiled),
+            ("font.otf", Category::Font),
+            ("records.jsonl", Category::Data),
+            ("disk.vhdx", Category::DiskImage),
+            ("ambiguous.bin", Category::Other),
+            ("old.txt", Category::Document),
+        ];
+        for (name, _) in cases {
+            fs::write(root.join(name), b"opaque bytes").unwrap();
+        }
+        let options = ScanOptions::default();
+        let cancel = AtomicBool::new(false);
+        refresh(&store, root, &options, false, &cancel).unwrap();
+        for (name, category) in cases {
+            let result = search(&store, root, "", Some(category), 50).unwrap();
+            assert_eq!(result.matches.len(), 1);
+            assert_eq!(result.matches[0].relative_path, name);
+            assert_eq!(result.matches[0].category, category);
+        }
+        // Simulate a genuine older snapshot where the then-unknown suffix
+        // was recorded as Other. Opening/searching never reinterprets rows.
+        let (_, _, dbpath) = database_path(&store, root).unwrap();
+        let db = open(&dbpath, true).unwrap();
+        db.execute(
+            "UPDATE files SET category='other' WHERE path='model.gguf'",
+            [],
+        )
+        .unwrap();
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        drop(db);
+        assert!(
+            search(&store, root, "", Some(Category::AiModel), 50)
+                .unwrap()
+                .matches
+                .is_empty()
+        );
+        let saved = search(&store, root, "model.gguf", None, 50).unwrap();
+        assert_eq!(saved.matches[0].category, Category::Other);
+        assert_eq!(
+            search(&store, root, "", Some(Category::Other), 50)
+                .unwrap()
+                .matches
+                .len(),
+            2
+        );
+        refresh(&store, root, &options, false, &cancel).unwrap();
+        assert_eq!(
+            search(&store, root, "", Some(Category::AiModel), 50)
+                .unwrap()
+                .matches[0]
+                .relative_path,
+            "model.gguf"
+        );
+        let db = open(&dbpath, false).unwrap();
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |row| row.get::<_, i64>(0))
+                .unwrap(),
+            version
+        );
+        for (name, _) in cases {
+            assert_eq!(fs::read(root.join(name)).unwrap(), b"opaque bytes");
+        }
     }
 
     #[test]
