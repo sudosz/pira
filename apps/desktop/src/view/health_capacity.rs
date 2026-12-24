@@ -1,7 +1,7 @@
 //! Volume space belongs to the selected folder, not the highlighted physical disk.
 use super::{Palette, action, heading, human_bytes, label, panel};
 use crate::{typography, workspace::Workspace};
-use gpui::{Context, Div, FontWeight, div, prelude::*, px, relative, rgb};
+use gpui::{Context, Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
 use pira_core::health::Capacity;
 
 fn used(sample: &Capacity) -> u64 {
@@ -66,23 +66,31 @@ pub(super) fn space_summary(sample: &Capacity, p: Palette) -> Div {
 }
 
 fn inode_summary(sample: &Capacity, p: Palette) -> Div {
-    let mut row = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(label("File entries (inodes)", p.text).font_weight(FontWeight::SEMIBOLD));
+    let mut row = div().flex().flex_col().gap_1().child(
+        label("File entries (inodes)", p.text)
+            .id("inode-heading")
+            .role(Role::Label)
+            .aria_label("File entries (inodes)")
+            .font_weight(FontWeight::SEMIBOLD),
+    );
     let Some(inodes) = sample.inodes else {
-        return row.child(label("Not reported by this filesystem.", p.muted));
+        return row.child(
+            label("Not reported by this filesystem.", p.muted)
+                .id("inode-reading")
+                .role(Role::Status)
+                .aria_label("Not reported by this filesystem."),
+        );
     };
+    let reading = format!(
+        "{} available of {} reported entries",
+        inodes.available, inodes.total
+    );
     row = row.child(
-        label(
-            format!(
-                "{} available of {} reported entries",
-                inodes.available, inodes.total
-            ),
-            p.muted,
-        )
-        .font_features(typography::tabular()),
+        label(reading.clone(), p.muted)
+            .id("inode-reading")
+            .role(Role::Status)
+            .aria_label(reading)
+            .font_features(typography::tabular()),
     );
     if inodes.available == 0 {
         row.child(label(

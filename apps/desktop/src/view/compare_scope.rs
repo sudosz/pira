@@ -309,6 +309,7 @@ pub(super) fn dialog(
                         )
                 }),
         );
+    let count = format!("{} of 64 paths", state.draft.len());
     div().id("compare-scope-layer").absolute().inset_0().occlude()
         .bg(rgb(0).alpha(if this.dark {0.63} else {0.40})).flex().items_center().justify_center().p_4()
         .child(panel(p).id("compare-scope-dialog").role(Role::Dialog).aria_label("Exclude paths from comparison")
@@ -318,7 +319,7 @@ pub(super) fn dialog(
             .child(div().flex().gap_2().items_center().child(div().flex_1().min_w_0().child(state.input.clone()))
                 .child(control("compare-exclusion-add", &state.add, "Add", false, p, add, cx)))
             .when_some(state.message, |card, message| card.child(label(message,p.text).whitespace_normal().id("compare-exclusion-error").role(Role::Status).aria_label(message)))
-            .child(label(format!("{} of 64 paths", state.draft.len()),p.dim))
+            .child(label(count.clone(),p.dim).id("compare-exclusion-count").role(Role::Status).aria_label(count))
             .when(!state.draft.is_empty(), |card| card.child(div().flex().min_h_0().child(rows)
                 .child(super::files_interactions::named_scrollbar("compare-exclusion-scrollbar", state.scroll.clone(), p))))
             .child(div().flex().items_center().justify_end().gap_2().pt_2().border_t_1().border_color(rgb(p.border))
