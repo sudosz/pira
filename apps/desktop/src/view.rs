@@ -1123,7 +1123,7 @@ fn folder_usage(
     let other = root.total.bytes.saturating_sub(listed_size);
     if root.total.files == 0 {
         return block.child(label(
-            "No indexed files to chart in this snapshot.",
+            "No files were indexed here. Choose another folder or rescan from Overview.",
             p.muted,
         ));
     }
@@ -3451,7 +3451,14 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         Some(Err(error)) => body.child(
             panel(p)
                 .child(heading("Could not search the saved index", p))
-                .child(label(error.clone(), p.muted)),
+                .child(label(
+                    "Check the selected source and private store, then search again.",
+                    p.text,
+                ))
+                .child(label(
+                    format!("Details: {}", typography::path_label(Path::new(error))),
+                    p.muted,
+                )),
         ),
         Some(Ok((root, result))) => {
             let summary = &result.summary;
@@ -3499,7 +3506,14 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     .child(label("These categories use the rules saved with this index, not current preferences.", p.muted));
             }
             if result.matches.is_empty() {
-                list = list.child(label("No saved files match this search.", p.muted));
+                list = list.child(label(
+                    if summary.entries == 0 {
+                        "No files in this saved index. Review the source folder, then refresh the index."
+                    } else {
+                        "No saved files match. Change the search or filters, then select Search catalog."
+                    },
+                    p.muted,
+                ));
             }
             for (i, hit) in result.matches.iter().enumerate() {
                 list = list.child(
@@ -5141,12 +5155,12 @@ impl Render for Workspace {
                                         "Preparing results…"
                                     } else if available == 0 && self.folder_path.is_some() {
                                         if self.include_subfolders {
-                                            "No indexed files in this folder or its subfolders."
+                                            "No indexed files in this folder or its subfolders. Browse another folder or rescan from Overview."
                                         } else {
-                                            "No indexed files directly in this folder."
+                                            "No indexed files directly in this folder. Select Include subfolders or browse another folder."
                                         }
                                     } else if s.files.is_empty() {
-                                        "No files were indexed in this snapshot."
+                                        "No files were indexed. Rescan or choose another folder from Overview."
                                     } else {
                                         "No matches among indexed files. Try a different name, path, category or size range."
                                     },

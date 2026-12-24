@@ -602,6 +602,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         click_visible("100 MiB+")
         click_visible("Search catalog")
         wait(lambda: find("0 shown · 2 indexed"), "inclusive size floor excludes tiny files")
+        wait(lambda: find("No saved files match. Change the search or filters, then select Search catalog."),
+             "catalog empty result offers next step")
         click_visible("Under 1 MiB")
         click_visible("Search catalog")
         wait(lambda: find("2 shown · 2 indexed"), "small file range")

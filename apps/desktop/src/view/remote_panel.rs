@@ -1,4 +1,4 @@
-use super::{Palette, action, heading, label, panel};
+use super::{Palette, action, heading, label, named_action, panel};
 use crate::{
     remote_browser::{Browse, LocalFile, PAGE_SIZE, RemoteBrowser, Selection, Setup},
     typography,
@@ -171,7 +171,7 @@ fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: 
     if let Some(items) = &state.bookmarks {
         if items.is_empty() {
             section = section.child(label(
-                "No saved hosts. Add or import a server to save it here.",
+                "No saved bookmarks. Add a server and save its bookmark.",
                 p.muted,
             ));
         }
@@ -191,7 +191,11 @@ fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: 
                             .flex_1()
                             .min_w_0()
                             .child(full_label(&item.label, p.text))
-                            .child(full_label(&item.root, p.muted)),
+                            .child(full_label(&item.root, p.muted))
+                            .when(confirming, |details| details.child(label(
+                                "Remove this bookmark from Pira? Server files and connection files stay unchanged.",
+                                p.muted,
+                            ))),
                     )
                     .when(ready, |row| {
                         row.child(action(
@@ -202,13 +206,14 @@ fn bookmarks(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: 
                             move |this, _, _, cx| this.open_remote_bookmark(index, cx),
                             cx,
                         ))
-                        .child(action(
+                        .child(named_action(
                             ("remote-bookmark-remove", index),
                             if confirming {
-                                "Confirm removal"
-                            } else {
                                 "Remove bookmark"
+                            } else {
+                                "Remove bookmark…"
                             },
+                            format!("{} {}", if confirming { "Remove bookmark" } else { "Remove bookmark…" }, typography::path_label(Path::new(&item.label))),
                             p,
                             false,
                             move |this, _, _, cx| this.remove_remote_bookmark(index, cx),

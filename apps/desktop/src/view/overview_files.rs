@@ -367,6 +367,40 @@ fn issue_path_preview(relative_path: Option<&Path>) -> String {
     typography::path_label(Path::new(&compact))
 }
 
+/// Keep the visible confirmation heading compact, while its accessible name
+/// and the full reviewed path preserve the exact file identity.
+#[cfg(target_os = "linux")]
+pub(super) fn reviewed_file_subject(path: &Path) -> (String, String) {
+    let leaf = path.file_name().map(Path::new).unwrap_or(path);
+    let full = typography::path_label(leaf);
+    let name = leaf.to_string_lossy();
+    let graphemes: Vec<_> = name.graphemes(true).collect();
+    const HEAD: usize = 10;
+    const TAIL: usize = 15;
+    let visible = if graphemes.len() <= HEAD + 1 + TAIL {
+        full.clone()
+    } else {
+        let compact: String = graphemes[..HEAD]
+            .iter()
+            .copied()
+            .chain(["…"])
+            .chain(graphemes[graphemes.len() - TAIL..].iter().copied())
+            .collect();
+        typography::path_label(Path::new(&compact))
+    };
+    (visible, full)
+}
+
+/// Keep the provider's diagnostic after the next step. Used only for
+/// outcomes that guarantee no file moved.
+#[cfg(target_os = "linux")]
+pub(super) fn file_review_error(error: &dyn std::fmt::Display) -> String {
+    format!(
+        "No file moved. Check the file and its permissions before reviewing again.\nDetails: {}",
+        typography::path_label(Path::new(&error.to_string()))
+    )
+}
+
 /// Only paths attributed to the selected root can be copied. No lookup or
 /// canonicalization: clipboard contents describe the historical scan.
 fn issue_full_path(root: &Path, relative: Option<&Path>) -> Option<std::path::PathBuf> {
@@ -1006,6 +1040,33 @@ mod coverage_tests {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+    #[test]
+    fn reviewed_file_subject_distinguishes_names_and_keeps_exact_identity() {
+        let path = Path::new("/fixture/مشاهده-very-long-reviewed-filename-final.zip");
+        let (visible, exact) = reviewed_file_subject(path);
+        assert!(visible.contains("…"));
+        assert!(visible.contains("final.zip"));
+        assert_eq!(
+            exact,
+            typography::path_label(Path::new("مشاهده-very-long-reviewed-filename-final.zip"))
+        );
+        let (short, exact) = reviewed_file_subject(Path::new("/fixture/گزارش.txt"));
+        assert_eq!(short, exact);
+        assert_eq!(exact, typography::path_label(Path::new("گزارش.txt")));
+        let (_, escaped) = reviewed_file_subject(Path::new("/fixture/test\u{202e}.zip"));
+        assert!(escaped.contains("<U+202E>"));
+    }
+
+    #[test]
+    fn review_failure_preserves_diagnostic_and_next_step() {
+        let message = file_review_error(&"fixture permission changed");
+        assert!(message.starts_with(
+            "No file moved. Check the file and its permissions before reviewing again."
+        ));
+        assert!(message.contains("Details:"));
+        assert!(message.contains("fixture permission changed"));
+    }
+
     #[test]
     fn hold_shortcut_is_not_offered_for_large_or_invalid_sources() {
         assert!(can_offer_hold(Path::new("/private/file"), 16 * 1024 * 1024));

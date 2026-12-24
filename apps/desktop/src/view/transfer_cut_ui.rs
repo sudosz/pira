@@ -79,7 +79,10 @@ impl TransferWindow {
                     }
                     Ok(Ok(None)) => {}
                     Ok(Ok(Some(_))) => this.cut.error = Some("Choose exactly one item.".into()),
-                    _ => this.cut.error = Some("The system picker is unavailable.".into()),
+                    _ => this.cut.error = Some(
+                        "The file picker didn’t open. Retry the selection in your desktop session."
+                            .into(),
+                    ),
                 }
                 cx.notify();
             });

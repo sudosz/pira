@@ -292,7 +292,10 @@ impl TransferWindow {
                     }
                     Ok(Ok(Some(_))) => this.notice = Some("Choose one existing file.".into()),
                     Ok(Ok(None)) => {}
-                    _ => this.notice = Some("The system picker is unavailable.".into()),
+                    _ => this.notice = Some(
+                        "The file picker didn’t open. Retry the selection in your desktop session."
+                            .into(),
+                    ),
                 }
                 cx.notify();
             });
@@ -441,7 +444,10 @@ impl TransferWindow {
                     }
                     Ok(Ok(Some(_))) => this.notice = Some("Choose one destination folder.".into()),
                     Ok(Ok(None)) => {}
-                    _ => this.notice = Some("The system picker is unavailable.".into()),
+                    _ => this.notice = Some(
+                        "The file picker didn’t open. Retry the selection in your desktop session."
+                            .into(),
+                    ),
                 }
                 cx.notify();
             });
@@ -487,7 +493,7 @@ impl TransferWindow {
                     }
                     Some(Err(error)) => {
                         this.notice = Some(format!(
-                            "Could not open plan: {}",
+                            "Couldn’t open the plan. Choose a readable Pira plan file.\nDetails: {}",
                             typography::path_label(Path::new(&error.to_string()))
                         ));
                     }
@@ -541,7 +547,7 @@ impl TransferWindow {
                 this.notice = match result {
                     Some(Ok(())) => Some("Private transfer report saved.".into()),
                     Some(Err(error)) => Some(format!(
-                        "Could not save report: {}",
+                        "Couldn’t save the report. Choose a writable folder and a new filename.\nDetails: {}",
                         typography::path_label(Path::new(&error.to_string()))
                     )),
                     None => None,
@@ -587,7 +593,7 @@ impl TransferWindow {
                 this.notice = match result {
                     Some(Ok(())) => Some("Plan saved. No files were copied.".into()),
                     Some(Err(error)) => Some(format!(
-                        "Could not save plan: {}",
+                        "Couldn’t save the plan. Choose a writable folder and a new filename.\nDetails: {}",
                         typography::path_label(Path::new(&error.to_string()))
                     )),
                     None => None,
@@ -625,7 +631,7 @@ impl TransferWindow {
                     Err(error) => {
                         this.details = true;
                         this.notice = Some(format!(
-                            "Nothing copied. Review failed: {}",
+                            "No files were copied. Check the selected files and destination, then review again.\nDetails: {}",
                             typography::path_label(Path::new(&error.to_string()))
                         ))
                     }

@@ -171,8 +171,11 @@ pub(super) fn stage_review(
             }
             state.state = match result {
                 Ok(r) if r.logical_bytes() == indexed => State::Ready(r),
-                Ok(_) => State::Failed("The size changed after the scan. No file moved.".into()),
-                Err(e) => State::Failed(format!("No file moved. {e}")),
+                Ok(_) => State::Failed(
+                    "No file moved: its size changed since the scan. Close this review and rescan."
+                        .into(),
+                ),
+                Err(e) => State::Failed(super::overview_files::file_review_error(&e)),
             };
             cx.notify();
         });
@@ -214,7 +217,7 @@ fn confirm(this: &mut Workspace, cx: &mut Context<Workspace>) {
                     reason: reason.into(),
                 };
             }
-            Err(e) => return State::Failed(format!("No file moved. {e}")),
+            Err(e) => return State::Failed(super::overview_files::file_review_error(&e)),
         };
         match backend::commit(&staged, "DELETE", staged.confirmation_token()) {
             Ok(backend::EraseOutcome::ErasedSynced) => State::Deleted,
@@ -299,20 +302,20 @@ pub(super) fn dialog(
         State::Ready(r) => (
             "Permanently delete this file?",
             format!(
-                "{} · This cannot be undone after deletion.",
+                "{} logical · This deletes the file without moving it to Trash. You can’t undo this.",
                 human_bytes(r.logical_bytes())
             ),
             Some(r.path()),
         ),
         State::Running(p) => (
-            "Checking file operation",
+            "Finishing file operation",
             "Leave this file and its folder untouched until the operation reports its result."
                 .into(),
             Some(p.as_path()),
         ),
         State::Recoverable { staged, reason } => (
             "File was not permanently deleted",
-            format!("{reason} · Restore the exact file, or leave it in the recovery folder."),
+            format!("Restore the file, or leave it in the recovery folder.\nDetails: {reason}"),
             Some(staged.journal()),
         ),
         State::Outstanding { journal, reason } => (
@@ -323,7 +326,7 @@ pub(super) fn dialog(
         State::Failed(reason) => ("Could not delete file", reason.clone(), None),
         State::Deleted => (
             "File permanently deleted",
-            "Rescan when you want to refresh the shown totals.".into(),
+            "Rescan to update the indexed totals.".into(),
             None,
         ),
         State::Restored => (
@@ -332,10 +335,19 @@ pub(super) fn dialog(
             None,
         ),
     };
+    let (visible_title, exact_title) = if let State::Ready(review) = &this.overview_delete.state {
+        let (short, exact) = super::overview_files::reviewed_file_subject(review.path());
+        (
+            format!("Permanently delete “{short}”?"),
+            format!("Permanently delete “{exact}”?"),
+        )
+    } else {
+        (title.to_owned(), title.to_owned())
+    };
     let mut body = panel(p)
         .shadow_lg()
         .w_full()
-        .child(heading(title, p))
+        .child(heading(visible_title, p))
         .child(label(detail, p.muted));
     if let Some(path) = path {
         body = body.child(
@@ -420,7 +432,7 @@ pub(super) fn dialog(
             div()
                 .id("overview-delete-dialog")
                 .role(Role::Dialog)
-                .aria_label(title)
+                .aria_label(exact_title)
                 .w_full()
                 .max_w(px(570.))
                 .max_h((height - px(32.)).max(px(1.)))

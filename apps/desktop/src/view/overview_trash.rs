@@ -97,9 +97,10 @@ pub(super) fn stage(
             flow.state = match result {
                 Ok(review) if review.logical_bytes() == indexed_size => State::Ready(review),
                 Ok(_) => State::Rejected(
-                    "This file size changed after the scan. Rescan before trying again.".into(),
+                    "No file moved: its size changed since the scan. Close this review and rescan."
+                        .into(),
                 ),
-                Err(error) => State::Rejected(format!("No file moved. {error}")),
+                Err(error) => State::Rejected(super::overview_files::file_review_error(&error)),
             };
             cx.notify();
         });
@@ -136,7 +137,7 @@ fn confirm(this: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace
                 Ok(home_trash::Outcome::NeedsAttention { item, reason }) => {
                     State::CheckTrash { item, reason }
                 }
-                Err(error) => State::Rejected(format!("No file moved. {error}")),
+                Err(error) => State::Rejected(super::overview_files::file_review_error(&error)),
             };
             cx.notify();
         });
@@ -155,19 +156,47 @@ pub(super) fn dialog(
     let mut body = panel(p).shadow_lg().w_full();
     let (title, description, path) = match &flow.state {
         State::Idle => ("Move to Trash", String::new(), None),
-        State::Reviewing(path) => ("Review move to Trash", "Checking this file. Nothing has moved.".into(), Some(path.as_path())),
+        State::Reviewing(path) => (
+            "Review move to Trash",
+            "Checking this file. Nothing has moved.".into(),
+            Some(path.as_path()),
+        ),
         State::Ready(review) => (
             "Move to Trash?",
-            format!("{} · You can restore this file from Trash. Disk space is not freed until Trash is emptied.", human_bytes(review.logical_bytes())),
+            format!(
+                "{} logical · Restore this file from your system Trash. Moving it to Trash does not free disk space.",
+                human_bytes(review.logical_bytes())
+            ),
             Some(review.path()),
         ),
-        State::Committing(path) => ("Moving to Trash", "Finishing one file. Leave Trash untouched until this check completes.".into(), Some(path.as_path())),
+        State::Committing(path) => (
+            "Moving to Trash",
+            "Finishing one file. Leave Trash untouched until this check completes.".into(),
+            Some(path.as_path()),
+        ),
         State::Rejected(problem) => ("Could not move file to Trash", problem.clone(), None),
-        State::Trashed(item) => ("Moved to Trash", "Restore from your system Trash if needed. Rescan when you want to refresh the shown totals.".into(), Some(item.as_path())),
-        State::CheckTrash { item, reason } => ("Check Trash before trying again", (*reason).to_owned(), Some(item.as_path())),
+        State::Trashed(item) => (
+            "Moved to Trash",
+            "Restore from your system Trash if needed. Rescan to update the indexed totals.".into(),
+            Some(item.as_path()),
+        ),
+        State::CheckTrash { item, reason } => (
+            "Check Trash before trying again",
+            (*reason).to_owned(),
+            Some(item.as_path()),
+        ),
+    };
+    let (visible_title, exact_title) = if let State::Ready(review) = &flow.state {
+        let (short, exact) = super::overview_files::reviewed_file_subject(review.path());
+        (
+            format!("Move “{short}” to Trash?"),
+            format!("Move “{exact}” to Trash?"),
+        )
+    } else {
+        (title.to_owned(), title.to_owned())
     };
     body = body
-        .child(heading(title, p))
+        .child(heading(visible_title, p))
         .child(label(description, p.muted));
     if let Some(path) = path {
         let value = typography::path_label(path);
@@ -229,7 +258,7 @@ pub(super) fn dialog(
             div()
                 .id("overview-trash-dialog")
                 .role(Role::Dialog)
-                .aria_label(title)
+                .aria_label(exact_title)
                 .w_full()
                 .max_w(px(570.))
                 .max_h((viewport_height - px(32.)).max(px(1.)))

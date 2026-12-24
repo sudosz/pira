@@ -1,0 +1,32 @@
+# Interface language
+
+Use direct, sentence-case labels that say what happens. Prefer an action and
+its object rather than generic confirmation labels. Keep existing safety
+reviews and explicit consent even where an action may be reversible.
+
+| Term | Meaning in Pira |
+| --- | --- |
+| **Scan** | Read a selected folder and build an index. A partial scan does not establish the contents of unread locations. |
+| **Indexed file / indexed total** | An observation in the current or saved snapshot, not a guarantee about the filesystem now. |
+| **Logical size** | File-content length represented by an index entry. Do not present it as reclaimable space. |
+| **Review** | Inspect the proposed scope, identity and effect before any action that could change user data. |
+| **Remove** | Remove an item from a selection or local list; it does not imply erasing data. |
+| **Move to Trash** | Move an eligible local file to system Trash after review. This is not permanent deletion or immediate space reclamation. |
+| **Delete permanently** | Irreversible deletion after the exact file review and explicit typed confirmation. Do not shorten this to a generic “Confirm”. |
+| **Bookmark** | A saved local reference for a remote host. Removing a bookmark does not change the remote server or connection files. |
+| **Verify** | Check the stated evidence only. It does not repair a file or device, or establish a broader guarantee. |
+
+**Errors and empty results.** Describe what failed or what did not match, then
+give an available next step. Preserve useful technical details separately
+after plain-language guidance. Never suggest repeating a mutation whose
+outcome is uncertain; point to its recovery receipt instead. Do not imply a
+candidate is safe to remove simply because it appears in a cleanup list.
+
+**Destructive reviews.** Name the reviewed item, keep its full path available,
+state the consequence and whether recovery is possible, and use the same
+specific verb on the action. If a compact heading abbreviates a long name,
+retain the full accessible name and exact reviewed path. An ellipsis on a
+button indicates an additional review or picker before the action itself.
+
+Adapted to Pira's native Rust/GPUI interface from the principles in
+[UX writing by Batuhan Karasakal](https://itsbatu.com/skills/ux-writing).

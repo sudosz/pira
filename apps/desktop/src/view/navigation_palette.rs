@@ -227,7 +227,10 @@ pub(super) fn dialog(
                 .child(heading("Go to section", p))
                 .child(state.query.clone())
                 .when(pages.is_empty(), |body| {
-                    body.child(label("No matching sections.", p.muted))
+                    body.child(label(
+                        "No sections match. Change or clear the search.",
+                        p.muted,
+                    ))
                 })
                 .when(!pages.is_empty(), |body| {
                     body.child(
