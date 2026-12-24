@@ -69,9 +69,22 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(find([row("unselected", 50, 25), row("0selected", 50, 26)],
                                "selected"))
 
+    def test_scroll_anchor_recovery_needs_visible_exact_matching_row(self):
+        recover = SMOKE["recover_scroll_anchor"]
+        rows = [row("Category", 399, 234), row("LOGICAL", 580, 224),
+                row("MODIFIED", 659, 234), row("Document", 399, 280),
+                row("256B", 606, 279), row("ScrollRow71.txt", 236, 317)]
+        anchor = row("Anchor.txt", 236, 279)
+        self.assertEqual(recover(rows, [anchor]), anchor)
+        self.assertIsNone(recover(rows, [row("Anchor.txt", 236, 80)]))
+        self.assertIsNone(recover(rows, [row("Anchor.txt", 700, 279)]))
+        self.assertIsNone(recover(rows, [row("NotAnchor.txt", 236, 279)]))
+        self.assertIsNone(recover(rows[:-2], [anchor]))
+        self.assertIsNone(recover(rows + [anchor], [anchor]))
+
     def test_stale_frame_cannot_confirm_a_target(self):
         stable = [row("Atlas", 245, 280), row("Folder", 430, 280), row("South.txt", 245, 310)]
-        stale = stable + [row("No matches", 245, 340)]
+        stale = stable + [row("No matching files", 245, 340)]
         moved = [row("Atlas", 255, 280), *stable[1:]]
         with patch.dict(WAIT.__globals__, {"words": lambda *_: next(frames)}):
             frames = iter([stale, stable, moved, stable, stable])

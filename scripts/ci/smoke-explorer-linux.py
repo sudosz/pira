@@ -19,11 +19,19 @@ def run(*args, **kwargs):
 
 def words(window, image):
     run("import", "-window", window, str(image), stdout=subprocess.DEVNULL)
-    return image_words(image)
+    rows = image_words(image)
+    # Sparse OCR can omit the actual first file while preserving its size
+    # and kind, including after closing its context menu. Recover only the
+    # exact fixture name from the same captured pixels, never from a stale
+    # frame or a breadcrumb. Absence checks need the same robust witness.
+    if scroll_anchor_candidate(rows):
+        if anchor := recover_scroll_anchor(rows, image_words(image, psm=6)):
+            rows.append(anchor)
+    return rows
 
 
-def image_words(image):
-    result = run("tesseract", str(image), "stdout", "--psm", "11", "tsv",
+def image_words(image, *, psm=11):
+    result = run("tesseract", str(image), "stdout", "--psm", str(psm), "tsv",
                  capture_output=True, text=True, encoding="utf-8")
     return list(csv.DictReader(io.StringIO(result.stdout), delimiter="\t"))
 
@@ -43,6 +51,35 @@ def find(rows, token, *, region=None):
             return row
     return None
 
+
+
+def scroll_anchor_candidate(rows):
+    """Find the fixture's actual size cell, not a generic OCR near-match."""
+    if find(rows, "anchortxt") or not any(
+        normalize(row["text"] or "").startswith("scrollrow") for row in rows
+    ):
+        return None
+    category = indexed_category_header(rows)
+    if not category:
+        return None
+    return next((size for size in rows if normalize(size["text"] or "") == "256b"
+                 and int(size["top"]) > int(category["top"])
+                 and int(size["left"]) > int(category["left"])
+                 and any(normalize(kind["text"] or "") == "document"
+                         and abs(int(kind["top"]) - int(size["top"])) <= 5
+                         and int(category["left"]) - 30 <= int(kind["left"]) < int(size["left"])
+                         for kind in rows)), None)
+
+
+def recover_scroll_anchor(rows, dense):
+    """Require exact name, real row alignment, and the indexed name column."""
+    size = scroll_anchor_candidate(rows)
+    if size is None:
+        return None
+    category = indexed_category_header(rows)
+    return next((row for row in dense if normalize(row["text"] or "") == "anchortxt"
+                 and 185 < int(row["left"]) < int(category["left"])
+                 and abs(int(row["top"]) - int(size["top"])) <= 5), None)
 
 def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     expire = time.monotonic() + 18
@@ -219,6 +256,27 @@ def click_subfolders(window, image):
     raise RuntimeError(f"Expected visible subfolder switch; native OCR: {observed}; "
                        f"enlarged OCR: {recovered}")
 
+
+
+def click_all_categories(window, image):
+    """Recognize the expanded first chip, whose neighbors confuse full-frame OCR."""
+    deadline = time.monotonic() + 18
+    crop = image.with_name("category-chip-ocr.png")
+    while time.monotonic() < deadline:
+        rows = words(window, image)
+        include = find(rows, "include", region=lambda row: int(row["left"]) > 185)
+        if include and find(rows, "fonts") and find(rows, "image"):
+            # First expanded chip starts below the visible subfolder switch.
+            x, y = int(include["left"]) - 11, int(include["top"]) + 30
+            run("convert", str(image), "-crop", f"100x32+{x}+{y}", "+repage",
+                "-resize", "400%", str(crop))
+            recovered = image_words(crop, psm=7)
+            if find(recovered, "all") and find(recovered, "categories"):
+                run("xdotool", "mousemove", "--window", window, str(x + 50),
+                    str(y + 16), "click", "1")
+                return
+        time.sleep(.18)
+    raise RuntimeError("Expected exact visible All categories chip in expanded filters")
 
 def click(window, row, *, scale=1):
     x = (int(row["left"]) + int(row["width"]) // 2) // scale
@@ -454,7 +512,7 @@ def wait_indexed_folder(window, image, word, *, content=None):
         rows = words(window, image)
         texts = " ".join(row["text"] for row in rows if row["text"])
         pending = any(phrase in normalize(texts)
-                      for phrase in ("updatingfileresults", "preparingresults", "nomatches"))
+                      for phrase in ("updatingfileresults", "preparingresults", "nomatchingfiles"))
         row = indexed_folder_word(rows, word)
         if row and not pending and (content is None or find(rows, normalize(content))):
             point = (int(row["left"]), int(row["top"]))
@@ -478,7 +536,7 @@ def check_folder_hotkey_focus(window, image):
     wait_for(window, image, "South.txt", absent="Beacon.txt")
     run("xdotool", "key", "ctrl+f")
     run("xdotool", "type", "quartz")
-    wait_for(window, image, "matches")
+    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 185)
 
     run("xdotool", "key", "ctrl+a", "BackSpace")
     click(window, wait_indexed_folder(window, image, "Atlas", content="South.txt"))
@@ -488,7 +546,7 @@ def check_folder_hotkey_focus(window, image):
     wait_for(window, image, "South.txt", absent="Beacon.txt")
     # If search owned focus before moving up, it should still accept typing.
     run("xdotool", "type", "quartz")
-    wait_for(window, image, "matches")
+    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 185)
 
 
 def check_properties_escape_focus(window, image):
@@ -701,7 +759,7 @@ def main():
                     run("xdotool", "key", "ctrl+f", "alt+Left")
                     wait_for(window, image, "Beacon.txt", absent="North.txt")
                     run("xdotool", "type", "quartz")
-                    wait_for(window, image, "matches")
+                    wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 185)
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     click(window, wait_for(window, image, "Forward"))
                     wait_for(window, image, "North.txt", absent="Beacon.txt")
@@ -714,7 +772,7 @@ def main():
                     click(window, wait_for(window, image, "Document"))
                     wait_for(window, image, "North.txt", absent="Winter.png")
                     click(window, wait_for(window, image, "Document"))
-                    click(window, wait_for(window, image, "categories"))
+                    click_all_categories(window, image)
                     wait_for(window, image, "Winter.png")
                     click(window, wait_up_button(window, image))
                     wait_for(window, image, "Beacon.txt", absent="North.txt")
