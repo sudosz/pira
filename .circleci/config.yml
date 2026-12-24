@@ -50,6 +50,12 @@ jobs:
             bash scripts/ci/linux-deps.sh explorer
             bash scripts/ci/linux-deps.sh transfer-verify
       - run:
+          name: Lint native GUI test harness before building
+          command: |
+            set -euo pipefail
+            /usr/bin/python3 -m pyflakes scripts/ci/smoke-atspi-linux.py scripts/ci/smoke-explorer-linux.py scripts/ci/smoke-scan-coverage-linux.py scripts/ci/smoke-transfer-verify-linux.py scripts/ci/test-smoke-explorer-linux.py
+            /usr/bin/python3 scripts/ci/test-smoke-explorer-linux.py
+      - run:
           name: Build exact desktop revision
           no_output_timeout: 12m
           command: |

@@ -764,7 +764,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 folder == fixture and expected != "/" and description == f"\u2066{expected}/\u2069"
             )
 
-        def status(label):
+        def live_status(label):
             return next((node for node in tree(app())
                          if node.get_role() == Atspi.Role.STATUS_BAR
                          and node.get_name() == label), None)
@@ -799,7 +799,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         failure_status = "Could not read the requested folder. Showing the previous listing."
         click(wait(lambda: find(f"Open folder \u2066{empty_name}\u2069"), "empty sibling folder"))
         wait_live(lambda: here(empty), "the exact empty sibling location")
-        wait_live(lambda: status(empty_status), "the named empty status")
+        wait_live(lambda: live_status(empty_status), "the named empty status")
         assert not target("Copy path", file.name), "root listing stayed visible in the empty folder"
         assert not nav_button("Forward"), "a new visit did not discard old Forward history"
         click(wait(lambda: nav_button("Back"), "accessible Back"))
@@ -807,12 +807,12 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                   "root location and listing before a failed history step")
         empty.rmdir()
         send_key("alt+Right")
-        wait_live(lambda: status(failure_status), "the named failed Forward status")
+        wait_live(lambda: live_status(failure_status), "the named failed Forward status")
         assert here(fixture), "failed history step changed the reported location"
         assert target("Copy path", file.name), "failed history step replaced the root listing"
         empty.mkdir()
         click(wait(lambda: nav_button("Forward"), "same Forward after failure"))
-        wait_live(lambda: here(empty) and status(empty_status) and not status(failure_status),
+        wait_live(lambda: here(empty) and live_status(empty_status) and not live_status(failure_status),
                   "the retried empty sibling with the failure status cleared")
         send_key("alt+Up")
         wait(lambda: target("Copy path", file.name), "back at the chosen root with Alt+Up")
@@ -845,8 +845,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         # Wait for the new stream and enabled navigation, not the old count.
         wait_live(lambda: here(big) and find(first_page) and nav_button("Refresh")
                   and nav_button("Up") and find("Next page")
-                  and not status("Reading folder…")
-                  and not status("Could not read the next page. Refresh from start to reload this folder."),
+                  and not live_status("Reading folder…")
+                  and not live_status("Could not read the next page. Refresh from start to reload this folder."),
                   "fresh usable page after directory changed")
         send_key("alt+Up")
         wait_live(lambda: here(fixture) and find("7 of 7 entries") and not nav_button("Up"),
