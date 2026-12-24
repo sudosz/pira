@@ -865,8 +865,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
     if cleanup:
         fixture = stage / "fixture"
-        click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
-        wait(lambda: current("Cleanup"), "active Cleanup section")
+        wait(lambda: current("Overview"), "Overview before cleanup review")
         clip = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
         def clipboard_is(expected):
             result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
@@ -881,13 +880,33 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         pytest_bytes = sum((fixture / "pytest-fixture/.pytest_cache/v/cache" / name).stat().st_size
                            for name in ("nodeids", "lastfailed"))
         total = py_bytes + vite_bytes + ruff_bytes + pytest_bytes
-        def share_text(value):
-            tenths = (value * 1000 + total // 2) // total
+        def share_text(value, denominator=total):
+            tenths = (value * 1000 + denominator // 2) // denominator
             if not tenths and value:
                 return "<0.1%"
-            if tenths == 1000 and value < total:
+            if tenths == 1000 and value < denominator:
                 return ">99.9%"
             return f"{tenths // 10}.{tenths % 10}%"
+
+        # These are synthetic files only. The six exact planner matches
+        # contribute once to Developer artifacts. Lookalikes, metadata,
+        # and protected browser/VCS/Trash scopes stay under Other.
+        indexed_files = [file for file in fixture.rglob("*") if file.is_file()]
+        indexed_bytes = sum(file.stat().st_size for file in indexed_files)
+        def purpose_matches(name, count, value):
+            node = find(name)
+            description = node.get_description() or "" if node else ""
+            return node if (f"{value} logical bytes across {count} indexed files." in description
+                            and f"{share_text(value, indexed_bytes)} of indexed logical size." in description) else None
+
+        wait(lambda: purpose_matches("Developer artifacts", 6, total),
+             "six precise developer artifact hints in Overview")
+        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 6, indexed_bytes - total),
+             "unclassified + protected indexed remainder without overlap")
+        assert not find("Cache locations") and not find("Trash location"), "fixture invented native anchors"
+        print("Purpose: exact developer/other partition, protected/lookalike paths not counted twice.")
+        click(wait(lambda: find("Cleanup"), "Cleanup sidebar button"))
+        wait(lambda: current("Cleanup"), "active Cleanup section")
 
         def group_matches(name, value):
             node = find(name)
