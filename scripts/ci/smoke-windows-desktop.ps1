@@ -181,8 +181,10 @@ $older = [DateTime]::SpecifyKind([DateTime]'2020-01-02T03:04:00', [DateTimeKind]
 $newer = [DateTime]::SpecifyKind([DateTime]'2023-11-14T22:13:00', [DateTimeKind]::Utc)
 [IO.File]::SetLastWriteTimeUtc($large, $older)
 [IO.File]::SetLastWriteTimeUtc($small, $newer)
-$largeHash = (Get-FileHash -LiteralPath $large -Algorithm SHA256).Hash
-$smallHash = (Get-FileHash -LiteralPath $small -Algorithm SHA256).Hash
+# The desktop CLR's intentionally restricted module environment may omit
+# Get-FileHash. Compare every byte of these two tiny private fixtures via .NET.
+$largeBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($large))
+$smallBytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($small))
 $start.Arguments = '"' + $source + '"'
 $process = [Diagnostics.Process]::Start($start)
 $stdout = $process.StandardOutput.ReadToEndAsync()
@@ -238,10 +240,10 @@ try {
     } else {
         Write-Output 'Windows desktop modified sorting: NOT TESTED (optional wide-layout header not exposed).'
     }
-    if ((Get-FileHash -LiteralPath $large -Algorithm SHA256).Hash -cne $largeHash -or
-        (Get-FileHash -LiteralPath $small -Algorithm SHA256).Hash -cne $smallHash -or
-        (Get-Item -LiteralPath $large).LastWriteTimeUtc -ne $older -or
-        (Get-Item -LiteralPath $small).LastWriteTimeUtc -ne $newer) {
+    if ([Convert]::ToBase64String([IO.File]::ReadAllBytes($large)) -cne $largeBytes -or
+        [Convert]::ToBase64String([IO.File]::ReadAllBytes($small)) -cne $smallBytes -or
+        [IO.File]::GetLastWriteTimeUtc($large) -ne $older -or
+        [IO.File]::GetLastWriteTimeUtc($small) -ne $newer) {
         throw 'Sorting changed synthetic file content or modification time.'
     }
 } finally {
