@@ -347,7 +347,24 @@ pub(super) fn dialog(
     let mut body = panel(p)
         .shadow_lg()
         .w_full()
-        .child(heading(visible_title, p))
+        .child(if matches!(this.overview_delete.state, State::Deleted) {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(super::motion::removal_receipt(
+                    "permanent-removal-receipt",
+                    this.overview_delete.generation,
+                    p.text,
+                    p.active,
+                    this,
+                    cx,
+                ))
+                .child(heading(visible_title, p))
+                .into_any_element()
+        } else {
+            heading(visible_title, p).into_any_element()
+        })
         .child(label(detail, p.muted));
     if let Some(path) = path {
         body = body.child(

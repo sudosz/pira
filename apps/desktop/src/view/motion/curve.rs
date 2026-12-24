@@ -14,6 +14,26 @@ pub(super) fn marker_opacity(progress: f32) -> f32 {
     0.65 + 0.35 * progress.clamp(0.0, 1.0)
 }
 
+// Six tiny particles dissolve around a fixed acknowledgement glyph. They never
+// represent a file's bytes, obscure text, or extend outside the 36px badge.
+pub(super) const RECEIPT_MS: u64 = 260;
+pub(super) const RECEIPT_PARTICLES: usize = 6;
+const FRAGMENT_VECTORS: [(f32, f32); RECEIPT_PARTICLES] = [
+    (-1.0, -0.35),
+    (-0.55, -0.85),
+    (0.55, -0.85),
+    (1.0, -0.35),
+    (0.6, 0.8),
+    (-0.6, 0.8),
+];
+
+pub(super) fn receipt_fragment(index: usize, progress: f32) -> (f32, f32, f32) {
+    let t = progress.clamp(0.0, 1.0);
+    let (dx, dy) = FRAGMENT_VECTORS[index];
+    let distance = 8.0 + 6.5 * t;
+    (16.5 + dx * distance, 16.5 + dy * distance, 0.55 * (1.0 - t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,6 +64,24 @@ mod tests {
             assert!(next.0 >= old.0 && next.1 >= old.1 && next.2 <= old.2);
             assert!(32.0 - 2.0 * next.2 > 0.0);
             old = next;
+        }
+    }
+
+    #[test]
+    fn receipt_fragments_stay_inside_badge_and_dissolve_once() {
+        assert_eq!(RECEIPT_PARTICLES, 6);
+        assert!((200..=300).contains(&RECEIPT_MS));
+        for index in 0..RECEIPT_PARTICLES {
+            let mut previous_opacity = 1.0;
+            for frame in 0..=100 {
+                let (x, y, opacity) = receipt_fragment(index, frame as f32 / 100.0);
+                assert!((0.0..=33.0).contains(&x));
+                assert!((0.0..=33.0).contains(&y));
+                assert!((0.0..=previous_opacity).contains(&opacity));
+                previous_opacity = opacity;
+            }
+            assert_eq!(receipt_fragment(index, 1.0).2, 0.0);
+            assert_eq!(receipt_fragment(index, 2.0), receipt_fragment(index, 1.0));
         }
     }
 

@@ -196,7 +196,24 @@ pub(super) fn dialog(
         (title.to_owned(), title.to_owned())
     };
     body = body
-        .child(heading(visible_title, p))
+        .child(if matches!(flow.state, State::Trashed(_)) {
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(super::motion::removal_receipt(
+                    "trash-removal-receipt",
+                    flow.generation,
+                    p.text,
+                    p.active,
+                    this,
+                    cx,
+                ))
+                .child(heading(visible_title, p))
+                .into_any_element()
+        } else {
+            heading(visible_title, p).into_any_element()
+        })
         .child(label(description, p.muted));
     if let Some(path) = path {
         let value = typography::path_label(path);
