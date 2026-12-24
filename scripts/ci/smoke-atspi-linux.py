@@ -889,8 +889,9 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             return f"{tenths // 10}.{tenths % 10}%"
 
         # These are synthetic files only. The six exact planner matches
-        # contribute once to Developer artifacts. Lookalikes, metadata,
-        # and protected browser/VCS/Trash scopes stay under Other.
+        # contribute once to Developer artifacts; installed toolchains are
+        # separate home-location hints, not additional cleanup candidates.
+        # Lookalikes, metadata and protected browser/VCS/Trash scopes stay Other.
         indexed_files = [file for file in fixture.rglob("*") if file.is_file()]
         indexed_bytes = sum(file.stat().st_size for file in indexed_files)
         def purpose_matches(name, count, value):
@@ -901,13 +902,18 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         wait(lambda: purpose_matches("Developer artifacts", 6, total),
              "six precise developer artifact hints in Overview")
-        personal_bytes = (fixture / "Personal/report.png").stat().st_size
+        tool_bytes = sum((fixture / relative).stat().st_size for relative in (
+            ".rustup/toolchains/rustc", ".nvm/versions/node/node"))
+        wait(lambda: purpose_matches("Developer tool data", 2, tool_bytes),
+             "two installed developer-tool files with exact byte count and indexed share")
+        personal_bytes = (fixture / "اسناد/report.png").stat().st_size
         wait(lambda: purpose_matches("Personal folders", 1, personal_bytes),
-             "one exact configured native Documents location")
-        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 7, indexed_bytes - total - personal_bytes),
-             "unclassified + protected indexed remainder without overlap")
+             "one exact localized Documents location; disabled Downloads must not classify HOME")
+        wait(lambda: purpose_matches("Other / unclassified", len(indexed_files) - 9,
+                                     indexed_bytes - total - personal_bytes - tool_bytes),
+             "unclassified + protected indexed remainder without tool-location lookalikes")
         assert not find("Cache locations") and not find("Trash location"), "fixture invented native anchors"
-        print("Purpose: exact developer/personal/other partition; same extension, different purpose; protected/lookalike paths not counted twice.")
+        print("Purpose: exact artifact/tool-data/personal/other partition; protected and lookalike paths stay Other.")
 
         # Verify all purpose rows stay aligned and inside the visible window,
         # without changing any data or using the user's theme/session.
@@ -944,7 +950,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 purpose_theme(mode)
                 show_purpose(width, height)
                 rows = [purpose_extent(name) for name in (
-                    "Developer artifacts", "Personal folders", "Other / unclassified")]
+                    "Developer artifacts", "Developer tool data", "Personal folders",
+                    "Other / unclassified")]
                 assert all(r.x >= 0 and r.width > 0 and r.height > 0
                            and r.x + r.width <= width and 0 <= r.y
                            and r.y + r.height <= height for r in rows)
@@ -1584,15 +1591,28 @@ def main():
         (fixture / "گزارش.txt").write_bytes(b"abc")
         (fixture / "photo.png").write_bytes(b"image")
     elif args.cleanup:
-        # Isolated XDG profile: one explicitly configured Documents path.
-        # Two identical extensions demonstrate that purpose is not file type.
-        personal = fixture / "Personal"
+        # HOME is this synthetic scanned fixture only in this scenario.
+        # XDG profile/preferences remain separate. Two identical extensions
+        # demonstrate that purpose is not file type; Downloads=HOME is disabled.
+        os.environ["HOME"] = str(fixture)
+        os.environ.pop("PIRA_ANALYSIS_ACCOUNT_HOME", None)
+        personal = fixture / "اسناد"
         personal.mkdir()
         (personal / "report.png").write_bytes(b"synthetic personal file")
         (fixture / "unclassified.png").write_bytes(b"same extension, no location hint")
         (stage / "config/user-dirs.dirs").write_text(
-            f'XDG_DOCUMENTS_DIR="{personal}"\n', encoding="utf-8"
+            f'XDG_DOCUMENTS_DIR="{personal}"\nXDG_DOWNLOAD_DIR="$HOME"\n',
+            encoding="utf-8"
         )
+        for relative, value in (
+            (".rustup/toolchains/rustc", b"synthetic rustup installation"),
+            (".nvm/versions/node/node", b"synthetic nvm installation"),
+            (".rustup-other/unrelated", b"not a rustup path"),
+            (".nvm/.git/config", b"protected synthetic git configuration"),
+        ):
+            file = fixture / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(value)
         for folder in ("نمونه-Alpha", "نمونه-Beta"):
             file = fixture / folder / "__pycache__/module.cpython-312.pyc"
             file.parent.mkdir(parents=True)
@@ -1717,6 +1737,11 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
+                if args.cleanup:
+                    expected_user_dirs = (f'XDG_DOCUMENTS_DIR="{fixture / "اسناد"}"\n'
+                                          'XDG_DOWNLOAD_DIR="$HOME"\n')
+                    assert (stage / "config/user-dirs.dirs").read_text(encoding="utf-8") == expected_user_dirs, \
+                        "Purpose analysis changed the isolated user-dirs configuration"
                 if args.compare_summary:
                     second = stage / "fixtures/compare-second"
                     assert {path.name: path.read_bytes() for path in second.iterdir()
