@@ -176,6 +176,11 @@ impl Navigation {
         self.tips.set(Tips::default());
     }
 
+    pub(crate) fn clear_tips(&self) {
+        self.active_pointer.set(false);
+        self.tips.set(Tips::default());
+    }
+
     pub(crate) fn dismiss_tip(&self) -> bool {
         let mut tips = self.tips.get();
         let changed = tips.dismiss();
@@ -436,7 +441,7 @@ pub(crate) fn chart(
     root: &Folder,
     folders: &Folders,
     colors: ChartColors,
-    nav: &Navigation,
+    workspace: &Workspace,
     partial: bool,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -446,6 +451,8 @@ pub(crate) fn chart(
         other,
         dark,
     } = colors;
+    let nav = &workspace.ring_navigation;
+    let modal_open = workspace.modal_open();
     let sectors = Rc::new(segments(root, nav.scope(), folders, shades, direct, other));
     let count = sectors.len();
     let ring_bands = bands(&sectors);
@@ -488,7 +495,7 @@ pub(crate) fn chart(
         .focus_visible(move |s| s.border_color(rgb(if dark { 0xa8a8a0 } else { 0x575754 })))
         .track_focus(&focus)
         .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            if count == 0 {
+            if count == 0 || this.modal_open() {
                 return;
             }
             match event.keystroke.key.as_str() {
@@ -520,7 +527,7 @@ pub(crate) fn chart(
             cx.notify();
         }))
         .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-            if matches!(event, ClickEvent::Keyboard(_)) {
+            if this.modal_open() || matches!(event, ClickEvent::Keyboard(_)) {
                 return;
             }
             if let Some(index) = bounds
@@ -538,13 +545,14 @@ pub(crate) fn chart(
                     let clip = window.content_mask().bounds;
                     let mouse = window.mouse_position();
                     let focused = focus.is_focused(window);
-                    let keyboard = focused && window.last_input_was_keyboard();
+                    let keyboard = !modal_open && focused && window.last_input_was_keyboard();
                     let mut tip_state = tips.get();
                     tip_state.visible = None;
                     if !focused {
                         tip_state.reset_keyboard();
                     }
-                    let pointer_at = (window.is_window_active()
+                    let pointer_at = (!modal_open
+                        && window.is_window_active()
                         && pointer.get()
                         && !window.last_input_was_touch()
                         && clip.contains(&mouse))
@@ -632,6 +640,13 @@ pub(crate) fn chart(
                             };
                             window.paint_path(path, rgb(color));
                         }
+                    }
+                    // Do not register global pointer capture while a modal is
+                    // blocking this chart. Prepaint also disables tooltip
+                    // deferred draws, even when the pointer is geometrically
+                    // within a covered sector.
+                    if modal_open {
+                        return;
                     }
                     let move_pointer = pointer.clone();
                     let move_tips = tips.clone();

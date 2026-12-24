@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Private non-root native scan coverage and percentage acceptance."""
+import math
 import os
 from pathlib import Path
 import re
@@ -113,8 +114,16 @@ def drive(binary, stage):
             assert not visible_path_controls() and not dialog()
             original = button("View files in small; 248 B indexed; 24.8% of indexed scan")
             original_y = original.get_component_iface().get_extents(Atspi.CoordType.SCREEN).y
+            # Prove actual geometric ring hits through the modal's panel, not
+            # merely that a tooltip is absent with the pointer on the footer.
+            # The compact layout has a separately scrolling chart; the
+            # normal layout always exposes both the chart and modal overlap.
+            chart = wait(lambda: next((n for n in find("Folder usage chart")
+                                      if n.get_role() == Atspi.Role.GROUP), None), "ring chart")
+            chart_rect = chart.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
             click("Folder scan details: Partial scan")
-            wait(dialog, "actual scan details dialog")
+            panel_rect = wait(dialog, "actual scan details dialog").get_component_iface().get_extents(
+                Atspi.CoordType.SCREEN)
             wait(lambda: focused("Close scan details"), "initial modal focus")
             run("xdotool", "key", "Tab")
             wait(lambda: focused("No read permission:"), "modal tab cycle")
@@ -159,12 +168,62 @@ def drive(binary, stage):
             wait(lambda: focused("Folder scan details: Partial scan"), "focus restored to status")
             after = wait(lambda: button("View files in small; 248 B indexed; 24.8% of indexed scan"), "same overview")
             assert after.get_component_iface().get_extents(Atspi.CoordType.SCREEN).y == original_y, "Opening modal changed overview scroll position"
+            def tooltip_visible():
+                # Read the rendered frame, because this canvas uses deferred
+                # drawing rather than GPUI's ordinary hover/tooltip hit tests.
+                # This unique line only appears in the partial-scan ring tip.
+                frame = stage / "ring-hover-frame.png"
+                enlarged = stage / "ring-hover-enlarged.png"
+                run("import", "-window", win, str(frame))
+                run("convert", str(frame), "-resize", "250%", str(enlarged))
+                result = run("tesseract", str(enlarged), "stdout", "--psm", "11",
+                             capture_output=True, text=True)
+                return "unindexedsizesunknown" in re.sub(r"[^a-z]", "", result.stdout.lower())
+
+            def move_to(point):
+                run("xdotool", "mousemove", "--window", win, str(point[0]), str(point[1]))
+                time.sleep(.25)
+
+            points = []
+            if os.environ.get("PIRA_COVERAGE_COMPACT") != "1":
+                cx = chart_rect.x + chart_rect.width/2
+                cy = chart_rect.y + chart_rect.height/2
+                radius = min(chart_rect.width, chart_rect.height)/2 - 4
+                # The inner band spans 36–64% of radius. Two distinct,
+                # interior positions that the dialog really covers ensure
+                # moving across the overlay can't resurrect a background tip.
+                for degrees in (0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330):
+                    theta = math.radians(degrees)
+                    x = round(cx + radius*.49*math.cos(theta))
+                    y = round(cy + radius*.49*math.sin(theta))
+                    if (panel_rect.x + 12 < x < panel_rect.x + panel_rect.width - 12
+                            and panel_rect.y + 12 < y < panel_rect.y + panel_rect.height - 12
+                            and 0 < x < width and 0 < y < height):
+                        points.append((x, y))
+                assert len(points) >= 2, "Modal does not overlap two visible ring sectors"
+                move_to(points[0])
+                wait(tooltip_visible, "real background ring tooltip before modal")
+                capture("ring-tip-before-modal.png")
+                move_to(points[1])
+                wait(tooltip_visible, "second geometric ring tooltip")
             run("xdotool", "key", "Return")
             wait(dialog, "keyboard reopens modal")
+            if points:
+                assert not tooltip_visible(), "Ring tooltip remained visible on opening modal"
+                for point in points[:2]:
+                    move_to(point)
+                    assert not tooltip_visible(), "Background ring tooltip opened over scan details modal"
+                capture("ring-tip-suppressed.png")
             run("xdotool", "key", "shift+Tab")
             wait(lambda: focused("Copy scan summary without paths"), "reverse Tab reaches summary")
             click("Close scan details")
             wait(lambda: not dialog() and not visible_path_controls(), "closed dialog")
+            if points:
+                move_to(points[0])
+                wait(tooltip_visible, "ring tooltip restored after closing modal")
+                capture("ring-tip-restored.png")
+                move_to((width-8, height-8))
+                print("Native ring tooltip: actual hovered sector visible before dialog, suppressed during modal pointer movement, restored after close.")
             assert all(not os.access(path, os.R_OK) for path in blocked_paths), "App changed fixture permissions"
             for path in blocked_paths:
                 path.chmod(0o700)  # fixture-only, to prove stale scan issues clear

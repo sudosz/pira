@@ -1234,16 +1234,8 @@ fn folder_usage(
         .child(if this.ring_navigation.treemap {
             folder_treemap(root_path, root, this, p, shades, cx).into_any_element()
         } else {
-            crate::folder_rings::chart(
-                root_path,
-                root,
-                folders,
-                colors,
-                &this.ring_navigation,
-                partial,
-                cx,
-            )
-            .into_any_element()
+            crate::folder_rings::chart(root_path, root, folders, colors, this, partial, cx)
+                .into_any_element()
         });
     let epoch = this.ring_navigation.epoch();
     let chart = if epoch != 0 && this.motion && !cx.reduce_motion() {
@@ -4567,6 +4559,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.modal_open() {
+            self.ring_navigation.clear_tips();
+        }
         let p = Palette::new(self.dark);
         let viewport = window.viewport_size();
         let compact = viewport.height < px(650.) || viewport.width < px(1024.);

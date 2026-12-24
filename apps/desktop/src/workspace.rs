@@ -371,6 +371,22 @@ pub struct Workspace {
     pub message: String,
 }
 impl Workspace {
+    /// The workspace's blocking surfaces are rendered over the page. Custom
+    /// canvas overlays and global capture handlers must respect this state;
+    /// ordinary GPUI hit testing does not gate their geometric hover tests.
+    pub(crate) fn modal_open(&self) -> bool {
+        let open = self.quick_start.is_some()
+            || self.navigation_palette.is_some()
+            || self.file_inspection.is_some()
+            || self.scan_coverage_dialog.is_some()
+            || self.compare_scope_dialog.is_some()
+            || self.add_server_open()
+            || self.picker_open;
+        #[cfg(target_os = "linux")]
+        let open = open || self.overview_trash.open() || self.overview_delete.open();
+        open
+    }
+
     fn new(
         bundled_fonts: bool,
         focus: FocusHandle,
