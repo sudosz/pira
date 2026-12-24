@@ -10,6 +10,10 @@ Pira's ordinary Cleanup view and `pira clean` propose possible generated files. 
 | [Czkawka](https://github.com/qarmin/czkawka/blob/master/instructions/FAQ.md) | Keep duplicate detection and actual byte verification separate from ordinary cleanup; preserve a chosen reference copy. | Falling back to permanent deletion when Trash is unavailable. |
 | [CCleaner Custom Clean](https://support.ccleaner.com/articles/en_US/Master_Article/custom-clean-s-analysis-and-results-function) | Summarize candidate counts and sizes by category, then let users inspect exact items. | A drive wiper or registry cleaner inside Cleanup. |
 
+## Storage by purpose
+
+Overview uses purpose as a separate, read-only axis from file-format categories. The approach is informed by [Ballast's location breakdown](https://github.com/reloadlife/ballast/tree/f2292bba822a004d33da40308833c35d1be7a27b), [Magnifico's plan and path deduplication](https://github.com/wfpaisa/Magnifico/tree/292fdf71b6f75ff30ecf82ed3d94de99b5f0a3be), and [Purge's categorized space and unclassified group](https://github.com/jithin-sabu/purge-app/tree/80d85c5e388d988593626fb650128573c31fe029). Pira independently partitions only its existing indexed logical file sizes, reusing the normal review-only cleanup planner's evidence and known native folder locations. The most specific compatible location can win; ambiguous or protected scopes remain unclassified, except the explicitly recognized Trash location. No file ownership, physical allocation, or reclaimable amount is inferred. Unsupported locations are unavailable rather than zero, and missing inventory bytes never become a fabricated “system data” remainder. Nothing in this view grants cleanup permissions or creates new filesystem operations.
+
 ## Implemented versus planned
 
 - **Now:** Cleanup recognizes a narrow set of Cargo, CPython, npm, Vite, Ruff and pytest layouts. It omits known browser, version-control metadata, key and Trash namespaces from normal review. This protection is based on known names, not detection of every relocated application profile. The separate explicit Firefox inspection is read-only and is not in the desktop Cleanup view.

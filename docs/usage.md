@@ -29,6 +29,8 @@ While scanning, the activity bar shows the actual files, folders, logical bytes,
 
 When a scan reports read issues, select the partial scan status or **View details** to open the **Scan details** dialog without changing your current section or scroll position. Close it or press Esc to return to the status control. Issues are grouped by the reported cause, such as missing read permission or a path that changed during the scan. Each group shows its total and up to 32 example paths; use **Copy path** for an available exact path. **Copy summary** copies only aggregate counts, indexed logical bytes, and the scan stop/limit status, without source paths or raw error text. Unvisited descendants cannot be counted individually. A rescan replaces these results; Pira does not change file permissions. Ranked folders show their percentage of the entire scan's indexed logical bytes (not drive capacity or necessarily reclaimable space), including when you drill into a folder. A partial scan's percentages describe only the indexed data.
 
+In Overview, **Space by purpose** shows where the indexed files appear to belong, separately from categories such as images or documents. Known local system, app, app-data, cache, personal and Trash locations and positively matched developer-artifact hints can contribute to the breakdown. The precise roles available depend on the platform and selected scan. Unsupported locations stay unmeasured; protected or unclassified files remain under **Other / unclassified**. Each indexed file path contributes its logical size once; shared extents or hard links may still occupy less physical space. This is a read-only estimate of the indexed inventory, not app ownership, disk capacity, or permission to clean. Stopped scans do not calculate the breakdown, and other incomplete scans show limited coverage.
+
 Use **Go to** (Ctrl+K, or ⌘K on macOS) to search workspace sections by name or keywords. For example, both `SMART` and `سلامت دیسک` find **Health**. Move with ↑/↓, press Enter to open a section, or Esc to return to what you were doing.
 
 ### What works today
@@ -69,7 +71,7 @@ dialog used in Files, copy the exact path when representable as text, or show th
 file in your system file manager. On Linux, **Preview text** reads a supported
 small UTF-8 file only after you request it. Preview does not run markup or open
 an external app. Overview keeps the partial-scan warning visible in its status bar. Select it
-to open grouped causes above the results, expand a group, or copy the exact
+to open the grouped Scan details dialog, expand a group, or copy the exact
 reported path when it is representable as text. The scanner retains at most
 32 path samples per cause and reports how many additional issues have no retained
 path. Folder sizes show their percentage of the entire indexed logical scan,
