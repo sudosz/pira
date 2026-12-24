@@ -730,16 +730,25 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         if live_browse_indexed:
             wait(lambda: find("Rescan"), "completed scan of the distinct indexed root")
         browse_label = "Browse live" if live_browse_indexed else "Browse without scanning"
-        browse_action = wait(lambda: find(browse_label), "scan-free Browse action")
         if live_browse_indexed:
-            properties = wait(lambda: find("Folder properties") or find("Root properties"),
-                              "indexed folder Properties action")
-            a = browse_action.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-            b = properties.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-            assert a.height > 0 and abs(a.height - b.height) <= 1, "indexed toolbar controls have different heights"
-            if a.x >= b.x + b.width:
-                assert abs(a.y - b.y) <= 1, "adjacent indexed toolbar controls are vertically misaligned"
-            print("Indexed toolbar: Browse live and Properties share the same compact control grid.")
+            trigger = wait(lambda: find("Folder actions"), "compact folder actions control")
+            assert not find("Browse live") and not find("Root properties") and not find("Choose folder")
+            bounds = trigger.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            assert bounds.width == 34 and bounds.height == 34, "folder action grid changed"
+            click(trigger)
+            menu = wait(lambda: find("Folder actions menu"), "anchored folder menu")
+            assert find("Root properties", under=menu) or find("Folder properties", under=menu)
+            assert find("Copy folder path", under=menu) and find("Browse live", under=menu)
+            assert find("Choose folder", under=menu)
+            send_key("Escape")
+            wait(lambda: not find("Folder actions menu") and not find("Browse live"), "Escape closes menu")
+            wait(lambda: (node if (node := find("Folder actions")) and
+                          node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+                 "menu dismissal restores trigger focus")
+            send_key("Return")
+            wait(lambda: find("Folder actions menu"), "keyboard reopens folder actions")
+            print("Indexed toolbar: compact folder actions hide secondary commands, expose all actions on demand, and restore focus.")
+        browse_action = wait(lambda: find(browse_label), "scan-free Browse action")
         click(browse_action)
         wait(lambda: find("Live folder"), "explicit live folder")
 
@@ -1403,7 +1412,10 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         selected = {name for name, row in rows.items()
                     if row.get_state_set().contains(Atspi.StateType.PRESSED)}
         counter = find(f"{len(names)} selected") if names else None
+        single_actions = bool(find("Selected file properties")) and bool(find("Copy selected file path"))
+        no_single_actions = not find("Selected file properties") and not find("Copy selected file path")
         return (selected == set(names)
+                and (single_actions if len(names) == 1 else no_single_actions)
                 and (bool(counter) and bool(find("Clear selection")) if names
                      else not find("1 selected") and not find("2 selected")
                      and not find("Clear selection")))
@@ -1418,6 +1430,11 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     before = wait(indexed_geometry, "inset indexed rows align with headers and 30 px action targets")
     click(wait(lambda: indexed_named("Select read-only.txt"), "select through inset row"))
     wait(lambda: selection_exact("read-only.txt"), "AT-SPI selects exact file and announces 1 selected")
+    click(wait(lambda: find("Copy selected file path"), "contextual exact selected path action"))
+    def selected_clipboard():
+        result = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=2)
+        return result.returncode == 0 and result.stdout == os.fsencode(stage / "fixture" / "read-only.txt")
+    wait(selected_clipboard, "selected path clipboard matches exact fixture")
     after = wait(indexed_geometry, "selected rows preserve pitch and alignment")
     # Selection adds its existing toolbar, so absolute row y may move. The
     # surface width/height and row-to-row pitch must remain unchanged.
@@ -1449,7 +1466,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: selection_exact("read-only.txt"), "keyboard replaces selection with exact focused file")
     click(wait(lambda: find("Clear selection"), "clear inset row selection"))
     wait(lambda: selection_exact() and indexed_geometry(), "selection clear restores plain rows")
-    print("Indexed row selection: exact AT-SPI state and counter, mouse replacement, checkbox, keyboard, hover, clear, and unchanged row pitch.")
+    print("Indexed row selection: exact AT-SPI state and counter, contextual single-file actions and clipboard, mouse replacement, checkbox, keyboard, hover, clear, and unchanged row pitch.")
 
     def focused_sort(label):
         node = find(label)

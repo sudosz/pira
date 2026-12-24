@@ -1,4 +1,4 @@
-use super::{Palette, action, explorer_name_cell, file_row_with_name, label, overview_files};
+use super::{Palette, explorer_name_cell, file_row_with_name, label, overview_files};
 use crate::{table_order, workspace::Workspace};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, HitboxBehavior, MouseButton, MouseDownEvent,
@@ -102,32 +102,94 @@ impl Selection {
     }
 }
 
-pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
     let count = this.file_selection.items.len();
-    div().flex().items_center().gap_2().when(count > 0, |bar| {
-        let message = if count == SELECTION_LIMIT {
-            format!("{count} selected · selection limit reached")
-        } else {
-            format!("{count} selected")
-        };
-        bar.child(
-            label(message.clone(), p.text)
-                .id("indexed-file-selection-count")
-                .role(Role::Status)
-                .aria_label(message),
-        )
-        .child(action(
+    let message = if count == SELECTION_LIMIT {
+        format!("{count} selected · selection limit reached")
+    } else {
+        format!("{count} selected")
+    };
+    let mut bar = div().flex().flex_wrap().items_center().gap_1().child(
+        label(message.clone(), p.text)
+            .id("indexed-file-selection-count")
+            .role(Role::Status)
+            .aria_label(message),
+    );
+    // Only expose a single-target command for exactly one still-selected
+    // indexed item. Group deletion is deliberately not implied by this strip.
+    if count == 1
+        && !this.filter_pending
+        && !this.file_order.pending
+        && let Some(id) = this.file_selection.items.first().copied()
+        && let Some(entry) = this.scan.as_ref().and_then(|scan| scan.files.get(id))
+    {
+        let path = entry.path.clone();
+        bar = bar.child(
+            super::chart_button(
+                "selected-file-properties",
+                p,
+                move |this, _, window, cx| {
+                    if let Some(entry) = selected_entry(this, id) {
+                        super::file_properties::open(this, entry, window.focused(cx), window, cx);
+                    }
+                },
+                cx,
+            )
+            .aria_label("Selected file properties")
+            .h(px(30.))
+            .hover(move |button| button.bg(rgb(p.active)))
+            .child("Properties"),
+        );
+        if super::file_properties::can_copy(&path) {
+            bar = bar.child(
+                super::chart_button(
+                    "selected-file-copy-path",
+                    p,
+                    move |this, _, _, cx| {
+                        if let Some(entry) = selected_entry(this, id)
+                            && super::file_properties::copy_path(&entry.path, cx)
+                        {
+                            this.message = "File path copied.".into();
+                            cx.notify();
+                        }
+                    },
+                    cx,
+                )
+                .aria_label("Copy selected file path")
+                .h(px(30.))
+                .hover(move |button| button.bg(rgb(p.active)))
+                .child("Copy path"),
+            );
+        }
+    }
+    let bar = bar.child(
+        super::chart_button(
             "clear-files-selection",
-            "Clear selection",
             p,
-            false,
             |this, _, _, cx| {
                 this.file_selection = Selection::default();
                 cx.notify();
             },
             cx,
-        ))
-    })
+        )
+        .aria_label("Clear selection")
+        .h(px(30.))
+        .hover(move |button| button.bg(rgb(p.active)))
+        .child("Clear selection"),
+    );
+    super::motion::selection_controls(bar, this, cx)
+}
+
+fn selected_entry(this: &Workspace, id: usize) -> Option<Entry> {
+    if this.page != crate::workspace::Page::Files
+        || this.filter_pending
+        || this.file_order.pending
+        || this.file_selection.items.len() != 1
+        || !this.file_selection.items.contains(&id)
+    {
+        return None;
+    }
+    this.scan.as_ref()?.files.get(id).cloned()
 }
 
 pub(super) fn row(
@@ -219,6 +281,7 @@ pub(super) fn row(
             {
                 return;
             }
+            let was_active = this.file_selection.active();
             let modifiers = event.modifiers();
             if modifiers.shift {
                 let mut selection = std::mem::take(&mut this.file_selection);
@@ -228,6 +291,9 @@ pub(super) fn row(
                 this.file_selection.toggle(index, id);
             } else {
                 this.file_selection.replace(index, id);
+            }
+            if !was_active && this.file_selection.active() {
+                this.file_selection_epoch = this.file_selection_epoch.wrapping_add(1);
             }
             cx.notify();
         }));

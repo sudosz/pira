@@ -140,13 +140,16 @@ pub(super) fn folder_button(
         p,
         move |this, _, window, cx| {
             if this.page == page {
+                this.file_location_menu_open = false;
                 open_folder(this, &relative, window, cx);
             }
         },
         cx,
     )
     .when(page == Page::Files, |button| button.h(px(34.)))
-    .track_focus(&this.folder_properties_focus)
+    .when(page != Page::Files, |button| {
+        button.track_focus(&this.folder_properties_focus)
+    })
     .aria_label(if text == "Properties" {
         "Folder properties"
     } else {

@@ -66,9 +66,15 @@ pub(super) fn options(
         .gap(px(2.))
         .rounded(px(6.))
         .border_1()
-        .border_color(rgb(p.border))
-        .when(active, |control| control.bg(rgb(p.active)))
-        .hover(move |s| s.bg(rgb(p.active)))
+        .border_color(if this.page == crate::workspace::Page::Files {
+            gpui::transparent_black()
+        } else {
+            rgb(p.border).into()
+        })
+        .when(active, |control| {
+            control.bg(rgb(p.active)).border_color(rgb(p.border))
+        })
+        .hover(move |s| s.bg(rgb(p.active)).border_color(rgb(p.border)))
         .focus_visible(move |s| s.border_color(rgb(p.focus)))
         .cursor_pointer()
         .tooltip(move |_, cx| {

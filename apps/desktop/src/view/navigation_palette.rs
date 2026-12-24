@@ -149,6 +149,7 @@ pub(super) fn toggle(this: &mut Workspace, window: &mut Window, cx: &mut Context
     })
     .detach();
     this.largest_file_menu = None;
+    this.file_location_menu_open = false;
     this.categories_open = false;
     window.focus(&query.read(cx).focus_handle(cx), cx);
     this.begin_modal_motion();

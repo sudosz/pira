@@ -294,6 +294,7 @@ pub struct Workspace {
     pub include_subfolders: bool,
     pub file_inspection: Option<FileInspection>,
     pub largest_file_menu: Option<(PathBuf, Option<FocusHandle>)>,
+    pub file_location_menu_open: bool,
     pub scan_coverage_dialog: Option<crate::view::overview_files::ScanCoverageDialog>,
     pub scan_coverage_trigger_focus: FocusHandle,
     pub overview_scan_issue_groups: [Option<bool>; 3],
@@ -377,6 +378,7 @@ pub struct Workspace {
     pub catalog_scroll: gpui::ScrollHandle,
     pub cleanup_scroll: gpui::ScrollHandle,
     pub file_selection: crate::view::files_interactions::Selection,
+    pub file_selection_epoch: u64,
     #[cfg(target_os = "linux")]
     pub live_browse: crate::view::live_browse::Browse,
     #[cfg(target_os = "linux")]
@@ -530,6 +532,7 @@ impl Workspace {
             include_subfolders: false,
             file_inspection: None,
             largest_file_menu: None,
+            file_location_menu_open: false,
             scan_coverage_dialog: None,
             scan_coverage_trigger_focus: cx.focus_handle(),
             overview_scan_issue_groups: [None; 3],
@@ -552,7 +555,7 @@ impl Workspace {
             inspector_preview_focus: cx.focus_handle(),
             inspector_archive_page_focus: [cx.focus_handle(), cx.focus_handle()],
             inspector_tab_focus: [cx.focus_handle(), cx.focus_handle()],
-            folder_properties_focus: cx.focus_handle(),
+            folder_properties_focus: cx.focus_handle().tab_stop(true),
             inspector_epoch: 0,
             cleanup: None,
             cleanup_group_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
@@ -639,6 +642,7 @@ impl Workspace {
             catalog_scroll: Default::default(),
             cleanup_scroll: Default::default(),
             file_selection: Default::default(),
+            file_selection_epoch: 0,
             #[cfg(target_os = "linux")]
             live_browse: Default::default(),
             #[cfg(target_os = "linux")]
@@ -1185,6 +1189,7 @@ impl Workspace {
         self.live_browse.close();
         self.root = Some(root.clone());
         self.largest_file_menu = None;
+        self.file_location_menu_open = false;
         self.file_selection = Default::default();
         self.scan_coverage_dialog = None;
         self.overview_scan_issue_groups = [None; 3];
@@ -1677,6 +1682,7 @@ impl Workspace {
     fn queue_file_filter(&mut self, trigger: file_filter::Trigger, cx: &mut Context<Self>) {
         self.file_selection = Default::default();
         self.largest_file_menu = None;
+        self.file_location_menu_open = false;
         let generation = self.invalidate_file_filter();
         let Some(scan) = self.scan.clone() else {
             return;
@@ -1839,6 +1845,7 @@ impl Workspace {
         };
         self.file_selection = Default::default();
         self.largest_file_menu = None;
+        self.file_location_menu_open = false;
         self.invalidate_file_filter();
         let direction = self.file_order.next_direction(column, initial);
         self.file_order.pending = true;

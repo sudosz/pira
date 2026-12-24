@@ -51,6 +51,25 @@ pub(super) fn modal<E: IntoElement + Styled + 'static>(
         .into_any_element()
 }
 
+/// Context actions reveal once per new selection, with final geometry and
+/// focus targets available immediately. Additional members do not restart it.
+pub(super) fn selection_controls<E: IntoElement + Styled + 'static>(
+    element: E,
+    workspace: &Workspace,
+    cx: &Context<Workspace>,
+) -> AnyElement {
+    if !enabled(workspace, cx) || workspace.file_selection_epoch == 0 {
+        return element.into_any_element();
+    }
+    element
+        .with_animation(
+            ("file-selection-controls", workspace.file_selection_epoch),
+            transition_for(120),
+            |element, progress| element.opacity(0.72 + 0.28 * progress),
+        )
+        .into_any_element()
+}
+
 /// Animate only the thin decorative accent, not the selected navigation
 /// control. The label, keyboard focus ring and click target remain still.
 pub(super) fn active_marker(

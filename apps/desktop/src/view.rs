@@ -12,6 +12,7 @@ mod cleanup_panel;
 pub(crate) mod compare_scope;
 #[cfg(target_os = "linux")]
 mod duplicate_panel;
+mod file_location_menu;
 pub(crate) mod file_properties;
 pub(crate) mod files_interactions;
 mod health_capacity;
@@ -480,14 +481,14 @@ fn file_details_button(
         .items_center()
         .justify_center()
         .border_1()
-        .border_color(rgb(p.border))
+        .border_color(transparent_black())
         .rounded(px(6.))
         .cursor_pointer()
         .text_color(rgb(p.text))
         .text_size(px(14.))
         .font_weight(FontWeight::BOLD)
         .when(selected, |b| b.bg(rgb(p.active)))
-        .hover(move |s| s.bg(rgb(p.active)))
+        .hover(move |s| s.bg(rgb(p.active)).border_color(rgb(p.border)))
         .focus_visible(move |s| s.border_color(rgb(p.focus)))
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
@@ -3893,14 +3894,16 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
             },
             cx,
         ))
-        .child(file_properties::folder_button(
+        .child(file_location_menu::render(
             this,
             path.unwrap_or_else(|| Path::new("")),
             p,
             cx,
         ));
     #[cfg(target_os = "linux")]
-    let toolbar = toolbar.child(live_browse::entry(this, p, cx));
+    let toolbar = toolbar.when(live_browse::has_entry_status(this), |toolbar| {
+        toolbar.child(live_browse::entry_status(this, p))
+    });
     toolbar
 }
 
@@ -4031,15 +4034,27 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
                 })
                 .child(category_toggle),
         )
-        .when(this.folder_path.is_some(), |bar| {
-            bar.child(div().flex().child(subfolder_toggle(this, p, cx)))
-        })
-        .when_some(this.file_size_band, |bar, band| {
-            bar.child(size_distribution::active_filter(this, band, p, cx))
-        })
-        .when(this.unclassified_filter, |bar| {
-            bar.child(storage_purpose::active_filter(this, p, cx))
-        })
+        .when(
+            this.folder_path.is_some() || this.file_size_band.is_some() || this.unclassified_filter,
+            |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .when(this.folder_path.is_some(), |filters| {
+                            filters.child(subfolder_toggle(this, p, cx))
+                        })
+                        .when_some(this.file_size_band, |filters, band| {
+                            filters.child(size_distribution::active_filter(this, band, p, cx))
+                        })
+                        .when(this.unclassified_filter, |filters| {
+                            filters.child(storage_purpose::active_filter(this, p, cx))
+                        }),
+                )
+            },
+        )
         .when(this.categories_open, |bar| {
             bar.child(
                 div()
@@ -4585,6 +4600,7 @@ impl Workspace {
                 self.duplicate_review.reset();
             }
             self.largest_file_menu = None;
+            self.file_location_menu_open = false;
             self.file_selection = Default::default();
             #[cfg(target_os = "linux")]
             if self.page == Page::Files {
@@ -4612,6 +4628,7 @@ impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.modal_open() {
             self.ring_navigation.clear_tips();
+            self.file_location_menu_open = false;
         }
         let p = Palette::new(self.dark);
         let viewport = window.viewport_size();
@@ -4903,7 +4920,8 @@ impl Render for Workspace {
                         ) && !self.hold_panel_active()
                             && !live_files
                             && !inline_scan
-                            && scan_idle,
+                            && scan_idle
+                            && !(files_page && self.scan.is_some()),
                         |header| {
                             header.child(action(
                                 "choose",
@@ -5220,17 +5238,14 @@ impl Render for Workspace {
                             .when(self.unclassified_filter && folders > 0, |panel| {
                                 panel.child(label("Folder sizes cover all indexed files; only file rows are filtered.", p.dim))
                             })
-                            .child(files_interactions::toolbar(self, p, cx))
-                            .child(label(count_caption.clone(), p.dim)
-                                .id("indexed-file-count")
-                                .role(Role::Status)
-                                .aria_label(count_caption))
-                            .when(partial, |panel| {
-                                panel.child(label(
-                                    "Partial scan · Some items weren’t indexed. See Overview for details.",
-                                    p.muted,
-                                ))
-                            })
+                            .child(div().flex().flex_wrap().items_center().justify_between().gap_2().min_h(px(30.))
+                                .child(div().flex().flex_wrap().items_center().gap_2()
+                                    .child(label(count_caption.clone(), p.dim)
+                                        .id("indexed-file-count").role(Role::Status).aria_label(count_caption))
+                                    .when(partial, |bar| bar.child(label("Partial results", p.muted)
+                                        .id("indexed-partial-results").role(Role::Status)
+                                        .aria_label("Partial scan. Open View details in the status bar for skipped items."))))
+                                .when(self.file_selection.active(), |bar| bar.child(files_interactions::toolbar(self, p, cx))))
                             .when(self.file_order.pending, |panel| {
                                 panel.child(label("Sorting…", p.dim))
                             })
@@ -5708,6 +5723,14 @@ impl Render for Workspace {
                 {
                     cx.stop_propagation();
                     this.close_add_server(window, cx);
+                }
+                if this.file_location_menu_open
+                    && event.keystroke.key == "escape"
+                    && event.keystroke.modifiers.number_of_modifiers() == 0
+                {
+                    cx.stop_propagation();
+                    file_location_menu::close(this, window, cx);
+                    return;
                 }
                 if matches!(this.page, Page::Files | Page::Overview)
                     && event.keystroke.key == "escape"

@@ -111,6 +111,7 @@ pub(super) fn open(
         || this.picker_open
         || this.categories_open
         || this.largest_file_menu.is_some()
+        || this.file_location_menu_open
     {
         return;
     }

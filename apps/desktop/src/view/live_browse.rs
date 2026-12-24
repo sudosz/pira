@@ -334,6 +334,21 @@ pub(super) fn entry(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Di
                 ))
             }
         })
+        .when(has_entry_status(this), |bar| {
+            bar.child(entry_status(this, p))
+        })
+}
+
+pub(super) fn has_entry_status(this: &Workspace) -> bool {
+    this.live_browse.pending || this.live_browse.unavailable
+}
+
+pub(super) fn can_choose(this: &Workspace) -> bool {
+    !this.picker_open && !this.live_browse.pending
+}
+
+pub(super) fn entry_status(this: &Workspace, p: Palette) -> Div {
+    div().flex().items_center()
         .when(this.live_browse.pending, |bar| {
             bar.child(status("files-live-open-status", "Opening folder…", p))
         })
