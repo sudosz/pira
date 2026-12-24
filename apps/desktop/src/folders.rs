@@ -1,4 +1,4 @@
-use pira_core::scan::Scan;
+use pira_core::{indexed_search::SizeBand, scan::Scan};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -107,13 +107,18 @@ pub struct Folder {
     pub largest: Vec<(PathBuf, SizeSummary)>,
 }
 
-pub struct Folders(HashMap<PathBuf, Folder>);
+pub struct Folders(HashMap<PathBuf, Folder>, [SizeSummary; 5]);
 
 impl Folders {
     pub fn from_scan(scan: &Scan) -> Self {
         let mut folders = HashMap::<PathBuf, Folder>::new();
         folders.insert(PathBuf::new(), Folder::default());
+        let mut size_bands = [SizeSummary::default(); 5];
         for (index, entry) in scan.files.iter().enumerate() {
+            size_bands[SizeBand::for_bytes(entry.bytes) as usize].add(SizeSummary {
+                bytes: entry.bytes,
+                files: 1,
+            });
             let Some(parent) = entry
                 .path
                 .strip_prefix(&scan.root)
@@ -188,7 +193,11 @@ impl Folders {
                 }
             }
         }
-        Self(folders)
+        Self(folders, size_bands)
+    }
+
+    pub fn size_bands(&self) -> &[SizeSummary; 5] {
+        &self.1
     }
 
     pub fn get(&self, path: &Path) -> Option<&Folder> {
@@ -250,6 +259,41 @@ mod tests {
 
     use pira_core::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn size_distribution_is_whole_index_and_never_reads_file_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["empty", "small", "medium", "large", "huge"] {
+            fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let mut snapshot =
+            scan(dir.path(), &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        for entry in &mut snapshot.files {
+            entry.bytes = match entry.path.file_name().unwrap().to_str().unwrap() {
+                "empty" => 0,
+                "small" => 1,
+                "medium" => 1_048_576,
+                "large" => 104_857_600,
+                "huge" => 1_073_741_824,
+                _ => unreachable!(),
+            };
+        }
+        let folders = Folders::from_scan(&snapshot);
+        assert_eq!(folders.size_bands().map(|s| s.files), [1, 1, 1, 1, 1]);
+        assert_eq!(
+            folders.size_bands().map(|s| s.bytes),
+            [0, 1, 1_048_576, 104_857_600, 1_073_741_824]
+        );
+        assert_eq!(
+            folders.size_bands().iter().map(|s| s.bytes).sum::<u64>(),
+            folders.get(Path::new("")).unwrap().total.bytes
+        );
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .all(|entry| entry.unwrap().metadata().unwrap().len() == 1)
+        );
+    }
 
     #[test]
     fn descendant_counts_are_exact_for_indexed_branches_and_skip_empty_folders() {

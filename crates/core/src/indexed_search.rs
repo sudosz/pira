@@ -28,6 +28,47 @@ fn path_contains(value: &str, query: &str) -> bool {
     }
 }
 
+/// Mutually exclusive logical file-size bands. Empty files are kept distinct.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(usize)]
+pub enum SizeBand {
+    Empty,
+    Small,
+    Medium,
+    Large,
+    Huge,
+}
+
+impl SizeBand {
+    pub const ALL: [Self; 5] = [
+        Self::Empty,
+        Self::Small,
+        Self::Medium,
+        Self::Large,
+        Self::Huge,
+    ];
+
+    pub const fn for_bytes(bytes: u64) -> Self {
+        match bytes {
+            0 => Self::Empty,
+            1..=1_048_575 => Self::Small,
+            1_048_576..=104_857_599 => Self::Medium,
+            104_857_600..=1_073_741_823 => Self::Large,
+            _ => Self::Huge,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Empty => "Empty files",
+            Self::Small => "1 B–<1 MiB",
+            Self::Medium => "1–<100 MiB",
+            Self::Large => "100 MiB–<1 GiB",
+            Self::Huge => "1 GiB or more",
+        }
+    }
+}
+
 pub fn matching_indices_cancellable(
     scan: &Scan,
     order: Option<&[usize]>,
@@ -35,11 +76,34 @@ pub fn matching_indices_cancellable(
     category: Option<Category>,
     cancel: &AtomicBool,
 ) -> Option<Vec<usize>> {
+    matching_indices_by_size_cancellable(scan, order, query, category, None, cancel)
+}
+
+pub fn matching_indices_by_size_cancellable(
+    scan: &Scan,
+    order: Option<&[usize]>,
+    query: &str,
+    category: Option<Category>,
+    band: Option<SizeBand>,
+    cancel: &AtomicBool,
+) -> Option<Vec<usize>> {
     match order {
-        Some(indices) => {
-            matching_candidates_cancellable(scan, indices.iter().copied(), query, category, cancel)
-        }
-        None => matching_candidates_cancellable(scan, 0..scan.files.len(), query, category, cancel),
+        Some(indices) => matching_candidates_by_size_cancellable(
+            scan,
+            indices.iter().copied(),
+            query,
+            category,
+            band,
+            cancel,
+        ),
+        None => matching_candidates_by_size_cancellable(
+            scan,
+            0..scan.files.len(),
+            query,
+            category,
+            band,
+            cancel,
+        ),
     }
 }
 
@@ -52,6 +116,17 @@ pub fn matching_candidates_cancellable(
     category: Option<Category>,
     cancel: &AtomicBool,
 ) -> Option<Vec<usize>> {
+    matching_candidates_by_size_cancellable(scan, candidates, query, category, None, cancel)
+}
+
+pub fn matching_candidates_by_size_cancellable(
+    scan: &Scan,
+    candidates: impl Iterator<Item = usize>,
+    query: &str,
+    category: Option<Category>,
+    band: Option<SizeBand>,
+    cancel: &AtomicBool,
+) -> Option<Vec<usize>> {
     if cancel.load(Ordering::Relaxed) {
         return None;
     }
@@ -61,7 +136,9 @@ pub fn matching_candidates_cancellable(
             return None;
         }
         let entry = scan.files.get(index)?;
-        if category.is_some_and(|kind| entry.category != kind) {
+        if category.is_some_and(|kind| entry.category != kind)
+            || band.is_some_and(|band| SizeBand::for_bytes(entry.bytes) != band)
+        {
             continue;
         }
         if query.is_empty() {
@@ -88,6 +165,92 @@ mod tests {
             .replace(std::path::MAIN_SEPARATOR, "/")
             .to_lowercase()
             .contains(query)
+    }
+
+    #[test]
+    fn size_bands_cover_boundaries_and_combine_with_order_and_query() {
+        for (bytes, band) in [
+            (0, SizeBand::Empty),
+            (1, SizeBand::Small),
+            (1_048_575, SizeBand::Small),
+            (1_048_576, SizeBand::Medium),
+            (104_857_599, SizeBand::Medium),
+            (104_857_600, SizeBand::Large),
+            (1_073_741_823, SizeBand::Large),
+            (1_073_741_824, SizeBand::Huge),
+            (u64::MAX, SizeBand::Huge),
+        ] {
+            assert_eq!(SizeBand::for_bytes(bytes), band);
+        }
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["empty.txt", "one.txt", "two.txt", "other.png"] {
+            fs::write(temp.path().join(name), b"x").unwrap();
+        }
+        let cancel = AtomicBool::new(false);
+        let mut scan = scan(temp.path(), &ScanOptions::default(), &cancel).unwrap();
+        for entry in &mut scan.files {
+            entry.bytes = if entry.path.ends_with("empty.txt") {
+                0
+            } else {
+                1_048_576
+            };
+        }
+        let order: Vec<usize> = (0..scan.files.len()).rev().collect();
+        let selected = matching_indices_by_size_cancellable(
+            &scan,
+            Some(&order),
+            ".txt",
+            None,
+            Some(SizeBand::Medium),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(selected.len(), 2);
+        assert!(selected[0] > selected[1]);
+        assert_eq!(
+            matching_indices_by_size_cancellable(
+                &scan,
+                None,
+                "",
+                None,
+                Some(SizeBand::Empty),
+                &cancel
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let category = scan
+            .files
+            .iter()
+            .find(|e| e.path.ends_with("other.png"))
+            .unwrap()
+            .category;
+        assert_eq!(
+            matching_candidates_by_size_cancellable(
+                &scan,
+                order.iter().copied(),
+                "",
+                Some(category),
+                Some(SizeBand::Medium),
+                &cancel
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        cancel.store(true, Ordering::Relaxed);
+        assert!(
+            matching_indices_by_size_cancellable(
+                &scan,
+                None,
+                "",
+                None,
+                Some(SizeBand::Medium),
+                &cancel
+            )
+            .is_none()
+        );
     }
 
     #[test]

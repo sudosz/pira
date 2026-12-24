@@ -31,6 +31,7 @@ pub(crate) mod quick_start;
 mod remote_panel;
 mod scan_activity;
 mod sidebar_icon;
+mod size_distribution;
 #[cfg(target_os = "linux")]
 mod smart_panel;
 mod snapshot_browser;
@@ -3993,6 +3994,9 @@ fn files_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl 
         .when(this.folder_path.is_some(), |bar| {
             bar.child(div().flex().child(subfolder_toggle(this, p, cx)))
         })
+        .when_some(this.file_size_band, |bar, band| {
+            bar.child(size_distribution::active_filter(this, band, p, cx))
+        })
         .when(this.categories_open, |bar| {
             bar.child(
                 div()
@@ -5058,6 +5062,9 @@ impl Render for Workspace {
                             .child(band)
                             .child(legend),
                     );
+                    if let Some(folders) = &self.folders {
+                        body = body.child(size_distribution::render(self, folders, s, p, cx));
+                    }
                     body = body.child(overview_files::largest(self, s, p, cx));
                 } else if scan_idle {
                     body = if self.intro_skipped {
@@ -5088,6 +5095,12 @@ impl Render for Workspace {
                         .files_in_folder()
                         .map_or(0, |folder| folder.children.len());
                     let rows = folders.saturating_add(count);
+                    let count_caption = match (folders, filtered) {
+                        (0, false) => format!("{count} files"),
+                        (0, true) => format!("{count} of {available} files"),
+                        (_, false) => format!("{folders} folders · {count} files"),
+                        (_, true) => format!("{folders} folders · {count} of {available} files"),
+                    };
                     // Keep every indexed sort reachable at the minimum window size;
                     // the name cell flexes and the date uses a short UTC format.
                     let file_columns = [
@@ -5111,15 +5124,10 @@ impl Render for Workspace {
                             .child(folder_browser(self, s, p, cx))
                             .child(files_toolbar(self, p, cx))
                             .child(files_interactions::toolbar(self, p, cx))
-                            .child(label(
-                                match (folders, filtered) {
-                                    (0, false) => format!("{count} files"),
-                                    (0, true) => format!("{count} of {available} files"),
-                                    (_, false) => format!("{folders} folders · {count} files"),
-                                    (_, true) => format!("{folders} folders · {count} of {available} files"),
-                                },
-                                p.dim,
-                            ))
+                            .child(label(count_caption.clone(), p.dim)
+                                .id("indexed-file-count")
+                                .role(Role::Status)
+                                .aria_label(count_caption))
                             .when(partial, |panel| {
                                 panel.child(label(
                                     "Partial scan · Some items weren’t indexed. See Overview for details.",
@@ -5160,7 +5168,7 @@ impl Render for Workspace {
                                     } else if s.files.is_empty() {
                                         "No files were indexed in this snapshot."
                                     } else {
-                                        "No matches among indexed files. Try a different name, path or category."
+                                        "No matches among indexed files. Try a different name, path, category or size range."
                                     },
                                     p.muted,
                                 ))

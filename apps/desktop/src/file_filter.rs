@@ -1,7 +1,10 @@
 use pira_core::classify::Category;
 pub use pira_core::indexed_search::{
-    matching_candidates_cancellable, matching_indices_cancellable, normalized_query,
+    SizeBand, matching_candidates_by_size_cancellable, matching_indices_by_size_cancellable,
+    normalized_query,
 };
+#[cfg(test)]
+use pira_core::indexed_search::{matching_candidates_cancellable, matching_indices_cancellable};
 #[cfg(test)]
 use pira_core::scan::Scan;
 #[cfg(test)]

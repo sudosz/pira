@@ -7,7 +7,7 @@ use crate::{
     view::file_properties::FileInspection,
 };
 use gpui::{
-    App, Bounds, Context, Entity, FocusHandle, PathPromptOptions, ScrollStrategy, Task,
+    App, Bounds, Context, Entity, FocusHandle, Focusable, PathPromptOptions, ScrollStrategy, Task,
     TitlebarOptions, UniformListScrollHandle, Window, WindowAppearance, WindowBounds,
     WindowOptions, px, size,
 };
@@ -321,6 +321,9 @@ pub struct Workspace {
     pub file_query: Entity<SearchInput>,
     query_value: String,
     pub file_category: Option<Category>,
+    pub file_size_band: Option<file_filter::SizeBand>,
+    pub size_band_focus: [FocusHandle; 5],
+    pub size_band_clear_focus: FocusHandle,
     pub categories_open: bool,
     pub category_focus: FocusHandle,
     pub matched_files: Option<Vec<usize>>,
@@ -550,6 +553,9 @@ impl Workspace {
             file_query,
             query_value: String::new(),
             file_category: None,
+            file_size_band: None,
+            size_band_focus: std::array::from_fn(|_| cx.focus_handle()),
+            size_band_clear_focus: cx.focus_handle(),
             categories_open: false,
             category_focus: cx.focus_handle(),
             matched_files: None,
@@ -1030,6 +1036,7 @@ impl Workspace {
     pub fn invalidate_organizer_paths(&mut self, local: bool, compare: bool, catalog: bool) {
         if local {
             self.scan = None;
+            self.file_size_band = None;
             self.history_capture = None;
             self.folders = None;
             self.ring_navigation.reset();
@@ -1121,6 +1128,7 @@ impl Workspace {
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);
         self.scan = None;
+        self.file_size_band = None;
         #[cfg(target_os = "linux")]
         {
             self.history_capture = None;
@@ -1448,6 +1456,36 @@ impl Workspace {
         }
     }
 
+    /// Open one whole-scan size band. The summary counts refer to all indexed
+    /// files, so reset the independent path and category filters at this entry.
+    pub(crate) fn apply_size_band(
+        &mut self,
+        band: file_filter::SizeBand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder_path.is_some() {
+            self.folder_trail.visit(self.folder_path.clone());
+        }
+        self.folder_path = None;
+        self.include_subfolders = false;
+        self.file_inspection = None;
+        self.categories_open = false;
+        self.file_category = None;
+        self.file_size_band = Some(band);
+        self.query_value.clear();
+        self.file_query
+            .update(cx, |field, cx| field.reset(window, cx));
+        self.filter_files(cx);
+        window.focus(&self.size_band_clear_focus, cx);
+    }
+
+    pub(crate) fn clear_size_band(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.file_size_band = None;
+        self.filter_files(cx);
+        window.focus(&self.file_query.read(cx).focus_handle(cx), cx);
+    }
+
     pub fn filter_files(&mut self, cx: &mut Context<Self>) {
         self.queue_file_filter(file_filter::Trigger::Action, cx);
     }
@@ -1477,7 +1515,10 @@ impl Workspace {
         let Some(scan) = self.scan.clone() else {
             return;
         };
-        if self.query_value.is_empty() && self.file_category.is_none() && self.folder_path.is_none()
+        if self.query_value.is_empty()
+            && self.file_category.is_none()
+            && self.folder_path.is_none()
+            && self.file_size_band.is_none()
         {
             self.matched_files = None;
             self.files_scroll
@@ -1488,13 +1529,14 @@ impl Workspace {
         self.filter_pending = true;
         let folder = self.folder_path.clone().zip(self.folders.clone());
         let include_subfolders = self.include_subfolders;
-        if folder.is_some() {
+        if folder.is_some() || self.file_size_band.is_some() {
             self.matched_files = Some(Vec::new());
         }
         let column = self.file_order.column;
         let direction = self.file_order.direction;
         let query = self.query_value.clone();
         let category = self.file_category;
+        let band = self.file_size_band;
         let order = self.file_order.indices();
         let timer = trigger
             .debounce()
@@ -1511,19 +1553,21 @@ impl Workspace {
             if let Some((path, folders)) = folder {
                 if let Some(folder) = folders.get(&path) {
                     let mut matches = if include_subfolders {
-                        file_filter::matching_candidates_cancellable(
+                        file_filter::matching_candidates_by_size_cancellable(
                             &scan,
                             folders.subtree_file_indices(&path),
                             &query,
                             category,
+                            band,
                             &cancel,
                         )
                     } else {
-                        file_filter::matching_indices_cancellable(
+                        file_filter::matching_indices_by_size_cancellable(
                             &scan,
                             Some(&folder.files),
                             &query,
                             category,
+                            band,
                             &cancel,
                         )
                     }?;
@@ -1535,11 +1579,12 @@ impl Workspace {
                 }
                 return Some(Vec::new());
             }
-            file_filter::matching_indices_cancellable(
+            file_filter::matching_indices_by_size_cancellable(
                 &scan,
                 order.as_deref().map(Vec::as_slice),
                 &query,
                 category,
+                band,
                 &cancel,
             )
         });
