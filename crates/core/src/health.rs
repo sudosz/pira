@@ -12,6 +12,28 @@ pub struct Capacity {
     pub free_bytes: u64,
     /// Free space available to the caller according to the filesystem.
     pub available_bytes: u64,
+    /// File-entry accounting reported by the filesystem, when meaningful.
+    /// It is not a count of files in the selected folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inodes: Option<Inodes>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct Inodes {
+    pub total: u64,
+    pub free: u64,
+    pub available: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn from_inodes(total: u64, free: u64, available: u64) -> Option<Inodes> {
+    // Filesystems without bounded inode accounting may report zero or an
+    // all-ones sentinel. Never turn unavailable/inconsistent data into a warning.
+    (total > 0 && total != u64::MAX && available <= free && free <= total).then_some(Inodes {
+        total,
+        free,
+        available,
+    })
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", test))]
@@ -20,18 +42,16 @@ fn from_blocks(unit: u64, total: u64, free: u64, available: u64) -> Capacity {
         total_bytes: total.saturating_mul(unit),
         free_bytes: free.saturating_mul(unit),
         available_bytes: available.saturating_mul(unit),
+        inodes: None,
     }
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub fn capacity(path: &Path) -> io::Result<Capacity> {
     let stat = rustix::fs::statvfs(path)?;
-    Ok(from_blocks(
-        stat.f_frsize,
-        stat.f_blocks,
-        stat.f_bfree,
-        stat.f_bavail,
-    ))
+    let mut result = from_blocks(stat.f_frsize, stat.f_blocks, stat.f_bfree, stat.f_bavail);
+    result.inodes = from_inodes(stat.f_files, stat.f_ffree, stat.f_favail);
+    Ok(result)
 }
 
 #[cfg(windows)]
@@ -66,6 +86,7 @@ pub fn capacity(path: &Path) -> io::Result<Capacity> {
         total_bytes: stats.total_space(),
         free_bytes: stats.free_space(),
         available_bytes: stats.available_space(),
+        inodes: None,
     })
 }
 
@@ -88,10 +109,35 @@ mod tests {
             Capacity {
                 total_bytes: 409600,
                 free_bytes: 49152,
-                available_bytes: 32768
+                available_bytes: 32768,
+                inodes: None,
             },
         );
         assert_eq!(from_blocks(4096, u64::MAX, 0, 0).total_bytes, u64::MAX);
+    }
+
+    #[test]
+    fn inode_counts_are_reported_only_when_consistent() {
+        assert_eq!(
+            from_inodes(100, 10, 8),
+            Some(Inodes {
+                total: 100,
+                free: 10,
+                available: 8
+            })
+        );
+        assert_eq!(from_inodes(100, 0, 0).unwrap().available, 0);
+        for counts in [
+            (0, 0, 0),
+            (u64::MAX, 0, 0),
+            (100, 101, 0),
+            (100, 4, 5),
+            (100, 8, u64::MAX),
+        ] {
+            assert_eq!(from_inodes(counts.0, counts.1, counts.2), None);
+        }
+        let json = serde_json::to_value(from_blocks(1, 100, 10, 8)).unwrap();
+        assert!(json.get("inodes").is_none());
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

@@ -65,6 +65,38 @@ pub(super) fn space_summary(sample: &Capacity, p: Palette) -> Div {
     row
 }
 
+fn inode_summary(sample: &Capacity, p: Palette) -> Div {
+    let mut row = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(label("File entries (inodes)", p.text).font_weight(FontWeight::SEMIBOLD));
+    let Some(inodes) = sample.inodes else {
+        return row.child(label("Not reported by this filesystem.", p.muted));
+    };
+    row = row.child(
+        label(
+            format!(
+                "{} available of {} reported entries",
+                inodes.available, inodes.total
+            ),
+            p.muted,
+        )
+        .font_features(typography::tabular()),
+    );
+    if inodes.available == 0 {
+        row.child(label(
+            "No entries reported available. New files may fail even when bytes are free.",
+            p.text,
+        ))
+    } else {
+        row.child(label(
+            "Filesystem-wide accounting; this is not a folder file count.",
+            p.dim,
+        ))
+    }
+}
+
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let selected = this.root.as_ref();
     let supported = pira_core::health::SUPPORTED;
@@ -143,7 +175,9 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
         card = card.child(label("Reading space…", p.muted));
     } else if let Some(result) = &this.health_result {
         card = match result {
-            Ok(sample) => card.child(space_summary(sample, p)),
+            Ok(sample) => card
+                .child(space_summary(sample, p))
+                .child(inode_summary(sample, p)),
             Err(error) => card.child(label(format!("Could not read space: {error}"), p.muted)),
         };
     }
@@ -159,6 +193,7 @@ mod tests {
             total_bytes: 100,
             free_bytes: 75,
             available_bytes: 60,
+            inodes: None,
         };
         assert_eq!(used(&sample), 25);
         assert_eq!(usage(&sample), Some(0.25));
