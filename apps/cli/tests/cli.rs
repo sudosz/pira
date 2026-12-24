@@ -117,6 +117,48 @@ fn cli_clean_ruff_only_reports_marker_backed_versioned_numeric_cache() {
 }
 
 #[test]
+fn cli_clean_pytest_only_reports_marker_backed_builtin_values() {
+    let root = tempfile::tempdir().unwrap();
+    for name in [
+        "project/pyproject.toml",
+        "project/.pytest_cache/.gitignore",
+        "project/.pytest_cache/CACHEDIR.TAG",
+        "project/.pytest_cache/README.md",
+        "project/.pytest_cache/v/cache/nodeids",
+        "project/.pytest_cache/v/cache/lastfailed",
+        "project/.pytest_cache/v/cache/stepwise",
+        "project/.pytest_cache/v/plugin/fixture",
+    ] {
+        let file = root.path().join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"opaque marker or value").unwrap();
+    }
+    let plan = json(run(&["clean", path(root.path()), "--kind", "pytest-cache"]));
+    let entries = plan["candidates"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(plan["executable"], false);
+    assert_eq!(
+        plan["candidate_logical_bytes"],
+        2 * b"opaque marker or value".len()
+    );
+    for entry in entries {
+        assert_eq!(entry["kind"], "pytest_cache");
+        assert_eq!(entry["selected"], false);
+        assert_eq!(entry["risk"], "unverified");
+        let path = Path::new(entry["path"].as_str().unwrap());
+        assert!(matches!(
+            path.file_name().unwrap().to_str(),
+            Some("nodeids" | "lastfailed")
+        ));
+        assert_eq!(fs::read(path).unwrap(), b"opaque marker or value");
+    }
+    assert_eq!(
+        fs::read(root.path().join("project/.pytest_cache/v/plugin/fixture")).unwrap(),
+        b"opaque marker or value"
+    );
+}
+
+#[test]
 fn cli_clean_firefox_http_only_reports_exact_entry_layout() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

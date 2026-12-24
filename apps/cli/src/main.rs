@@ -54,6 +54,7 @@ enum CleanupKind {
     NpmContent,
     VitePrebundle,
     RuffCache,
+    PytestCache,
     FirefoxHttp,
     CacheDirectory,
 }
@@ -66,6 +67,7 @@ impl From<CleanupKind> for plan::CandidateKind {
             CleanupKind::NpmContent => Self::NpmContent,
             CleanupKind::VitePrebundle => Self::VitePrebundle,
             CleanupKind::RuffCache => Self::RuffCache,
+            CleanupKind::PytestCache => Self::PytestCache,
             CleanupKind::FirefoxHttp => Self::FirefoxHttp,
             CleanupKind::CacheDirectory => Self::CacheDirectory,
         }

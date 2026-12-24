@@ -3,7 +3,15 @@ use pira_core::plan::{Candidate, CandidateKind, CleanupPlan};
 use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 const LIMIT: usize = 50;
-pub const FILTERS: [&str; 6] = ["All suggestions", "Cargo", "CPython", "npm", "Vite", "Ruff"];
+pub const FILTERS: [&str; 7] = [
+    "All suggestions",
+    "Cargo",
+    "CPython",
+    "npm",
+    "Vite",
+    "Ruff",
+    "pytest",
+];
 
 /// Explain the planner's recorded match, without inspecting the file again.
 /// Neither the evidence nor the size is authorization to remove the file.
@@ -20,6 +28,9 @@ pub fn candidate_evidence(candidate: &Candidate) -> &'static str {
         CandidateKind::RuffCache => {
             "Numeric versioned Ruff cache key; project config, CACHEDIR.TAG and .gitignore were indexed, not read."
         }
+        CandidateKind::PytestCache => {
+            "Direct pytest nodeids/lastfailed in .pytest_cache/v/cache; project configuration and cache marker names were indexed, not read."
+        }
         // Not desktop suggestions. Keep the planner's cautious wording if the
         // presentation is ever reused for another review.
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => candidate.reason,
@@ -33,6 +44,7 @@ fn group(kind: CandidateKind) -> Option<usize> {
         CandidateKind::NpmContent => Some(3),
         CandidateKind::VitePrebundle => Some(4),
         CandidateKind::RuffCache => Some(5),
+        CandidateKind::PytestCache => Some(6),
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => None,
     }
 }
@@ -380,6 +392,7 @@ mod tests {
                 "npm: 55 files, 1485 logical bytes\n",
                 "Vite: 0 files, 0 logical bytes\n",
                 "Ruff: 0 files, 0 logical bytes\n",
+                "pytest: 0 files, 0 logical bytes\n",
                 "No files selected or removed by this review. Logical bytes are not guaranteed reclaimable space.\n"
             )
         );

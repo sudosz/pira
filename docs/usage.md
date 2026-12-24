@@ -756,7 +756,7 @@ pira clean /path/to/workspace --dry-run --kind python-bytecode --exclude-dir arc
 ```
 
 Without a filter, Pira's read-only preview lists recognized CPython bytecode,
-npm content entries, Cargo dependency records, and marker-backed Vite and Ruff cache files. Cargo/Vite/Ruff use only marker names already present in the selected scan; no additional manifest probes. A generic `.cache` directory
+npm content entries, Cargo dependency records, and marker-backed Vite, Ruff and pytest cache files. Cargo/Vite/Ruff/pytest use only marker names already present in the selected scan; no additional manifest probes. A generic `.cache` directory
 is not evidence of disposable files, and browser data is not listed by default.
 Use `--kind` to narrow the preview to one artifact type. The legacy `cache-directory`
 filter now returns no candidates. Suggestions are unselected and never

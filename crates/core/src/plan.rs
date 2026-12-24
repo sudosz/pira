@@ -17,6 +17,7 @@ pub enum CandidateKind {
     NpmContent,
     VitePrebundle,
     RuffCache,
+    PytestCache,
     FirefoxHttp,
     /// Legacy filter retained for callers; arbitrary cache directories no longer yield candidates.
     CacheDirectory,
@@ -195,10 +196,61 @@ fn ruff_project(path: &Path) -> Option<&Path> {
     cache.parent()
 }
 
+/// Only current pytest built-in test-state values in the default layout.
+/// Arbitrary plugin values and marker files are not candidate data.
+fn pytest_project(path: &Path) -> Option<&Path> {
+    if !matches!(path.file_name()?.to_str()?, "nodeids" | "lastfailed") {
+        return None;
+    }
+    let values = path.parent()?;
+    if values.file_name()? != "cache" {
+        return None;
+    }
+    let prefix = values.parent()?;
+    if prefix.file_name()? != "v" {
+        return None;
+    }
+    let cache = prefix.parent()?;
+    if cache.file_name()? != ".pytest_cache" {
+        return None;
+    }
+    let project = cache.parent()?;
+    // A copied config inside an installed dependency or generated tree
+    // does not establish that it is a developer-owned pytest project.
+    if project.components().any(|component| {
+        component.as_os_str().to_str().is_some_and(|name| {
+            [
+                "node_modules",
+                "site-packages",
+                "dist-packages",
+                ".venv",
+                "venv",
+                "virtualenv",
+                ".tox",
+                ".nox",
+                ".eggs",
+                "build",
+                "dist",
+                "target",
+                "__pycache__",
+                ".pytest_cache",
+                ".ruff_cache",
+                ".mypy_cache",
+            ]
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
+        })
+    }) {
+        return None;
+    }
+    Some(project)
+}
+
 #[derive(Default)]
 struct IndexedEvidence<'a> {
     vite: HashMap<&'a Path, u8>,
     ruff: HashMap<&'a Path, u8>,
+    pytest: HashMap<&'a Path, u8>,
     cargo: HashMap<&'a Path, u8>,
 }
 
@@ -213,7 +265,10 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
         .kind
         .is_none_or(|kind| kind == CandidateKind::RuffCache);
     let check_cargo = filter.kind.is_none_or(|kind| kind == CandidateKind::Cargo);
-    if !check_vite && !check_ruff && !check_cargo {
+    let check_pytest = filter
+        .kind
+        .is_none_or(|kind| kind == CandidateKind::PytestCache);
+    if !check_vite && !check_ruff && !check_cargo && !check_pytest {
         return evidence;
     }
     for entry in &scan.files {
@@ -236,6 +291,13 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
                 None
             }
         });
+        let candidate = candidate.or_else(|| {
+            if check_pytest {
+                pytest_project(&entry.path).map(|project| (project, &mut evidence.pytest))
+            } else {
+                None
+            }
+        });
         if let Some((project, projects)) = candidate
             && project.starts_with(&scan.root)
             && !is_protected_cleanup_path(&entry.path, false)
@@ -243,7 +305,11 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
             projects.entry(project).or_insert(0);
         }
     }
-    if evidence.vite.is_empty() && evidence.ruff.is_empty() && evidence.cargo.is_empty() {
+    if evidence.vite.is_empty()
+        && evidence.ruff.is_empty()
+        && evidence.cargo.is_empty()
+        && evidence.pytest.is_empty()
+    {
         return evidence;
     }
     for entry in &scan.files {
@@ -272,6 +338,27 @@ fn indexed_evidence(scan: &Scan, filter: ProposalFilter) -> IndexedEvidence<'_> 
                 && let Some(bits) = evidence.vite.get_mut(project)
             {
                 *bits |= 4;
+            }
+        }
+        if !evidence.pytest.is_empty() {
+            if matches!(
+                name.and_then(OsStr::to_str),
+                Some("pytest.ini" | ".pytest.ini" | "pyproject.toml")
+            ) && let Some(bits) = evidence.pytest.get_mut(parent)
+            {
+                *bits |= 1;
+            }
+            if parent.file_name() == Some(OsStr::new(".pytest_cache"))
+                && let Some(project) = parent.parent()
+                && let Some(bits) = evidence.pytest.get_mut(project)
+            {
+                let marker = match name.and_then(OsStr::to_str) {
+                    Some("CACHEDIR.TAG") => 2,
+                    Some(".gitignore") => 4,
+                    Some("README.md") => 8,
+                    _ => 0,
+                };
+                *bits |= marker;
             }
         }
         if !evidence.ruff.is_empty() {
@@ -491,6 +578,14 @@ fn propose_indexed(scan: &Scan, filter: ProposalFilter) -> CleanupPlan {
                 CandidateKind::RuffCache,
                 "Possible Ruff lint/format cache; project and cache marker names were indexed, not read. Stop Ruff before reviewing.",
             )
+        } else if let Some(project) = pytest_project(&entry.path) {
+            if evidence.pytest.get(project) != Some(&15) {
+                continue;
+            }
+            (
+                CandidateKind::PytestCache,
+                "Possible pytest test-state cache; project and cache marker names were indexed, not read. Active tests have not been checked.",
+            )
         } else if let Some(project) = cargo_project(&entry.path) {
             if evidence.cargo.get(project) != Some(&1) {
                 continue;
@@ -524,6 +619,128 @@ mod tests {
     use super::*;
     use crate::scan::{ScanOptions, scan};
     use std::{fs, sync::atomic::AtomicBool};
+
+    #[test]
+    fn pytest_review_requires_indexed_markers_and_excludes_nested_and_protected_scopes() {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = b"opaque synthetic marker or value";
+        let put = |relative: &str| {
+            let path = root.path().join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, fixture).unwrap();
+        };
+        for project in [
+            "valid",
+            "missing-project",
+            "missing-tag",
+            "missing-ignore",
+            "missing-readme",
+            ".git/protected",
+            ".config/google-chrome/protected",
+            ".local/share/Trash/files/protected",
+            "node_modules/copied",
+            ".venv/lib/site-packages/copied",
+            "dist-packages/copied",
+            "dist/copied",
+            "target/copied",
+        ] {
+            put(&format!("{project}/.pytest_cache/v/cache/nodeids"));
+            if project != "missing-project" {
+                put(&format!("{project}/pytest.ini"));
+            }
+            for (name, omission) in [
+                ("CACHEDIR.TAG", "missing-tag"),
+                (".gitignore", "missing-ignore"),
+                ("README.md", "missing-readme"),
+            ] {
+                if project != omission {
+                    put(&format!("{project}/.pytest_cache/{name}"));
+                }
+            }
+        }
+        let valid = [
+            "valid/.pytest_cache/v/cache/lastfailed",
+            "valid/.pytest_cache/v/cache/nodeids",
+        ];
+        put(valid[0]);
+        for near_miss in [
+            "valid/.pytest_cache/v/cache/stepwise",
+            "valid/.pytest_cache/v/cache/nodeids.json",
+            "valid/.pytest_cache/v/cache/nested/nodeids",
+            "valid/.pytest_cache/v/third-party/nodeids",
+            "valid/.pytest_cache/d/cache/nodeids",
+            "valid/pytest_cache/v/cache/nodeids",
+            "valid/.pytest_cache-old/v/cache/nodeids",
+        ] {
+            put(near_miss);
+        }
+        let take_scan =
+            |path: &Path| scan(path, &ScanOptions::default(), &AtomicBool::new(false)).unwrap();
+        let filter = ProposalFilter {
+            kind: Some(CandidateKind::PytestCache),
+            file_category: None,
+        };
+        let snapshot = take_scan(root.path());
+        let assert_exact = |result: &CleanupPlan| {
+            let mut names: Vec<_> = result
+                .candidates
+                .iter()
+                .map(|entry| entry.path.strip_prefix(&snapshot.root).unwrap())
+                .collect();
+            names.sort_unstable();
+            assert_eq!(names, valid.map(Path::new));
+            assert_eq!(result.candidate_logical_bytes, 2 * fixture.len() as u64);
+            assert!(
+                !result.executable
+                    && result
+                        .candidates
+                        .iter()
+                        .all(|entry| entry.kind == CandidateKind::PytestCache
+                            && !entry.selected
+                            && entry.risk == "unverified")
+            );
+        };
+        assert_exact(&propose_filtered(&snapshot, filter));
+        assert_exact(&propose(&snapshot));
+        let partial = take_scan(&root.path().join("valid/.pytest_cache"));
+        assert!(propose_filtered(&partial, filter).candidates.is_empty());
+        // Actual files are unchanged; removing a synthetic marker after the
+        // scan does not change its inventory result or trigger new I/O.
+        for relative in valid {
+            assert_eq!(fs::read(root.path().join(relative)).unwrap(), fixture);
+        }
+        let marker = root.path().join("valid/.pytest_cache/CACHEDIR.TAG");
+        fs::remove_file(&marker).unwrap();
+        assert_exact(&propose_filtered(&snapshot, filter));
+        assert!(
+            propose_filtered(&take_scan(root.path()), filter)
+                .candidates
+                .is_empty()
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(
+                root.path()
+                    .join("missing-ignore/.pytest_cache/CACHEDIR.TAG"),
+                &marker,
+            )
+            .unwrap();
+            assert!(
+                propose_filtered(&take_scan(root.path()), filter)
+                    .candidates
+                    .is_empty()
+            );
+            fs::remove_file(&marker).unwrap();
+            put("valid/.pytest_cache/CACHEDIR.TAG");
+            let candidate = root.path().join(valid[0]);
+            fs::remove_file(&candidate).unwrap();
+            symlink(root.path().join(valid[1]), candidate).unwrap();
+            let fresh = propose_filtered(&take_scan(root.path()), filter);
+            assert_eq!(fresh.candidates.len(), 1);
+            assert_eq!(fresh.candidates[0].path, snapshot.root.join(valid[1]));
+        }
+    }
 
     #[test]
     fn ruff_review_is_marker_backed_and_never_reads_file_contents() {

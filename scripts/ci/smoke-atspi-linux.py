@@ -876,7 +876,9 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                        for folder in ("نمونه-Alpha", "نمونه-Beta"))
         vite_bytes = (fixture / "vite-fixture/node_modules/.vite/deps/chunk.js").stat().st_size
         ruff_bytes = (fixture / "ruff-fixture/.ruff_cache/0.12.3/42").stat().st_size
-        total = py_bytes + vite_bytes + ruff_bytes
+        pytest_bytes = sum((fixture / "pytest-fixture/.pytest_cache/v/cache" / name).stat().st_size
+                           for name in ("nodeids", "lastfailed"))
+        total = py_bytes + vite_bytes + ruff_bytes + pytest_bytes
         def share_text(value):
             tenths = (value * 1000 + total // 2) // total
             if not tenths and value:
@@ -892,17 +894,17 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                             and f"{share_text(value)} of all suggested logical bytes." in description
                             and "No removal approval." in description) else None
 
-        for name, value in (("All suggestions · 4", total), ("CPython · 2", py_bytes),
-                            ("Vite · 1", vite_bytes), ("Ruff · 1", ruff_bytes)):
+        for name, value in (("All suggestions · 6", total), ("CPython · 2", py_bytes),
+                            ("Vite · 1", vite_bytes), ("Ruff · 1", ruff_bytes), ("pytest · 2", pytest_bytes)):
             wait(lambda: group_matches(name, value), f"exact summary bytes and share for {name}")
         assert not find("Cargo · 0") and not find("npm · 0"), "Empty group was rendered"
         ids = subprocess.run(["xdotool", "search", "--all", "--onlyvisible", "--pid", str(pid), "--name", "^Pira$"], capture_output=True, text=True, check=True, timeout=5).stdout.split()
         assert len(ids) == 1, "No uniquely mapped Pira window for group keyboard test"
         subprocess.run(["xdotool", "windowfocus", "--sync", ids[0]], check=True, timeout=5)
-        node = wait(lambda: group_matches("All suggestions · 4", total), "all suggestions summary")
+        node = wait(lambda: group_matches("All suggestions · 6", total), "all suggestions summary")
         assert node.get_role() == Atspi.Role.TOGGLE_BUTTON, "Expected native group control"
         click(node)
-        wait(lambda: (node if (node := find("All suggestions · 4")) and
+        wait(lambda: (node if (node := find("All suggestions · 6")) and
                       node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
              "summary row keyboard focus")
         send_key("Tab")
@@ -965,6 +967,21 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                    if node.get_name() in ("Show full path", "Hide full path")]
         assert len(visible) == 1 and "vite-fixture" in visible[0], "Unexpected Vite suggestions"
         print("Cleanup Vite: exact indexed-marker review, incomplete/protected lookalikes absent, no selected or removed files.")
+        click(wait(lambda: find("pytest · 2"), "two marker-backed built-in pytest values"))
+        def pytest_candidate(name):
+            return next((node for node in tree(app()) if node.get_name() == "Show full path" and
+                         f"pytest-fixture/.pytest_cache/v/cache/{name}" in (node.get_description() or "") and
+                         "indexed, not read" in (node.get_description() or "") and
+                         "Unverified for removal" in (node.get_description() or "")), None)
+        for name in ("nodeids", "lastfailed"):
+            click(wait(lambda: pytest_candidate(name), f"exact pytest built-in {name}"))
+            click(wait(lambda: find("Copy path"), "copy exact pytest path"))
+            wait(lambda: clipboard_is(os.fsencode(fixture / "pytest-fixture/.pytest_cache/v/cache" / name)),
+                 f"exact pytest {name} artifact path")
+        visible = [node.get_description() or "" for node in tree(app())
+                   if node.get_name() in ("Show full path", "Hide full path")]
+        assert len(visible) == 2 and all("pytest-fixture" in item for item in visible), "Unexpected pytest suggestions"
+        print("Cleanup pytest: exact built-in test-state values, plugin/protected/nested/missing-marker files absent.")
         click(wait(lambda: find("Ruff · 1"), "one marker-backed Ruff cache entry"))
         def ruff_candidate():
             return next((node for node in tree(app()) if node.get_name() == "Show full path" and
@@ -990,19 +1007,20 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             if result.returncode != 0:
                 return False
             lines = result.stdout.decode("utf-8").splitlines()
-            return (len(lines) == 11
+            return (len(lines) == 12
                     and lines[0] == "Pira cleanup suggestions (review only)"
                     and lines[1] in ("Scan: complete within scanned scope",
                                      "Scan: partial; unvisited files unknown")
                     and re.fullmatch(r"Excluded folders: [0-9]+", lines[2])
                     and lines[3:] == [
-                        "Desktop suggestions: 4",
-                        f"Candidate logical bytes: {py_bytes + vite_bytes + ruff_bytes}",
+                        "Desktop suggestions: 6",
+                        f"Candidate logical bytes: {total}",
                         "Cargo: 0 files, 0 logical bytes",
                         f"CPython: 2 files, {py_bytes} logical bytes",
                         "npm: 0 files, 0 logical bytes",
                         f"Vite: 1 file, {vite_bytes} logical bytes",
                         f"Ruff: 1 file, {ruff_bytes} logical bytes",
+                        f"pytest: 2 files, {pytest_bytes} logical bytes",
                         "No files selected or removed by this review. Logical bytes are not guaranteed reclaimable space.",
                     ])
 
@@ -1446,6 +1464,17 @@ def main():
                 file = fixture / project / relative
                 file.parent.mkdir(parents=True, exist_ok=True)
                 file.write_bytes(b"synthetic Ruff marker or artifact")
+        for project in ("pytest-fixture", "pytest-lookalike", ".config/google-chrome/pytest-protected",
+                        ".venv/lib/site-packages/pytest-copied"):
+            for relative in ("pytest.ini", ".pytest_cache/.gitignore", ".pytest_cache/CACHEDIR.TAG",
+                             ".pytest_cache/README.md", ".pytest_cache/v/cache/nodeids",
+                             ".pytest_cache/v/cache/lastfailed", ".pytest_cache/v/cache/stepwise",
+                             ".pytest_cache/v/plugin/nodeids"):
+                if project == "pytest-lookalike" and relative.endswith("README.md"):
+                    continue
+                file = fixture / project / relative
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"synthetic pytest marker or value")
     elif args.compare_summary:
         second = stage / "fixtures/compare-second"
         second.mkdir(mode=0o700)

@@ -22,6 +22,7 @@ pub fn inspect(
             | CandidateKind::NpmContent
             | CandidateKind::VitePrebundle
             | CandidateKind::RuffCache
+            | CandidateKind::PytestCache
     ) {
         return None;
     }

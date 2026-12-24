@@ -30,6 +30,9 @@ fn removal_effect(kind: CandidateKind) -> &'static str {
         CandidateKind::RuffCache => {
             "Ruff may need to lint or format-check files again. Stop active checks before review. Pira does not offer removal for these files."
         }
+        CandidateKind::PytestCache => {
+            "External removal may reset pytest’s remembered test IDs and failed-first or last-failed behavior. Stop active tests before review. Pira does not offer removal for these files."
+        }
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => {
             "Pira does not offer a cleanup action for this item."
         }
