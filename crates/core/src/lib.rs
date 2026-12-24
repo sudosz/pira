@@ -21,6 +21,8 @@ pub mod indexed_search;
 pub mod integrity_manifest;
 #[cfg(target_os = "linux")]
 pub mod live_browse;
+#[cfg(any(target_os = "macos", all(target_os = "linux", test)))]
+pub mod macos_apps;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos_health;
 pub mod organize;

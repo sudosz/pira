@@ -143,7 +143,7 @@ Prefer explicit read-only platform inventory and native package provider
 metadata to launching arbitrary uninstall commands. Linux launcher records give scoped names and sources, not measured app sizes;
 package metadata is separate. Windows registry metadata uses a separate
 fixed-buffer query-only boundary with source-view identities and refuses
-symbolic registry keys. Native Windows acceptance is still pending. Provider-reported orphan eligibility is not approval to remove.
+symbolic registry keys. Native Windows registry and explicit Apps UI have since passed on a disposable runner. macOS observes shallow application-folder directory names from conventional locations, refusing symlinked ancestry and opening no app bundle. The provider has synthetic Linux tests but no native macOS confirmation. Provider-reported orphan eligibility is not approval to remove.
 Broader platform inventory and transactions need native fixtures, scoped
 permissions, transaction locks, recovery and accurate unknown states.
 Evidence: [desktop metadata provider](../crates/core/src/desktop_apps.rs),

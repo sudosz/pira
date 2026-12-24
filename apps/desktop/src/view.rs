@@ -3,6 +3,9 @@ pub(crate) mod app_inventory;
 #[cfg(windows)]
 #[path = "view/windows_app_inventory.rs"]
 pub(crate) mod app_inventory;
+#[cfg(target_os = "macos")]
+#[path = "view/macos_app_inventory.rs"]
+pub(crate) mod app_inventory;
 mod appearance_controls;
 mod backup_retention;
 mod cleanup_panel;
@@ -4510,7 +4513,7 @@ impl Workspace {
             }
             if self.page == Page::Tools {
                 self.leave_optional_tools();
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
                 self.app_inventory.clear();
             }
             if self.page == Page::History {
@@ -5371,20 +5374,13 @@ impl Render for Workspace {
             Page::Backups => body = body.child(saved_backup_panel(self, p, cx)),
             Page::Catalog => body = body.child(saved_catalog_panel(self, p, cx)),
             Page::Tools => {
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
                 {
                     body = body.child(app_inventory::render(self, p, cx));
                 }
                 #[cfg(target_os = "linux")]
                 {
                     body = body.child(package_inventory::render(self, p, cx));
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    body = body.child(panel(p).child(heading("Apps", p)).child(label(
-                        "App inventory is not yet available on macOS.",
-                        p.muted,
-                    )));
                 }
                 let mut tools = panel(p).child(heading("Optional tools", p)).child(label(
                     "Check filenames on PATH without opening or running them. Installed versions and trust are not verified.", p.muted));

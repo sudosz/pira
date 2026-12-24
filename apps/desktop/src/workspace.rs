@@ -344,7 +344,7 @@ pub struct Workspace {
     pub tools_cancel: Option<Arc<AtomicBool>>,
     #[cfg(target_os = "linux")]
     pub package_inventory: crate::view::package_inventory::State,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub app_inventory: crate::view::app_inventory::State,
     pub health_result: Option<Result<health::Capacity, String>>,
     pub health_pending: bool,
@@ -573,7 +573,7 @@ impl Workspace {
             tools_cancel: None,
             #[cfg(target_os = "linux")]
             package_inventory: Default::default(),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             app_inventory: Default::default(),
             health_result: None,
             health_pending: false,
