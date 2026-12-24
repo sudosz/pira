@@ -289,6 +289,7 @@ pub struct Workspace {
     pub folder_properties_focus: FocusHandle,
     pub inspector_epoch: u64,
     pub cleanup: Option<crate::cleanup_review::CleanupReview>,
+    pub cleanup_group_focus: [FocusHandle; crate::cleanup_review::FILTERS.len()],
     pub remote: crate::remote_browser::RemoteBrowser,
     pub organizer: crate::organizer::Organizer,
     #[cfg(target_os = "linux")]
@@ -518,6 +519,7 @@ impl Workspace {
             folder_properties_focus: cx.focus_handle(),
             inspector_epoch: 0,
             cleanup: None,
+            cleanup_group_focus: std::array::from_fn(|_| cx.focus_handle().tab_stop(true)),
             remote: crate::remote_browser::RemoteBrowser::new(dark, cx),
             organizer: crate::organizer::Organizer::new(dark, cx),
             #[cfg(target_os = "linux")]

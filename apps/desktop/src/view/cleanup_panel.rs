@@ -5,9 +5,12 @@ use super::{
 use crate::{
     cleanup_review::{self, FILTERS, Impact},
     typography,
-    workspace::Workspace,
+    workspace::{Page, Workspace},
 };
-use gpui::{ClipboardItem, Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
+use gpui::{
+    ClipboardItem, Context, Div, FontWeight, Role, Toggled, Window, div, prelude::*, px, relative,
+    rgb,
+};
 use pira_core::{human_bytes, plan::CandidateKind};
 
 fn removal_effect(kind: CandidateKind) -> &'static str {
@@ -30,6 +33,27 @@ fn removal_effect(kind: CandidateKind) -> &'static str {
         CandidateKind::FirefoxHttp | CandidateKind::CacheDirectory => {
             "Pira does not offer a cleanup action for this item."
         }
+    }
+}
+
+fn select_group(
+    this: &mut Workspace,
+    index: usize,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if this.page != Page::Cleanup || this.modal_open() || this.cancel.is_some() {
+        return;
+    }
+    if let Some(review) = &mut this.cleanup
+        && review
+            .groups
+            .get(index)
+            .is_some_and(|group| group.count > 0)
+    {
+        review.select(index);
+        window.focus(&this.cleanup_group_focus[index], cx);
+        cx.notify();
     }
 }
 
@@ -80,62 +104,149 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
             p.muted,
         ));
     }
-    card =
-        card.child(
-            div().flex().flex_wrap().items_center().gap_2().children(
-                FILTERS.iter().zip(&review.groups).enumerate().filter_map(
-                    |(index, (name, group))| {
-                        if group.count == 0 {
-                            return None;
-                        }
-                        let selected = review.selected == index;
-                        let title = format!("{name} · {}", group.count);
-                        Some(
-                            div()
-                                .id(("cleanup-filter", index))
-                                .role(Role::Button)
-                                .aria_label(title.clone())
-                                .aria_toggled(if selected {
-                                    Toggled::True
-                                } else {
-                                    Toggled::False
-                                })
-                                .tab_index(0)
-                                .h(px(34.))
-                                .flex()
-                                .items_center()
-                                .px_3()
-                                .rounded(px(7.))
-                                .border_1()
-                                .border_color(rgb(p.border))
-                                .bg(rgb(if selected { p.button } else { p.panel }))
-                                .text_color(rgb(if selected { p.button_text } else { p.text }))
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .hover(|style| style.opacity(0.85))
-                                .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                                .cursor_pointer()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(review) = &mut this.cleanup {
-                                        review.select(index);
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(title),
-                        )
+    // One compact, selectable row per existing group. No filesystem reads,
+    // actions or candidate approval are introduced by the summary.
+    let total = review.groups[0].bytes;
+    let rows =
+        FILTERS
+            .iter()
+            .zip(&review.groups)
+            .enumerate()
+            .filter_map(|(index, (name, group))| {
+                if group.count == 0 {
+                    return None;
+                }
+                let selected = review.selected == index;
+                let title = format!("{name} · {}", group.count);
+                let logical = if group.bytes == u64::MAX {
+                    format!("≥ {}", human_bytes(group.bytes))
+                } else {
+                    human_bytes(group.bytes)
+                };
+                let (fraction, share) =
+                    cleanup_review::group_share(group.bytes, total).unwrap_or((0., "—".into()));
+                let byte_count = if group.bytes == u64::MAX {
+                    format!("at least {}", group.bytes)
+                } else {
+                    group.bytes.to_string()
+                };
+                let share_description = if share == "—" {
+                    "Share unavailable.".into()
+                } else {
+                    format!("{share} of all suggested logical bytes.")
+                };
+                let description = format!(
+                    "{byte_count} logical bytes. {share_description} {} No removal approval.",
+                    if selected {
+                        "Currently viewing."
+                    } else {
+                        "Show these matches."
                     },
+                );
+                let focus = &this.cleanup_group_focus[index];
+                let owner = cx.weak_entity();
+                let row = div()
+                    .id(("cleanup-filter", index))
+                    .role(Role::Button)
+                    .aria_label(title.clone())
+                    .aria_description(description)
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
+                    .track_focus(focus)
+                    .tab_index(0)
+                    .h(px(36.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(rgb(if selected { p.focus } else { p.border }))
+                    .bg(rgb(if selected { p.active } else { p.panel }))
+                    .hover(move |style| style.bg(rgb(p.active)))
+                    .focus_visible(move |style| style.border_color(rgb(p.focus)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        select_group(this, index, window, cx);
+                    }))
+                    .on_key_down(cx.listener(
+                        move |this, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.modifiers.number_of_modifiers() == 0
+                                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                            {
+                                select_group(this, index, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
+                    .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+                        let _ = owner.update(app, |this, cx| select_group(this, index, window, cx));
+                    })
+                    .child(
+                        label(title, p.text)
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .w(px(126.))
+                            .flex_none()
+                            .truncate(),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex_1()
+                            .h(px(6.))
+                            .rounded(px(3.))
+                            .overflow_hidden()
+                            .bg(rgb(p.border))
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(fraction))
+                                    .rounded(px(3.))
+                                    .bg(rgb(p.muted)),
+                            ),
+                    )
+                    .child(
+                        label(logical, p.text)
+                            .font_weight(FontWeight::MEDIUM)
+                            .font_features(typography::tabular())
+                            .w(px(112.))
+                            .flex_none()
+                            .text_right(),
+                    )
+                    .child(
+                        label(share, p.muted)
+                            .font_features(typography::tabular())
+                            .w(px(62.))
+                            .flex_none()
+                            .text_right(),
+                    );
+                Some(row)
+            });
+    card = card
+        .child(label(
+            "Share of all suggested logical bytes · Not a reclaim estimate",
+            p.muted,
+        ))
+        .child(div().flex().flex_col().gap_1().children(rows))
+        .child(
+            label(
+                format!(
+                    "Viewing {} · {} of {} · largest first",
+                    FILTERS[review.selected],
+                    group.rows.len(),
+                    group.count,
                 ),
-            ),
+                p.text,
+            )
+            .font_weight(FontWeight::MEDIUM),
         );
-    card = card.child(label(
-        format!(
-            "Showing {} of {} · largest first · {} in file contents (not guaranteed recoverable)",
-            group.rows.len(),
-            group.count,
-            human_bytes(group.bytes)
-        ),
-        p.text,
-    ));
     for &index in &group.rows {
         let c = &plan.candidates[index];
         let expanded = review.shown_path == Some(index);

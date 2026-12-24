@@ -44,6 +44,19 @@ pub struct Group {
     pub rows: Vec<usize>,
 }
 
+/// Percentage of all visible candidate logical bytes (not disk capacity or
+/// reclaimable space). Saturating totals and an all-zero inventory cannot
+/// truthfully express a proportional share.
+pub fn group_share(bytes: u64, total: u64) -> Option<(f32, String)> {
+    if total == 0 || total == u64::MAX || bytes > total {
+        return None;
+    }
+    Some((
+        (bytes as f64 / total as f64) as f32,
+        crate::folders::indexed_share(bytes, total),
+    ))
+}
+
 #[derive(Clone, Copy, Default)]
 pub enum Impact {
     #[default]
@@ -293,6 +306,17 @@ mod tests {
             assert!(!candidate.selected);
             assert_eq!(fs::read(&candidate.path).unwrap(), b"test fixture");
         }
+    }
+
+    #[test]
+    fn group_share_is_relative_to_all_suggestions_and_never_invents_percentages() {
+        assert_eq!(group_share(248, 1000), Some((0.248, "24.8%".into())));
+        assert_eq!(group_share(0, 1000), Some((0., "0.0%".into())));
+        assert_eq!(group_share(1000, 1000), Some((1., "100.0%".into())));
+        assert_eq!(group_share(1, 10000).unwrap().1, "<0.1%");
+        assert_eq!(group_share(0, 0), None);
+        assert_eq!(group_share(2, 1), None);
+        assert_eq!(group_share(u64::MAX, u64::MAX), None);
     }
 
     #[test]

@@ -870,7 +870,43 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
             return result.returncode == 0 and result.stdout == expected
 
-        click(wait(lambda: find("CPython · 2"), "exact CPython candidate group"))
+        # The summary rows cover all matches, not just visible file rows.
+        # The denominator excludes browser/protected/lookalike paths.
+        py_bytes = sum((fixture / folder / "__pycache__/module.cpython-312.pyc").stat().st_size
+                       for folder in ("نمونه-Alpha", "نمونه-Beta"))
+        vite_bytes = (fixture / "vite-fixture/node_modules/.vite/deps/chunk.js").stat().st_size
+        ruff_bytes = (fixture / "ruff-fixture/.ruff_cache/0.12.3/42").stat().st_size
+        total = py_bytes + vite_bytes + ruff_bytes
+        def share_text(value):
+            tenths = (value * 1000 + total // 2) // total
+            if not tenths and value:
+                return "<0.1%"
+            if tenths == 1000 and value < total:
+                return ">99.9%"
+            return f"{tenths // 10}.{tenths % 10}%"
+
+        def group_matches(name, value):
+            node = find(name)
+            description = node.get_description() or "" if node else ""
+            return node if (f"{value} logical bytes." in description
+                            and f"{share_text(value)} of all suggested logical bytes." in description
+                            and "No removal approval." in description) else None
+
+        for name, value in (("All suggestions · 4", total), ("CPython · 2", py_bytes),
+                            ("Vite · 1", vite_bytes), ("Ruff · 1", ruff_bytes)):
+            wait(lambda: group_matches(name, value), f"exact summary bytes and share for {name}")
+        assert not find("Cargo · 0") and not find("npm · 0"), "Empty group was rendered"
+        click(wait(lambda: group_matches("All suggestions · 4", total), "all suggestions summary"))
+        wait(lambda: (node if (node := find("All suggestions · 4")) and
+                      node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+             "summary row keyboard focus")
+        send_key("Tab")
+        wait(lambda: (node if (node := find("CPython · 2")) and
+                      node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+             "Tab focuses the next summary row")
+        send_key("Return")
+        wait(lambda: find("Viewing CPython · 2 of 2 · largest first"), "keyboard-selected group")
+        print("Cleanup groups: exact all-group logical bytes and shares, native keyboard filter.")
         for folder in ("نمونه-Beta", "نمونه-Alpha"):
             relative = f"{folder}/__pycache__/module.cpython-312.pyc"
             def row_button():
@@ -935,10 +971,6 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         print("Cleanup Ruff: exact version/key and indexed markers, protected/lookalike paths absent, no file mutations.")
         # Copy deliberately reports all groups, not the active Ruff filter,
         # and excludes path names even though those are visible in the UI.
-        py_bytes = sum((fixture / folder / "__pycache__/module.cpython-312.pyc").stat().st_size
-                       for folder in ("نمونه-Alpha", "نمونه-Beta"))
-        vite_bytes = (fixture / "vite-fixture/node_modules/.vite/deps/chunk.js").stat().st_size
-        ruff_bytes = (fixture / "ruff-fixture/.ruff_cache/0.12.3/42").stat().st_size
         click(wait(lambda: find("Copy cleanup summary without paths"), "path-free cleanup report"))
         wait(lambda: find("Summary copied without paths."), "summary copy confirmation")
 
