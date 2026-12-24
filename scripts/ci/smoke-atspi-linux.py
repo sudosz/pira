@@ -733,9 +733,16 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         finally:
             marker.unlink()
         click(wait(lambda: nav_button("Refresh from start"), "recover after change"))
-        wait(lambda: find(first_page), "fresh page after directory changed")
+        # The stale page label deliberately remains visible during refresh.
+        # Wait for the new stream and enabled navigation, not the old count.
+        wait_live(lambda: here(big) and find(first_page) and nav_button("Refresh")
+                  and nav_button("Up") and find("Next page")
+                  and not status("Reading folder…")
+                  and not status("Could not read the next page. Refresh from start to reload this folder."),
+                  "fresh usable page after directory changed")
         send_key("alt+Up")
-        wait(lambda: find("7 of 7 entries"), "return to selected root")
+        wait_live(lambda: here(fixture) and find("7 of 7 entries") and not nav_button("Up"),
+                  "return to selected root")
         print("Live Files pagination: exact 256+1 entries, no next on final page, directory change rejected, refresh recovery.")
         back = "Back to indexed files" if live_browse_indexed else "Back to Files"
         click(wait(lambda: find(back), "return to the Files view"))

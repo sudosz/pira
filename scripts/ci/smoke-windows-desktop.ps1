@@ -54,13 +54,40 @@ function Find-Button([System.Windows.Automation.AutomationElement] $Window, [str
     $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
 }
 function Wait-Button([System.Windows.Automation.AutomationElement] $Window, [string] $Name) {
-    $end = [DateTime]::UtcNow.AddSeconds(8)
+    $end = [DateTime]::UtcNow.AddSeconds(12)
     do {
         if ($process.HasExited) { throw 'Pira exited during native Windows UI probe.' }
-        $found = Find-Button $Window $Name
-        if ($found) { return $found }
+        # Reacquire the exact process window after AccessKit provider updates.
+        # Never search the desktop or a different process for a matching name.
+        $process.Refresh()
+        $currentHandle = $process.MainWindowHandle
+        if ($currentHandle -ne [IntPtr]::Zero) {
+            try {
+                $current = [System.Windows.Automation.AutomationElement]::FromHandle($currentHandle)
+                if ($current.Current.ProcessId -ne $process.Id) { throw 'Unexpected UIA process.' }
+                $found = Find-Button $current $Name
+                if ($found) { return $found }
+            } catch [System.Windows.Automation.ElementNotAvailableException] {
+                # The native provider is rebuilding; retry the same process.
+            }
+        }
         Start-Sleep -Milliseconds 100
     } while ([DateTime]::UtcNow -lt $end)
+    try {
+        $windowRect = $current.Current.BoundingRectangle
+        Write-Output "UIA diagnostic window size: $($windowRect.Width)x$($windowRect.Height)"
+        $nodes = $current.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        # Print known workspace controls only, never installed program names.
+        $known = @('Workspace sections','Overview','Files','Cleanup','Duplicates','Compare','Health','Space history','Catalog','Backups','Remote','Organizer','Tools','Open command palette (Ctrl+K)','List installed programs','Refresh app list','Sort by MODIFIED: not sorted')
+        foreach ($node in $nodes) {
+            if ($known -ccontains $node.Current.Name) {
+                Write-Output "UIA diagnostic control: $($node.Current.Name) | $($node.Current.ControlType.ProgrammaticName) | offscreen=$($node.Current.IsOffscreen)"
+            }
+        }
+    } catch {
+        Write-Output 'UIA diagnostic tree was unavailable.'
+    }
     throw "Named native Windows UI control was not found: $Name"
 }
 try {
@@ -136,6 +163,17 @@ try {
     if ($handle -eq [IntPtr]::Zero) { throw 'Full Windows workspace did not map.' }
     $window = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
     if ($window.Current.ProcessId -ne $process.Id) { throw 'Unexpected workspace process.' }
+    # The Tools probe is about app inventory; on a small hosted desktop the
+    # scrollable sidebar may initially clip Tools. Use the native window's
+    # standard maximize facility if needed (never touch another window).
+    if (!(Find-Button $window 'Tools')) {
+        $windowPattern = $null
+        if ($window.TryGetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern, [ref]$windowPattern) -and
+            $windowPattern.Current.CanMaximize) {
+            $windowPattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Maximized)
+            Write-Output 'Workspace resized through native UIA WindowPattern to reach the sidebar.'
+        }
+    }
     Invoke-Button $window 'Tools'
     $null = Wait-Button $window 'List installed programs'
     if ((Find-AppsCount $window) -ne -1 -or (Find-Button $window 'Refresh app list')) {
