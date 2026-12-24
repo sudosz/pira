@@ -597,6 +597,53 @@ fn cli_compare_reports_metadata_without_touching_either_folder() {
     ]);
     assert!(!failed_summary.status.success());
     assert!(failed_summary.stdout.is_empty());
+
+    fs::create_dir(left.join("cache")).unwrap();
+    fs::write(left.join("cache/hidden"), "skip").unwrap();
+    fs::write(right.join("cache"), "opposite type").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("right.txt", right.join("link")).unwrap();
+    let scoped = json(run(&[
+        "compare",
+        path(&left),
+        path(&right),
+        "--exclude",
+        "cache",
+        "--scope-report",
+    ]));
+    assert_eq!(scoped["summary"], summary);
+    assert_eq!(scoped["scope"]["requested_exclusions"], 1);
+    assert_eq!(scoped["scope"]["first"]["excluded_directories"], 1);
+    assert_eq!(scoped["scope"]["first"]["excluded_file_paths"], 0);
+    assert_eq!(scoped["scope"]["second"]["excluded_directories"], 0);
+    assert_eq!(scoped["scope"]["second"]["excluded_file_paths"], 1);
+    #[cfg(unix)]
+    assert_eq!(scoped["scope"]["second"]["skipped_links"], 1);
+    assert_eq!(scoped["regular_files_only"], true);
+    assert_eq!(scoped["cross_filesystems"], false);
+    assert_eq!(scoped["content_verified"], false);
+    assert!(!scoped.to_string().contains("hidden"));
+    assert!(!scoped.to_string().contains("right.txt"));
+    let scoped_rows = json(run(&[
+        "compare",
+        path(&left),
+        path(&right),
+        "--exclude",
+        "cache",
+    ]));
+    assert_eq!(scoped_rows, report);
+    assert_eq!(fs::read(left.join("cache/hidden")).unwrap(), b"skip");
+    assert_eq!(fs::read(right.join("cache")).unwrap(), b"opposite type");
+    let bad = run(&[
+        "compare",
+        path(&left),
+        path(&right),
+        "--exclude",
+        "../outside",
+        "--scope-report",
+    ]);
+    assert!(!bad.status.success());
+    assert!(bad.stdout.is_empty());
 }
 
 #[test]

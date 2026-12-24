@@ -355,6 +355,12 @@ enum Command {
         /// Return logical-byte totals and counts by comparison status, without paths.
         #[arg(long)]
         summary: bool,
+        /// Exclude this exact root-relative file or directory on both sides (repeatable).
+        #[arg(long = "exclude")]
+        exclusions: Vec<PathBuf>,
+        /// Return a path-free summary with scope and excluded-item counts.
+        #[arg(long, conflicts_with = "summary")]
+        scope_report: bool,
     },
     /// Preview or copy missing top-level local files (Linux only).
     Sync {
@@ -1221,12 +1227,26 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             left,
             right,
             summary,
+            exclusions,
+            scope_report,
         } => {
-            if summary {
-                let report = compare::report(&left, &right, &cancel)?;
-                serde_json::to_value(report.summary)?
-            } else {
+            if !summary && !scope_report && exclusions.is_empty() {
                 serde_json::to_value(compare::compare(&left, &right, &cancel)?)?
+            } else {
+                let report = compare::report_with_exclusions(&left, &right, &exclusions, &cancel)?;
+                if scope_report {
+                    serde_json::json!({
+                        "summary": report.summary,
+                        "scope": report.scope,
+                        "regular_files_only": true,
+                        "cross_filesystems": false,
+                        "content_verified": false
+                    })
+                } else if summary {
+                    serde_json::to_value(report.summary)?
+                } else {
+                    serde_json::to_value(report.entries)?
+                }
             }
         }
         Command::Sync {

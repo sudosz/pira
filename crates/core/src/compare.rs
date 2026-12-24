@@ -2,9 +2,9 @@
 use crate::scan::{self, ScanOptions};
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -57,10 +57,28 @@ pub struct Summary {
     pub same_size_unverified: GroupSummary,
 }
 
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct SideScope {
+    pub skipped_links: u64,
+    pub excluded_directories: u64,
+    pub excluded_file_paths: u64,
+}
+
+/// Scope of the metadata result, not a claim that every filesystem object
+/// was compared. Nested filesystems are not traversed; empty directories
+/// and special files do not appear in the comparison.
+#[derive(Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Scope {
+    pub requested_exclusions: usize,
+    pub first: SideScope,
+    pub second: SideScope,
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub entries: Vec<Entry>,
     pub summary: Summary,
+    pub scope: Scope,
 }
 
 pub fn summarize(entries: &[Entry], cancel: &AtomicBool) -> io::Result<Summary> {
@@ -84,32 +102,114 @@ pub fn summarize(entries: &[Entry], cancel: &AtomicBool) -> io::Result<Summary> 
 
 /// Produce one immutable result for the desktop without rescanning or reading bytes.
 pub fn report(left: &Path, right: &Path, cancel: &AtomicBool) -> io::Result<Report> {
-    let entries = compare(left, right, cancel)?;
+    report_with_exclusions(left, right, &[], cancel)
+}
+
+/// Symmetric exact root-relative path exclusions, no globbing or link traversal.
+/// A path that is a directory on either side is pruned before its contents are
+/// visited; a file at that exact path on the other side is also excluded.
+pub fn report_with_exclusions(
+    left: &Path,
+    right: &Path,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> io::Result<Report> {
+    let (entries, scope) = compare_scoped(left, right, exclusions, cancel)?;
     let summary = summarize(&entries, cancel)?;
-    Ok(Report { entries, summary })
+    Ok(Report {
+        entries,
+        summary,
+        scope,
+    })
 }
 
 pub fn compare(left: &Path, right: &Path, cancel: &AtomicBool) -> io::Result<Vec<Entry>> {
-    let options = ScanOptions::default();
+    compare_scoped(left, right, &[], cancel).map(|(entries, _)| entries)
+}
+
+fn normalized_exclusions(exclusions: &[PathBuf]) -> io::Result<BTreeSet<PathBuf>> {
+    if exclusions.len() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "at most 64 exact comparison exclusions are supported",
+        ));
+    }
+    exclusions
+        .iter()
+        .map(|path| {
+            let mut normalized = PathBuf::new();
+            for component in path.components() {
+                let Component::Normal(name) = component else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "comparison exclusions must be nonempty relative paths inside both roots",
+                    ));
+                };
+                normalized.push(name);
+            }
+            if normalized.as_os_str().is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the comparison root cannot be excluded",
+                ));
+            }
+            Ok(normalized)
+        })
+        .collect()
+}
+
+fn compare_scoped(
+    left: &Path,
+    right: &Path,
+    exclusions: &[PathBuf],
+    cancel: &AtomicBool,
+) -> io::Result<(Vec<Entry>, Scope)> {
     check_cancelled(cancel)?;
+    let ignored = normalized_exclusions(exclusions)?;
+    let options = ScanOptions {
+        exclude_directories: ignored.iter().cloned().collect(),
+        ..ScanOptions::default()
+    };
     let a = scan::scan(left, &options, cancel)?;
     require_complete(&a, cancel)?;
     let b = scan::scan(right, &options, cancel)?;
     require_complete(&b, cancel)?;
+    let mut scope = Scope {
+        requested_exclusions: ignored.len(),
+        first: SideScope {
+            skipped_links: a.skipped_links,
+            excluded_directories: a.excluded_directories,
+            excluded_file_paths: 0,
+        },
+        second: SideScope {
+            skipped_links: b.skipped_links,
+            excluded_directories: b.excluded_directories,
+            excluded_file_paths: 0,
+        },
+    };
     let mut map = BTreeMap::<PathBuf, (Option<u64>, Option<u64>)>::new();
     for e in a.files {
         check_cancelled(cancel)?;
         if let Ok(p) = e.path.strip_prefix(&a.root) {
-            map.entry(p.to_path_buf()).or_default().0 = Some(e.bytes);
+            if ignored.contains(p) {
+                scope.first.excluded_file_paths += 1;
+            } else {
+                map.entry(p.to_path_buf()).or_default().0 = Some(e.bytes);
+            }
         }
     }
     for e in b.files {
         check_cancelled(cancel)?;
         if let Ok(p) = e.path.strip_prefix(&b.root) {
-            map.entry(p.to_path_buf()).or_default().1 = Some(e.bytes);
+            if ignored.contains(p) {
+                scope.second.excluded_file_paths += 1;
+            } else {
+                map.entry(p.to_path_buf()).or_default().1 = Some(e.bytes);
+            }
         }
     }
-    map.into_iter()
+    let entries = map
+        .into_iter()
         .map(|(relative_path, (left_bytes, right_bytes))| {
             check_cancelled(cancel)?;
             let difference = match (left_bytes, right_bytes) {
@@ -125,7 +225,8 @@ pub fn compare(left: &Path, right: &Path, cancel: &AtomicBool) -> io::Result<Vec
                 difference,
             })
         })
-        .collect()
+        .collect::<io::Result<Vec<_>>>()?;
+    Ok((entries, scope))
 }
 
 fn check_cancelled(cancel: &AtomicBool) -> io::Result<()> {
@@ -224,6 +325,72 @@ mod tests {
                 .kind(),
             io::ErrorKind::Interrupted
         );
+    }
+
+    #[test]
+    fn exact_symmetric_exclusions_prune_directories_and_counterpart_files() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        std::fs::create_dir(first.path().join("ignored")).unwrap();
+        std::fs::write(first.path().join("ignored/child"), b"not compared").unwrap();
+        std::fs::write(second.path().join("ignored"), b"opposite type").unwrap();
+        for root in [first.path(), second.path()] {
+            std::fs::write(root.join("keep"), b"a").unwrap();
+            std::fs::write(root.join("ignored-neighbor"), b"b").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("keep", second.path().join("link")).unwrap();
+        let exclusions = ["ignored".into(), "ignored".into(), "not-present".into()];
+        let result = report_with_exclusions(
+            first.path(),
+            second.path(),
+            &exclusions,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(
+            result
+                .entries
+                .iter()
+                .map(|e| e.relative_path.as_path())
+                .collect::<Vec<_>>(),
+            vec![Path::new("ignored-neighbor"), Path::new("keep")]
+        );
+        assert_eq!(result.scope.requested_exclusions, 2);
+        assert_eq!(result.scope.first.excluded_directories, 1);
+        assert_eq!(result.scope.first.excluded_file_paths, 0);
+        assert_eq!(result.scope.second.excluded_directories, 0);
+        assert_eq!(result.scope.second.excluded_file_paths, 1);
+        #[cfg(unix)]
+        assert_eq!(result.scope.second.skipped_links, 1);
+        assert_eq!(result.summary.same_size_unverified.paths, 2);
+        assert_eq!(
+            std::fs::read(first.path().join("ignored/child")).unwrap(),
+            b"not compared"
+        );
+        assert_eq!(
+            std::fs::read(second.path().join("ignored")).unwrap(),
+            b"opposite type"
+        );
+        for invalid in [
+            PathBuf::new(),
+            ".".into(),
+            "../outside".into(),
+            first.path().into(),
+        ] {
+            assert_eq!(
+                report_with_exclusions(
+                    first.path(),
+                    second.path(),
+                    &[invalid],
+                    &AtomicBool::new(false)
+                )
+                .unwrap_err()
+                .kind(),
+                io::ErrorKind::InvalidInput
+            );
+        }
+        assert!(normalized_exclusions(&vec!["ignored".into(); 65]).is_err());
     }
 
     #[test]
