@@ -490,7 +490,7 @@ fn walk_bounded(
     observe(ScanProgress::observed(&result, files, true));
     result
         .files
-        .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+        .sort_unstable_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
     Ok((result, files))
 }
 fn record_error(
@@ -532,6 +532,32 @@ fn record_error(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn full_scan_sorts_by_size_descending_then_exact_path() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, contents) in [
+            ("z-large", "12345"),
+            ("z-small", "abc"),
+            ("a-small", "xyz"),
+            ("a-empty", ""),
+        ] {
+            std::fs::write(root.path().join(name), contents).unwrap();
+        }
+        let inventory = scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let names: Vec<_> = inventory
+            .files
+            .iter()
+            .map(|entry| entry.path.file_name().unwrap().to_str().unwrap())
+            .collect();
+        assert_eq!(names, ["z-large", "a-small", "z-small", "a-empty"]);
+        assert_eq!(inventory.logical_bytes, 11);
+    }
 
     #[test]
     fn logical_only_summary_has_identical_totals_and_coverage_without_file_rows() {
