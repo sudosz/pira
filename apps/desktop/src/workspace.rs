@@ -81,6 +81,8 @@ impl Page {
                     "Review desktop apps and installed packages, and find optional tools."
                 } else if cfg!(windows) {
                     "Review installed-program registry metadata and find optional tools."
+                } else if cfg!(target_os = "macos") {
+                    "Review application folders and find optional tools."
                 } else {
                     "Find optional tools."
                 }
