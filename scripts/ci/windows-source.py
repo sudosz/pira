@@ -4,14 +4,13 @@ import argparse
 from pathlib import Path, PurePosixPath
 import re
 import stat
-import subprocess
 import sys
 import tarfile
 
-ROOT = Path(__file__).resolve().parents[2]
+from portable_review import inspect_source
+
 PREFIX = "pira-source"
 CONFIG = f"{PREFIX}/.cargo/config.toml"
-EXACT = {f"{PREFIX}/{name}": name for name in ("Cargo.lock", "LICENSE")}
 
 
 def require(condition, message):
@@ -63,22 +62,8 @@ def pack(tracked, source, output):
 
 def verify(path, commit):
     require(bool(re.fullmatch(r"[a-f0-9]{40}", commit)), "Expected a full commit SHA")
-    found = set()
-    vendored = False
-    with tarfile.open(path, "r|gz") as archive:
-        for item in members(archive):
-            if item.name in EXACT or item.name == CONFIG:
-                require(item.isfile(), f"Not a regular source entry: {item.name}")
-                found.add(item.name)
-                with archive.extractfile(item) as content:
-                    data = content.read()
-                if item.name == CONFIG:
-                    require(b'directory = "vendor"' in data, "Missing offline Cargo vendor configuration")
-                else:
-                    from_git = subprocess.check_output(["git", "-C", ROOT, "show", f"{commit}:{EXACT[item.name]}"])
-                    require(data == from_git, f"Wrong corresponding source: {item.name}")
-            vendored |= bool(item.isfile() and re.fullmatch(rf"{PREFIX}/vendor/[^/]+/Cargo\.toml", item.name))
-    require(vendored and found == EXACT.keys() | {CONFIG}, "Missing locked or vendored Cargo source")
+    inspect_source(path, commit, exact_checkout=True)
+    print("Every tracked corresponding source blob and mode matched the exact Git commit.")
 
 
 def main():

@@ -66,6 +66,10 @@ jobs:
         run: python3 scripts/ci/test-verify-linux-upgrade.py
       - name: Check offline signed release verification
         run: python3 scripts/ci/test-verify-release.py
+      - name: Check portable artifact offline review
+        run: |
+          python3 scripts/ci/test-macos-release-review.py
+          python3 scripts/ci/test-windows-portable-review.py
       - name: Lint Actions workflows
         run: |
           archive="$RUNNER_TEMP/actionlint.tar.gz"

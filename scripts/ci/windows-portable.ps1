@@ -107,7 +107,7 @@ try {
         $gitTar = Join-Path $work 'git.tar'
         # Git archive can apply the host's checkout line endings even though
         # it reads a commit. Keep committed LF bytes in both Windows artifacts.
-        Invoke-Checked git @('-C', $root, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf',
+        Invoke-Checked git @('-C', $root, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-c', 'tar.umask=0022',
             'archive', '--format=tar', "--output=$gitTar", '--prefix=pira-source/', $Commit)
         Invoke-Checked tar @('-xf', $gitTar, '-C', $work)
         foreach ($gitPath in @($notices.Values) + @('Cargo.lock')) {

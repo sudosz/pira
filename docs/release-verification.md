@@ -104,3 +104,35 @@ inputs. The verification is independent of the native CLI/argument smoke test.
 `python3 scripts/ci/test-macos-release-review.py` exercises both architectures
 with synthetic headers and checks mismatches and input refusals without
 requiring macOS.
+
+
+## Review an unsigned Windows portable candidate offline
+
+On Linux or macOS, with Python 3.9+ and Git, inspect a local Windows x64
+debug rehearsal bundle containing `Pira-Windows-x64-debug.zip`,
+`Pira-Source.tar.gz`, `BUILD-INFO.json` and `SHA256SUMS`. Select the exact
+trusted build commit and obtain an independently approved SHA-256 of
+**SHA256SUMS itself**. The selected commit must be available in the local Git
+object database; the verifier need not be checked out on that earlier revision.
+
+```bash
+python3 scripts/ci/windows-portable-review.py "$bundle" "$commit" \
+  --inventory-sha256 "$approved_inventory_sha256"
+```
+
+The reviewer copies only the three named files from non-link, regular inputs
+into a private temporary directory, verifies their exact pinned hashes,
+bounds the ZIP directory and member expansion, checks the AMD64 PE32+
+headers and verifies each member’s CRC as it streams. Bundle filenames,
+metadata and notices must match the selected revision. Every tracked source
+blob and Git permission mode is checked against that commit, with bounded
+vendored-source expansion. No archive is extracted to runnable files and
+nothing is executed or installed.
+
+The Windows producer pins Git’s archive umask to 0022. Previously produced
+debug source archives can have group-writable file modes; this review rejects
+them even when content matches. Rebuild rather than modifying historical
+artifacts. The native Windows consumer also checks the full tracked source,
+not only the license and lockfile. Review does not prove Authenticode,
+reproducibility, runtime compatibility or permission to publish; the native
+CI smoke and future signing workflow remain separate gates.
