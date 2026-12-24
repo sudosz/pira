@@ -168,6 +168,7 @@ def drive(binary, stage):
             assert all(not os.access(path, os.R_OK) for path in blocked_paths), "App changed fixture permissions"
             for path in blocked_paths:
                 path.chmod(0o700)  # fixture-only, to prove stale scan issues clear
+            (root / "empty.txt").touch()  # synthetic zero-byte file; no storage allocation
             click("Rescan")
             wait(lambda: find("Scan complete"), "complete rescan")
             wait(lambda: not button("Folder scan details: Partial scan"), "clear stale partial status")
@@ -175,6 +176,22 @@ def drive(binary, stage):
             assert (root/"small/file").read_bytes() == b"a"*248
             assert (root/"large/file").read_bytes() == b"b"*752
             print("Native scan coverage: five grouped permission issues, 24.8/75.2% indexed shares, exact full path and path-free aggregate clipboard, group collapse/reopen, no permission changes, rescan clears stale issues.")
+            wait(lambda: button("View Empty files · 1 indexed file · 0 B"), "zero-byte band")
+            wait(lambda: button("View 1 B–<1 MiB · 2 indexed files · 1000 B"), "small-file band")
+            click("View Empty files · 1 indexed file")
+            wait(lambda: button("Clear size filter: Empty files"), "active size filter")
+            wait(lambda: find("1 of 3 files"), "exact filtered count")
+            wait(lambda: button("Select empty.txt"), "empty result")
+            assert not button("Select small/file") and not button("Select large/file"), "unfiltered rows leaked"
+            capture("size-filter.png")
+            wait(lambda: focused("Clear size filter:"), "focus on clear filter")
+            run("xdotool", "key", "Return")
+            wait(lambda: not button("Clear size filter:"), "keyboard clears size filter")
+            wait(lambda: any((n.get_name() or "") == "3 files" for n in tree(appnode())), "all three indexed files restored")
+            assert (root / "empty.txt").stat().st_size == 0
+            assert (root/"small/file").read_bytes() == b"a"*248
+            assert (root/"large/file").read_bytes() == b"b"*752
+            print("Native size distribution: true zero-byte and small-file counts, single click, exact filtered result, keyboard clear, unchanged fixtures.")
         except BaseException:
             log.seek(0)
             print(log.read()[-3000:], file=sys.stderr)
