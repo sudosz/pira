@@ -1,6 +1,6 @@
 use super::{Palette, heading, label, panel, sidebar_icon};
 use crate::{
-    storage_purpose::{PurposeState, role_name, share_label},
+    storage_purpose::{PurposeState, ScopeOrigin, role_name, share_label},
     typography,
 };
 use gpui::{Div, FontWeight, Role, div, prelude::*, px, relative, rgb};
@@ -168,6 +168,23 @@ pub(super) fn render(state: Option<&PurposeState>, p: Palette, compact: bool) ->
             "Other includes protected or unclassified files. Sizes are logical, not necessarily reclaimable.",
             p.dim,
         ));
+    match summary.origin {
+        ScopeOrigin::NativeProfile => {}
+        #[cfg(target_os = "linux")]
+        ScopeOrigin::AccountHomeDefaults => {
+            block = block.child(label(
+                "Account-home default locations used for analysis; isolated app profile unchanged.",
+                p.dim,
+            ));
+        }
+        #[cfg(target_os = "linux")]
+        ScopeOrigin::AccountHomeUnavailable => {
+            block = block.child(label(
+                "Account-home locations unavailable. No user locations were guessed.",
+                p.dim,
+            ));
+        }
+    }
     if summary.unsupported > 0 {
         block = block.child(label(
             "Locations without matching native anchors or indexed evidence are omitted, not measured as zero.",

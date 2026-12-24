@@ -26,18 +26,20 @@ pub enum StorageRole {
     AppDataLocation,
     CacheLocation,
     DeveloperArtifact,
+    DeveloperDataLocation,
     PersonalFiles,
     Other,
 }
 
 impl StorageRole {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Trash,
         Self::SystemLocation,
         Self::AppLocation,
         Self::AppDataLocation,
         Self::CacheLocation,
         Self::DeveloperArtifact,
+        Self::DeveloperDataLocation,
         Self::PersonalFiles,
         Self::Other,
     ];
@@ -279,7 +281,8 @@ fn classify_role(file: &Path, scope: &RoleScope, candidate: Option<CandidateKind
     if let Some(
         role @ (StorageRole::SystemLocation
         | StorageRole::AppLocation
-        | StorageRole::AppDataLocation),
+        | StorageRole::AppDataLocation
+        | StorageRole::DeveloperDataLocation),
     ) = location
     {
         return RoleHint::location(role);
@@ -537,6 +540,36 @@ mod tests {
                 .saturating_add(summary.total(*role).logical_bytes)),
             scan.logical_bytes
         );
+    }
+
+    #[test]
+    fn developer_tool_locations_are_not_the_same_as_artifact_candidates() {
+        use StorageRole::*;
+        let root = fixture_root();
+        let scope = RoleScope::new(vec![
+            anchor(&root, "home/.rustup", DeveloperDataLocation),
+            anchor(&root, "home/.nvm", DeveloperDataLocation),
+        ])
+        .unwrap();
+        let scan = synthetic(
+            &root,
+            &[
+                ("home/.rustup/toolchains/rustc", 20),
+                ("home/.nvm/versions/node/node", 30),
+                ("home/.rustup-other/unrelated", 7),
+                ("home/.nvm/.git/config", 5),
+            ],
+        );
+        let scan_before = serde_json::to_vec(&scan).unwrap();
+        let plan_before = serde_json::to_vec(&plan::propose(&scan)).unwrap();
+        let (summary, cleanup) = role_summary_and_plan(&scan, &scope).unwrap();
+        partition(&summary, &scan);
+        assert_eq!(summary.total(DeveloperDataLocation).logical_bytes, 50);
+        assert_eq!(summary.total(DeveloperArtifact).logical_bytes, 0);
+        assert_eq!(summary.hints[2].evidence, Evidence::NoEvidence);
+        assert_eq!(summary.hints[3].evidence, Evidence::ProtectedScope);
+        assert_eq!(serde_json::to_vec(&cleanup).unwrap(), plan_before);
+        assert_eq!(serde_json::to_vec(&scan).unwrap(), scan_before);
     }
 
     #[test]
@@ -827,6 +860,7 @@ mod tests {
             StorageRole::AppLocation,
             StorageRole::AppDataLocation,
             StorageRole::CacheLocation,
+            StorageRole::DeveloperDataLocation,
             StorageRole::SystemLocation,
             StorageRole::PersonalFiles,
         ] {

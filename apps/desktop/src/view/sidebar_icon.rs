@@ -262,6 +262,11 @@ pub(super) fn purpose(role: pira_core::storage_roles::StorageRole, color: u32) -
                     line(&mut pen, &[(11., 4.), (14.5, 8.), (11., 12.)]);
                     line(&mut pen, &[(9.5, 2.75), (6.5, 13.25)]);
                 }
+                DeveloperDataLocation => {
+                    rectangle(&mut pen, 2., 3., 12., 10.);
+                    line(&mut pen, &[(5., 6.), (7., 8.), (5., 10.)]);
+                    line(&mut pen, &[(9., 10.), (11., 10.)]);
+                }
                 PersonalFiles => {
                     line(
                         &mut pen,

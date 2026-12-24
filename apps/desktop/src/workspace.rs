@@ -1217,13 +1217,18 @@ impl Workspace {
                 let (purpose, p) = if s.cancelled || cancel.load(Ordering::Relaxed) {
                     (PurposeState::Stopped, None)
                 } else {
-                    match pira_core::storage_roles::role_summary_and_plan(&s, &native_scope()) {
+                    let (scope, origin) = native_scope();
+                    match pira_core::storage_roles::role_summary_and_plan(&s, &scope) {
                         Ok((summary, cleanup_plan)) => {
                             let ready = prepare_cleanup(&s, &cancel, |_| {
                                 crate::cleanup_review::CleanupReview::new(cleanup_plan)
                             });
                             let state = if ready.is_some() {
-                                PurposeState::Ready(summary.into())
+                                PurposeState::Ready(
+                                    crate::storage_purpose::PurposeSummary::from_summary(
+                                        summary, origin,
+                                    ),
+                                )
                             } else {
                                 PurposeState::Stopped
                             };
