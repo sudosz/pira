@@ -1,5 +1,5 @@
 //! Explicit Windows installed-program registry metadata, not an uninstaller.
-use super::{Palette, action, heading, label, panel};
+use super::{Palette, action, heading, label, named_action, panel};
 use crate::workspace::{Page, Workspace};
 use gpui::{AppContext, Context, Div, Role, div, prelude::*, px, rgb, uniform_list};
 use pira_core::{
@@ -76,14 +76,28 @@ fn source_status(status: SourceStatus) -> &'static str {
 
 pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) -> Div {
     let state = &this.app_inventory;
+    let owner = cx.weak_entity();
+    let query_label = if state.result.is_some() {
+        "Refresh app list"
+    } else {
+        "List installed programs"
+    };
     let card = panel(p)
         .child(heading("Apps", p))
         .child(label("Read installed-program registry metadata for your account and machine. No elevation, app launches, file scans or changes.", p.muted))
-        .when(state.cancel.is_none(), |card| card.child(div().flex().flex_wrap().gap_2().child(action(
-            "apps-query",
-            if state.result.is_some() { "Refresh app list" } else { "List installed programs" },
+        .when(state.cancel.is_none(), |card| card.child(div().flex().flex_wrap().gap_2().child(named_action(
+            "apps-query", query_label, query_label,
             p, state.result.is_none(), |this, _, _, cx| this.query_apps(cx), cx,
-        ))))
+        ).on_a11y_action(gpui::AccessibleAction::Click, move |_, _, app| {
+            let _ = owner.update(app, |this, cx| this.query_apps(cx));
+        }).on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+            if event.keystroke.modifiers.number_of_modifiers() == 0
+                && matches!(event.keystroke.key.as_str(), "enter" | "space")
+            {
+                this.query_apps(cx);
+                cx.stop_propagation();
+            }
+        })))))
         .when(state.cancel.is_some(), |card| card
             .child(status("Reading program metadata…", p))
             .child(div().flex().flex_wrap().gap_2().child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {

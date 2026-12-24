@@ -141,13 +141,22 @@ function Invoke-Button([System.Windows.Automation.AutomationElement] $Window, [s
 function Find-AppsCount([System.Windows.Automation.AutomationElement] $Window) {
     # The program view virtualizes rows. Inspect accessibility names only
     # inside the exact process window and do not emit individual program data.
-    $nodes = $Window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    if ($nodes.Count -gt 2048) { throw 'Unexpectedly large Windows UI tree.' }
-    foreach ($node in $nodes) {
-        if ($node.Current.Name -match '^([0-9]+) observed program records \u00B7 ([0-9]+) skipped$') {
-            return [int]$Matches[1]
+    $process.Refresh()
+    $handle = $process.MainWindowHandle
+    if ($handle -eq [IntPtr]::Zero) { return -1 }
+    try {
+        $current = [System.Windows.Automation.AutomationElement]::FromHandle($handle)
+        if ($current.Current.ProcessId -ne $process.Id) { throw 'Unexpected Apps UIA process.' }
+        $nodes = $current.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        if ($nodes.Count -gt 2048) { throw 'Unexpectedly large Windows UI tree.' }
+        foreach ($node in $nodes) {
+            if ($node.Current.Name -match '^([0-9]+) observed program records \u00B7 ([0-9]+) skipped$') {
+                return [int]$Matches[1]
+            }
         }
+    } catch [System.Windows.Automation.ElementNotAvailableException] {
+        # Rebuilt AccessKit tree; caller retries the exact process.
     }
     return -1
 }
@@ -187,7 +196,27 @@ try {
         if ($count -ge 0) { break }
         Start-Sleep -Milliseconds 150
     } while ([DateTime]::UtcNow -lt $deadline)
-    if ($count -le 0) { throw 'Positive installed program count was not exposed by native UI.' }
+    if ($count -le 0) {
+        try {
+            $process.Refresh()
+            $current = [System.Windows.Automation.AutomationElement]::FromHandle($process.MainWindowHandle)
+            if ($current.Current.ProcessId -ne $process.Id) { throw 'Unexpected Apps diagnostic process.' }
+            $nodes = $current.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+            if ($nodes.Count -le 2048) {
+                $known = @('List installed programs','Refresh app list','Stop reading apps',
+                    'Reading program metadata','Could not finish reading program metadata. Try again.',
+                    'No named program records were observed. Check the source status below.')
+                foreach ($node in $nodes) {
+                    $name = $node.Current.Name
+                    if ($known -ccontains $name -or $name -match '^Reading program metadata.?$') {
+                        Write-Output "Apps UIA diagnostic: $name | $($node.Current.ControlType.ProgrammaticName) | offscreen=$($node.Current.IsOffscreen)"
+                    }
+                }
+            }
+        } catch { Write-Output 'Apps UIA diagnostic unavailable.' }
+        throw "Positive installed program count was not exposed by native UI (observed count: $count)."
+    }
     $null = Wait-Button $window 'Refresh app list'
     Invoke-Button $window 'Overview'
     Invoke-Button $window 'Tools'
