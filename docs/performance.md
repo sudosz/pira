@@ -308,3 +308,28 @@ On an x86-64 Linux Xeon Platinum 8488C host (Rust 1.100.1, candidate
 [All 28 paired observations](benchmarks/indexed-path-match-200k.json).
 Separate passes varied substantially; do not treat these observations as a
 CI threshold, a desktop latency guarantee, or a Windows/macOS result.
+
+
+## Responsiveness and platform-specific scan research
+
+Measure scan throughput separately from interaction latency: time to first
+activity, time to first usable result, cancellation response, frame intervals,
+and peak memory at the same inventory size. Directory reads and CPU-heavy
+index preparation must remain off the UI thread. Do not animate typing,
+scrolling, hover, or immediate selection; short decorative feedback is useful
+when an overlay or verified operation result appears. These choices follow
+the interaction principles described in [Arke's design notes](https://github.com/Koimsurai/Arke/blob/main/docs/design.md)
+and its [keyboard guide](https://github.com/Koimsurai/Arke/blob/main/docs/keyboard.md).
+
+Windows NTFS offers a different optimization opportunity: [WinRust rs-du](https://github.com/HuhDept/WinRust/blob/main/plugins/rs-du/README.md)
+reports direct MFT inventory access and parent aggregation. That is not a
+portable directory walk, and its documented raw MFT access requires elevated
+permissions. Its benchmark is an upstream report, not a Pira result.
+Sparse/compressed streams, reparse points, hard links, alternate data streams,
+access boundaries and file changes complicate accounting; see the upstream
+[sparse/compressed size issue](https://github.com/HuhDept/WinRust/issues/1570).
+A future optional, read-only Windows fast path must prove equal coverage and
+size semantics on disposable NTFS fixtures, with a normal unprivileged walk
+as fallback. Linux/macOS retain their native, permission-respecting walk;
+no service installation, drive setting changes or whole-app elevation are
+implied. No such MFT speed claim is made for this alpha.

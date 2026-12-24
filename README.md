@@ -38,7 +38,7 @@ cd pira
 cargo run --locked -p pira-desktop
 ```
 
-The first build may download dependencies and compiles the desktop; it is not an installer. Choose **Try sample** to explore without scanning your files, or **Scan a folder** to inspect a location you choose. Start with a small folder. Press **Ctrl+K** (**⌘K** on Mac) to jump to a section.
+The first build may download dependencies and compiles the desktop; it is not an installer. Choose **Try sample** to explore without scanning your files, or **Scan a folder** to inspect a location you choose. Follow live scan activity and real counts. Start with a small folder. Press **Ctrl+F** (**⌘F** on Mac) in Files to search the index, or **Ctrl+K** (**⌘K** on Mac) to jump to a section.
 
 Prefer the command line? From the same checkout, run a read-only scan:
 
