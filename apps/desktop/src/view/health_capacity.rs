@@ -69,7 +69,7 @@ fn inode_summary(sample: &Capacity, p: Palette) -> Div {
     let mut row = div().flex().flex_col().gap_1().child(
         label("File entries (inodes)", p.text)
             .id("inode-heading")
-            .role(Role::Label)
+            .role(Role::Status)
             .aria_label("File entries (inodes)")
             .font_weight(FontWeight::SEMIBOLD),
     );
@@ -93,10 +93,13 @@ fn inode_summary(sample: &Capacity, p: Palette) -> Div {
             .font_features(typography::tabular()),
     );
     if inodes.available == 0 {
-        row.child(label(
-            "No entries reported available. New files may fail even when bytes are free.",
-            p.text,
-        ))
+        let warning = "No entries reported available. New files may fail even when bytes are free.";
+        row.child(
+            label(warning, p.text)
+                .id("inode-exhausted")
+                .role(Role::Status)
+                .aria_label(warning),
+        )
     } else {
         row.child(label(
             "Filesystem-wide accounting; this is not a folder file count.",
