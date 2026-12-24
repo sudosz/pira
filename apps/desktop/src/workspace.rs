@@ -235,10 +235,39 @@ pub fn catalog_clipboard_path(root: &Path, relative: &str) -> Option<String> {
     root.join(candidate).into_os_string().into_string().ok()
 }
 
+/// Actual worker stages, not an estimated completion percentage.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum ScanStage {
+    #[default]
+    Reading,
+    PreparingInventory,
+    Analyzing,
+    BuildingFolders,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ScanActivitySnapshot {
+    pub progress: ScanProgress,
+    pub stage: ScanStage,
+}
+
+impl ScanActivitySnapshot {
+    fn observe(progress: ScanProgress) -> Self {
+        Self {
+            progress,
+            stage: if progress.walk_finished {
+                ScanStage::PreparingInventory
+            } else {
+                ScanStage::Reading
+            },
+        }
+    }
+}
+
 pub struct ScanActivity {
     /// Last displayed worker snapshot; sampled independently of render frames.
-    pub progress: ScanProgress,
-    latest: Arc<Mutex<ScanProgress>>,
+    pub snapshot: ScanActivitySnapshot,
+    latest: Arc<Mutex<ScanActivitySnapshot>>,
 }
 
 pub struct Workspace {
@@ -1122,7 +1151,7 @@ impl Workspace {
         false
     }
 
-    fn sample_scan_activity(latest: Arc<Mutex<ScanProgress>>, cx: &mut Context<Self>) {
+    fn sample_scan_activity(latest: Arc<Mutex<ScanActivitySnapshot>>, cx: &mut Context<Self>) {
         let timer = cx
             .background_executor()
             .timer(std::time::Duration::from_millis(180));
@@ -1137,9 +1166,9 @@ impl Workspace {
                     return;
                 }
                 if let Ok(latest) = latest.try_lock()
-                    && active.progress != *latest
+                    && active.snapshot != *latest
                 {
-                    active.progress = *latest;
+                    active.snapshot = *latest;
                     cx.notify();
                 }
                 Self::sample_scan_activity(latest, cx);
@@ -1168,6 +1197,10 @@ impl Workspace {
         self.health_pending = false;
         self.health_generation = self.health_generation.wrapping_add(1);
         self.scan = None;
+        // The previous tall results view may have been scrolled far down.
+        // Show the new live activity from its beginning, not the old offset.
+        self.overview_scroll.set_offset(gpui::point(px(0.), px(0.)));
+        self.cleanup_scroll.set_offset(gpui::point(px(0.), px(0.)));
         self.storage_purpose = None;
         self.file_size_band = None;
         self.unclassified_filter = false;
@@ -1201,16 +1234,16 @@ impl Workspace {
         self.message = "Scanning selected location…".into();
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
-        let latest = Arc::new(Mutex::new(ScanProgress::default()));
+        let latest = Arc::new(Mutex::new(ScanActivitySnapshot::default()));
         self.scan_activity = Some(ScanActivity {
-            progress: ScanProgress::default(),
+            snapshot: ScanActivitySnapshot::default(),
             latest: Arc::clone(&latest),
         });
         Self::sample_scan_activity(Arc::clone(&latest), cx);
         let job = cx.background_spawn(async move {
             let observe = |progress| {
                 if let Ok(mut latest) = latest.lock() {
-                    *latest = progress;
+                    *latest = ScanActivitySnapshot::observe(progress);
                 }
             };
             #[cfg(target_os = "linux")]
@@ -1229,6 +1262,9 @@ impl Workspace {
                 let (purpose, p) = if s.cancelled || cancel.load(Ordering::Relaxed) {
                     (PurposeState::Stopped, None)
                 } else {
+                    if let Ok(mut latest) = latest.lock() {
+                        latest.stage = ScanStage::Analyzing;
+                    }
                     let (scope, origin) = native_scope();
                     match pira_core::storage_roles::role_summary_and_plan(&s, &scope) {
                         Ok((summary, cleanup_plan)) => {
@@ -1264,6 +1300,9 @@ impl Workspace {
                         }
                     }
                 };
+                if let Ok(mut latest) = latest.lock() {
+                    latest.stage = ScanStage::BuildingFolders;
+                }
                 let folders = Arc::new(Folders::from_scan(&s));
                 (Arc::new(s), p, folders, capture, purpose)
             })
@@ -2259,6 +2298,28 @@ pub fn run() {
 mod stopped_cleanup_tests {
     use super::*;
     use std::{cell::Cell, fs};
+
+    #[test]
+    fn scan_activity_observer_reports_actual_walk_boundary() {
+        let progress = ScanProgress {
+            files: 12,
+            directories: 3,
+            logical_bytes: 1234,
+            errors: 1,
+            walk_finished: false,
+        };
+        let reading = ScanActivitySnapshot::observe(progress);
+        assert_eq!(reading.stage, ScanStage::Reading);
+        assert_eq!(reading.progress, progress);
+        let finished = ScanProgress {
+            walk_finished: true,
+            ..progress
+        };
+        let preparing = ScanActivitySnapshot::observe(finished);
+        assert_eq!(preparing.stage, ScanStage::PreparingInventory);
+        assert_eq!(preparing.progress, finished);
+        assert_ne!(reading, preparing);
+    }
 
     #[test]
     fn stopped_inventory_is_kept_without_entering_the_cleanup_planner() {

@@ -4810,6 +4810,11 @@ impl Render for Workspace {
                 _ => false,
             };
         let scan_idle = self.cancel.is_none() && !self.picker_open;
+        // Keep one activity surface. Scan-dependent pages get the full live
+        // view instead of a blank/disabled placeholder; independent pages
+        // retain the compact footer while the worker continues.
+        let inline_scan_activity = self.scan_activity.is_some()
+            && scan_activity::inline_on_page(self.page, live_files, self.hold_panel_active());
         let mut body = div()
             .flex_1()
             .min_w_0()
@@ -5018,6 +5023,17 @@ impl Render for Workspace {
                 },
             );
         match self.page {
+            _ if inline_scan_activity => {
+                if let Some(scan) = self.scan_activity.as_ref() {
+                    body = body.child(scan_activity::render_content(
+                        self,
+                        scan.snapshot,
+                        viewport.width < px(990.),
+                        p,
+                        cx,
+                    ));
+                }
+            }
             Page::Overview => {
                 if let Some(s) = &self.scan {
                     let candidates = self
@@ -5883,9 +5899,14 @@ impl Render for Workspace {
                                 row.child(files_interactions::scrollbar(rail.clone(), p))
                             }),
                     )
-                    .when_some(self.scan_activity.as_ref(), |content, scan| {
-                        content.child(scan_activity::render(self, scan.progress, p, cx))
-                    })
+                    .when_some(
+                        self.scan_activity
+                            .as_ref()
+                            .filter(|_| !inline_scan_activity),
+                        |content, scan| {
+                            content.child(scan_activity::render(self, scan.snapshot, p, cx))
+                        },
+                    )
                     .child(
                         div()
                             .h(px(32.))
