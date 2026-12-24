@@ -860,6 +860,40 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                    if node.get_name() in ("Show full path", "Hide full path")]
         assert len(visible) == 1 and "ruff-fixture" in visible[0], "Unexpected Ruff hints"
         print("Cleanup Ruff: exact version/key and indexed markers, protected/lookalike paths absent, no file mutations.")
+        # Copy deliberately reports all groups, not the active Ruff filter,
+        # and excludes path names even though those are visible in the UI.
+        py_bytes = sum((fixture / folder / "__pycache__/module.cpython-312.pyc").stat().st_size
+                       for folder in ("نمونه-Alpha", "نمونه-Beta"))
+        vite_bytes = (fixture / "vite-fixture/node_modules/.vite/deps/chunk.js").stat().st_size
+        ruff_bytes = (fixture / "ruff-fixture/.ruff_cache/0.12.3/42").stat().st_size
+        click(wait(lambda: find("Copy cleanup summary without paths"), "path-free cleanup report"))
+        wait(lambda: find("Summary copied without paths."), "summary copy confirmation")
+
+        def summary_is_exact():
+            result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
+            if result.returncode != 0:
+                return False
+            lines = result.stdout.decode("utf-8").splitlines()
+            return (len(lines) == 11
+                    and lines[0] == "Pira cleanup suggestions (review only)"
+                    and lines[1] in ("Scan: complete within scanned scope",
+                                     "Scan: partial; unvisited files unknown")
+                    and re.fullmatch(r"Excluded folders: [0-9]+", lines[2])
+                    and lines[3:] == [
+                        "Desktop suggestions: 4",
+                        f"Candidate logical bytes: {py_bytes + vite_bytes + ruff_bytes}",
+                        "Cargo: 0 files, 0 logical bytes",
+                        f"CPython: 2 files, {py_bytes} logical bytes",
+                        "npm: 0 files, 0 logical bytes",
+                        f"Vite: 1 file, {vite_bytes} logical bytes",
+                        f"Ruff: 1 file, {ruff_bytes} logical bytes",
+                        "No files selected or removed by this review. Logical bytes are not guaranteed reclaimable space.",
+                    ])
+
+        wait(summary_is_exact, "all group totals and no paths in copied summary")
+        assert len([node for node in tree(app()) if node.get_name() in
+                    ("Show full path", "Hide full path")]) == 1, "Copy reset the active filter"
+        print("Cleanup summary: exact all-group counts/bytes, no path disclosure, active filter unchanged.")
         return
 
     def theme(mode):

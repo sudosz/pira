@@ -58,6 +58,7 @@ pub struct CleanupReview {
     pub selected: usize,
     pub shown_path: Option<usize>,
     pub copied_path: bool,
+    pub summary_copied: bool,
     pub path_epoch: u64,
     pub impact: Impact,
     instance: Arc<()>,
@@ -98,10 +99,60 @@ impl CleanupReview {
             selected: 0,
             shown_path: None,
             copied_path: false,
+            summary_copied: false,
             path_epoch: 0,
             impact: Impact::Idle,
             instance: Arc::new(()),
         }
+    }
+
+    /// A report of all desktop-visible groups, not the currently displayed
+    /// first 50 rows. It contains no root, file paths or arbitrary rule text.
+    pub fn shareable_summary(&self) -> String {
+        fn bytes(value: u64) -> String {
+            if value == u64::MAX {
+                format!("at least {value}")
+            } else {
+                value.to_string()
+            }
+        }
+
+        let mut report = format!(
+            "Pira cleanup suggestions (review only)\nScan: {}\nExcluded folders: {}\nDesktop suggestions: {}\nCandidate logical bytes: {}\n",
+            if self.plan.scan_complete {
+                "complete within scanned scope"
+            } else {
+                "partial; unvisited files unknown"
+            },
+            self.plan.excluded_directories,
+            self.groups[0].count,
+            bytes(self.groups[0].bytes),
+        );
+        for (name, group) in FILTERS.iter().zip(&self.groups).skip(1) {
+            report.push_str(&format!(
+                "{name}: {} {}, {} logical bytes\n",
+                group.count,
+                if group.count == 1 { "file" } else { "files" },
+                bytes(group.bytes)
+            ));
+        }
+        report.push_str("No files selected or removed by this review. Logical bytes are not guaranteed reclaimable space.\n");
+        report
+    }
+
+    pub fn summary_identity(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.instance)
+    }
+
+    pub fn copy_summary_if_current(&mut self, identity: &std::sync::Weak<()>) -> Option<String> {
+        if !identity
+            .upgrade()
+            .is_some_and(|old| Arc::ptr_eq(&old, &self.instance))
+        {
+            return None;
+        }
+        self.summary_copied = true;
+        Some(self.shareable_summary())
     }
 
     pub fn select(&mut self, index: usize) {
@@ -291,7 +342,38 @@ mod tests {
         assert_eq!(review.groups[3].rows, (5..55).rev().collect::<Vec<_>>());
         assert!(!review.plan.scan_complete);
         assert_eq!(review.plan.excluded_directories, 2);
+        let report = review.shareable_summary();
+        assert_eq!(
+            report,
+            concat!(
+                "Pira cleanup suggestions (review only)\n",
+                "Scan: partial; unvisited files unknown\n",
+                "Excluded folders: 2\n",
+                "Desktop suggestions: 56\n",
+                "Candidate logical bytes: 1584\n",
+                "Cargo: 0 files, 0 logical bytes\n",
+                "CPython: 1 file, 99 logical bytes\n",
+                "npm: 55 files, 1485 logical bytes\n",
+                "Vite: 0 files, 0 logical bytes\n",
+                "Ruff: 0 files, 0 logical bytes\n",
+                "No files selected or removed by this review. Logical bytes are not guaranteed reclaimable space.\n"
+            )
+        );
+        let unrelated = Arc::new(());
+        assert!(
+            review
+                .copy_summary_if_current(&Arc::downgrade(&unrelated))
+                .is_none()
+        );
+        assert!(!review.summary_copied);
+        let identity = review.summary_identity();
+        assert_eq!(
+            review.copy_summary_if_current(&identity),
+            Some(report.clone())
+        );
+        assert!(review.summary_copied);
         review.select(3);
+        assert_eq!(review.shareable_summary(), report);
         review.select(1);
         review.select(usize::MAX);
         assert_eq!(review.selected, 3);

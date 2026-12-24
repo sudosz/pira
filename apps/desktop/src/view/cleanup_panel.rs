@@ -7,7 +7,7 @@ use crate::{
     typography,
     workspace::Workspace,
 };
-use gpui::{Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
+use gpui::{ClipboardItem, Context, Div, FontWeight, Role, Toggled, div, prelude::*, px, rgb};
 use pira_core::{human_bytes, plan::CandidateKind};
 
 fn removal_effect(kind: CandidateKind) -> &'static str {
@@ -39,8 +39,25 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     };
     let plan = &review.plan;
     let group = &review.groups[review.selected];
+    let identity = review.summary_identity();
+    let feedback = "Summary copied without paths.";
     let mut card = panel(p)
-        .child(heading("Cleanup suggestions", p))
+        .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
+            .child(heading("Cleanup suggestions", p))
+            .child(chart_button("cleanup-copy-summary", p,
+                move |this, _, _, cx| {
+                    if this.cancel.is_none()
+                        && let Some(summary) = this.cleanup.as_mut().and_then(|review| review.copy_summary_if_current(&identity)) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(summary));
+                        cx.notify();
+                    }
+                }, cx)
+                .flex_none()
+                .aria_label("Copy cleanup summary without paths")
+                .aria_description("Copy counts and sizes for all suggestions without file names or paths.")
+                .hover(move |style| style.bg(rgb(p.active)))
+                .child(label("Copy summary", p.text))))
+        .when(review.summary_copied, |card| card.child(label(feedback, p.muted).id("cleanup-summary-feedback").role(Role::Status).aria_label(feedback)))
         .child(label(
             "Matches apply to individual files, not their parent folders. Nothing is selected or removed. Known browser and protected folders are left out.",
             p.muted,
