@@ -62,7 +62,23 @@ def scroll_anchor_candidate(rows):
     category = indexed_category_header(rows)
     if not category:
         return None
-    return next((size for size in rows if normalize(size["text"] or "") == "256b"
+    def exact_size(size):
+        token = normalize(size["text"] or "")
+        if token == "256b":
+            return True
+        if token != "256":
+            return False
+        # The compact layout's sparse OCR may split "256 B" into two
+        # overlapping glyph boxes; require the unit adjacent on this row.
+        right = int(size["left"]) + int(size["width"])
+        center_y = int(size["top"]) + int(size["height"]) / 2
+        return any(normalize(unit["text"] or "") == "b"
+                   and int(unit["left"]) > int(size["left"])
+                   and -12 <= int(unit["left"]) - right <= 12
+                   and abs(int(unit["top"]) + int(unit["height"]) / 2 - center_y) <= 6
+                   for unit in rows)
+
+    return next((size for size in rows if exact_size(size)
                  and int(size["top"]) > int(category["top"])
                  and int(size["left"]) > int(category["left"])
                  and any(normalize(kind["text"] or "") == "document"

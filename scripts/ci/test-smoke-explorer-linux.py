@@ -82,6 +82,23 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(recover(rows[:-2], [anchor]))
         self.assertIsNone(recover(rows + [anchor], [anchor]))
 
+    def test_scroll_anchor_recovery_recognizes_split_size_on_same_row(self):
+        recover = SMOKE["recover_scroll_anchor"]
+        # Exact compact Zeus capture: 256 at x634/y282, B at x665/y274;
+        # the dense pass sees Anchor.txt at x236/y282.
+        number = dict(row("256", 634, 282), width="40", height="11")
+        unit = dict(row("B", 665, 274), width="7", height="28")
+        rows = [row("CATEGORY", 495, 237), row("LOGICAL...", 589, 237),
+                row("MODIFIED", 687, 237), row("Document", 489, 283),
+                number, row("ScrollRow71.txt", 236, 317)]
+        anchor = row("Anchor.txt", 236, 282)
+        self.assertEqual(recover(rows + [unit], [anchor]), anchor)
+        self.assertIsNone(recover(rows, [anchor]))
+        self.assertIsNone(recover(rows + [dict(unit, top="310")], [anchor]))
+        self.assertIsNone(recover(rows + [dict(unit, left="720")], [anchor]))
+        self.assertIsNone(recover(rows + [unit], [row("Anchor.txt", 236, 317)]))
+        self.assertIsNone(recover(rows + [unit], [row("Anchor.tx", 236, 282)]))
+
     def test_folder_switch_target_requires_actual_toolbar_location(self):
         target = SMOKE["folder_switch_target"]
         fused = row("Allfiles", 1052, 80)
