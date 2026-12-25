@@ -262,6 +262,30 @@ def drive(binary, stage):
                 current = names()
                 return all(current.count(value) == 1 for value in expected)
 
+            def compact():
+                current = names()
+                return (current.count(expected[0]) == 1 and current.count(observed) == 1
+                        and not any(value in current for value in expected[1:5])
+                        and len(find("Show all descriptors", Atspi.Role.PUSH_BUTTON)) == 1
+                        and len(find("Show metadata sources", Atspi.Role.PUSH_BUTTON)) == 1)
+
+            def reveal_all():
+                click("Show all descriptors")
+                click("Show metadata sources")
+                wait(complete, "exact three descriptor rows and disclosed source details")
+
+            def test_search():
+                query = wait(lambda: find("Search desktop apps", Atspi.Role.ENTRY), "app search field")
+                assert len(query) == 1
+                # A GUI search is local filtering only; no descriptor reopen.
+                assert query[0].get_component_iface().grab_focus()
+                run("xdotool", "type", "--clearmodifiers", "aux.desktop")
+                wait(lambda: expected[2] in names() and expected[0] not in names()
+                     and expected[1] not in names(), "app search filters by desktop ID")
+                run("xdotool", "key", "ctrl+a", "BackSpace")
+                wait(complete, "clearing search restores all disclosed entries")
+                assert reads.drain() == set(), "App search reopened descriptor metadata"
+
             def idle():
                 return (len(find("List desktop apps", Atspi.Role.PUSH_BUTTON)) == 1
                         and len(find("List installed packages", Atspi.Role.PUSH_BUTTON)) == 1
@@ -277,14 +301,17 @@ def drive(binary, stage):
             check_fixture(stage, before)
 
             click("List desktop apps")
-            wait(complete, "exact three app rows, source scopes, flags, unknown sizes and skip counts")
+            wait(compact, "compact app list hides hidden entries and advanced sources")
             assert reads.drain() == direct, "Explicit query did not read exactly the direct descriptor fixtures"
+            reveal_all()
+            test_search()
             assert find("List installed packages", Atspi.Role.PUSH_BUTTON)
             check_fixture(stage, before)
 
             click("Refresh app list")
-            wait(complete, "refreshed exact inventory")
+            wait(compact, "refreshed compact inventory")
             assert reads.drain() == direct, "Refresh did not repeat only the direct metadata reads"
+            reveal_all()
             check_fixture(stage, before)
 
             click("Check optional tools")

@@ -74,6 +74,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
         ))))
         .when(state.cancel.is_some(), |card| card
             .child(status("Reading application folders…", p))
+            .child(super::operation_progress::unknown("apps-read-progress", "Reading app metadata", p, this.motion && !cx.reduce_motion()))
             .child(div().flex().flex_wrap().gap_2().child(action("apps-stop", "Stop reading apps", p, false, |this, _, _, cx| {
                 this.app_inventory.clear(); cx.notify();
             }, cx))));

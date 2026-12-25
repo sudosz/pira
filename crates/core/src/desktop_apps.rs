@@ -1,5 +1,6 @@
 //! Bounded, read-only inventory of direct Linux XDG application descriptors.
-//! Does not resolve or launch Exec, TryExec, icons, or activation targets.
+//! Never resolves or launches Exec, TryExec, or activation targets. Named PNG icons
+//! are optionally read from bounded, direct XDG hicolor/pixmaps locations.
 use rustix::fs::{self, CWD, Dir, Mode, OFlags, ResolveFlags};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -8,13 +9,26 @@ use std::{
     io::{self, Read},
     os::{fd::AsRawFd, unix::ffi::OsStringExt, unix::fs::MetadataExt},
     path::{Component, Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const MAX_ROOTS: usize = 16;
 const MAX_ENTRIES: usize = 2048;
 const MAX_READS: usize = 512;
 const MAX_BYTES: u64 = 64 * 1024;
+const MAX_ICON_BYTES: u64 = 128 * 1024;
+const MAX_ICON_LOOKUPS: usize = 4096;
+const MAX_ICON_READS: usize = 128;
+const ICON_FOLDERS: [&str; 5] = [
+    "icons/hicolor/48x48/apps",
+    "icons/hicolor/64x64/apps",
+    "icons/hicolor/32x32/apps",
+    "icons/hicolor/128x128/apps",
+    "pixmaps",
+];
 const LINKS: ResolveFlags = ResolveFlags::NO_SYMLINKS.union(ResolveFlags::NO_MAGICLINKS);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +52,8 @@ pub struct Application {
     pub hidden: bool,
     pub no_display: bool,
     pub duplicate_id: bool,
+    /// Checked, size-limited PNG artwork; absent for unsupported icons.
+    pub icon_png: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +141,7 @@ pub fn scope(home: Option<&OsStr>, data_home: Option<&OsStr>, data_dirs: Option<
 #[derive(Debug, PartialEq, Eq)]
 struct Descriptor {
     name: String,
+    icon_name: Option<String>,
     hidden: bool,
     no_display: bool,
 }
@@ -167,6 +184,7 @@ fn parse(bytes: &[u8]) -> Option<Descriptor> {
     let mut active = false;
     let mut keys = BTreeSet::new();
     let mut name = None;
+    let mut icon_name = None;
     let mut app = false;
     let mut exec = false;
     let mut dbus = false;
@@ -208,13 +226,15 @@ fn parse(bytes: &[u8]) -> Option<Descriptor> {
             "DBusActivatable" => dbus = boolean(v)?,
             "Hidden" => hidden = boolean(v)?,
             "NoDisplay" => no_display = boolean(v)?,
-            // Localized names, Icon, TryExec, actions and all paths remain inert.
+            "Icon" => icon_name = named_icon(v),
+            // Localized names, TryExec, actions and all paths remain inert.
             _ => {}
         }
     }
     if found && app && (exec || dbus) {
         Some(Descriptor {
             name: name?,
+            icon_name,
             hidden,
             no_display,
         })
@@ -233,7 +253,12 @@ fn open_root(path: &Path) -> io::Result<File> {
     )?))
 }
 
-fn read_descriptor(root: &File, name: &OsStr) -> io::Result<Option<Descriptor>> {
+fn read_bounded(
+    root: &File,
+    name: &OsStr,
+    max: u64,
+    icon_reads: Option<&mut usize>,
+) -> io::Result<Option<Vec<u8>>> {
     // First pin metadata: never open a device, FIFO or link for reading.
     let pin = File::from(fs::openat2(
         root,
@@ -243,8 +268,14 @@ fn read_descriptor(root: &File, name: &OsStr) -> io::Result<Option<Descriptor>> 
         LINKS | ResolveFlags::BENEATH | ResolveFlags::NO_XDEV,
     )?);
     let before = pin.metadata()?;
-    if !before.is_file() || before.len() > MAX_BYTES || before.nlink() != 1 {
+    if !before.is_file() || before.len() > max || before.nlink() != 1 {
         return Ok(None);
+    }
+    if let Some(reads) = icon_reads {
+        if *reads >= MAX_ICON_READS {
+            return Ok(None);
+        }
+        *reads += 1;
     }
     let proc_path = format!("/proc/self/fd/{}", pin.as_raw_fd());
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -255,7 +286,7 @@ fn read_descriptor(root: &File, name: &OsStr) -> io::Result<Option<Descriptor>> 
     };
     let file = File::from(fd);
     let mut data = Vec::new();
-    (&file).take(MAX_BYTES + 1).read_to_end(&mut data)?;
+    (&file).take(max + 1).read_to_end(&mut data)?;
     let after = file.metadata()?;
     let current = File::from(fs::openat2(
         root,
@@ -278,13 +309,107 @@ fn read_descriptor(root: &File, name: &OsStr) -> io::Result<Option<Descriptor>> 
             m.nlink(),
         )
     };
-    if data.len() as u64 > MAX_BYTES
+    if data.len() as u64 > max
         || stamp(&before) != stamp(&after)
         || stamp(&before) != stamp(&current)
     {
         return Ok(None);
     }
-    Ok(parse(&data))
+    Ok(Some(data))
+}
+
+fn read_descriptor(root: &File, name: &OsStr) -> io::Result<Option<Descriptor>> {
+    Ok(read_bounded(root, name, MAX_BYTES, None)?.and_then(|data| parse(&data)))
+}
+
+fn named_icon(value: &str) -> Option<String> {
+    let stem = value.strip_suffix(".png").unwrap_or(value);
+    if stem.is_empty()
+        || stem.len() > 128
+        || !stem.as_bytes()[0].is_ascii_alphanumeric()
+        || !stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(format!("{stem}.png"))
+}
+
+fn bounded_png(data: &[u8]) -> bool {
+    // Inspect the fixed PNG signature and IHDR before handing bytes to the
+    // image decoder. No SVG, file-path, URL or unbounded pixel allocation.
+    if data.len() < 33 || &data[..8] != b"\x89PNG\r\n\x1a\n" || &data[8..16] != b"\0\0\0\rIHDR" {
+        return false;
+    }
+    let dimensions = |range| u32::from_be_bytes(data[range].try_into().expect("four IHDR bytes"));
+    (1..=192).contains(&dimensions(16..20)) && (1..=192).contains(&dimensions(20..24))
+}
+
+fn local_root(root: &File) -> bool {
+    fs::fstatfs(root).is_ok_and(|s| {
+        matches!(
+            s.f_type as u32,
+            0xef53 | 0x9123_683e | 0x5846_5342 | 0xf2f5_2010 | 0x0102_1994 | 0x794c_7630
+        )
+    })
+}
+
+struct Icons {
+    directories: Vec<File>,
+    cache: BTreeMap<String, Option<Arc<[u8]>>>,
+    lookups: usize,
+    reads: usize,
+}
+
+impl Icons {
+    fn new(sources: &[Source]) -> Self {
+        let directories = sources
+            .iter()
+            .filter_map(|source| source.directory.parent())
+            .flat_map(|base| ICON_FOLDERS.iter().map(move |folder| base.join(folder)))
+            .filter_map(|folder| open_root(&folder).ok())
+            .filter(local_root)
+            .collect();
+        Self {
+            directories,
+            cache: BTreeMap::new(),
+            lookups: 0,
+            reads: 0,
+        }
+    }
+
+    fn get(&mut self, name: Option<String>, cancel: &AtomicBool) -> Option<Arc<[u8]>> {
+        let name = name?;
+        if let Some(value) = self.cache.get(&name) {
+            return value.clone();
+        }
+        let mut result = None;
+        for root in &self.directories {
+            if self.lookups >= MAX_ICON_LOOKUPS
+                || self.reads >= MAX_ICON_READS
+                || cancel.load(Ordering::Relaxed)
+            {
+                break;
+            }
+            self.lookups += 1;
+            // read_bounded first pins regular metadata and rejects links, devices,
+            // mount crossings and changed files, before reading the exact bytes.
+            if let Ok(Some(data)) = read_bounded(
+                root,
+                OsStr::new(&name),
+                MAX_ICON_BYTES,
+                Some(&mut self.reads),
+            ) {
+                if bounded_png(&data) {
+                    result = Some(Arc::from(data));
+                    break;
+                }
+            }
+        }
+        self.cache.insert(name, result.clone());
+        result
+    }
 }
 
 fn cancelled(cancel: &AtomicBool) -> io::Result<()> {
@@ -304,6 +429,7 @@ pub fn inventory(scope: Scope, cancel: &AtomicBool) -> io::Result<Inventory> {
     };
     let mut entries = 0;
     let mut reads = 0;
+    let mut icons = Icons::new(&scope.sources);
     for source in scope.sources.into_iter().take(MAX_ROOTS) {
         cancelled(cancel)?;
         let mut summary = SourceSummary {
@@ -385,6 +511,7 @@ pub fn inventory(scope: Scope, cancel: &AtomicBool) -> io::Result<Inventory> {
                                         hidden: row.hidden,
                                         no_display: row.no_display,
                                         duplicate_id: false,
+                                        icon_png: icons.get(row.icon_name, cancel),
                                     });
                                     summary.observed += 1;
                                 }
@@ -549,6 +676,60 @@ mod tests {
             )
         );
         assert_eq!(fs::read_to_string(original).unwrap(), command);
+    }
+
+    #[test]
+    fn icon_resolution_reads_only_bounded_named_pngs_in_xdg_locations() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("data");
+        let descriptors = base.join("applications");
+        let icons = base.join(ICON_FOLDERS[0]);
+        fs::create_dir_all(&descriptors).unwrap();
+        fs::create_dir_all(&icons).unwrap();
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 8, 29, 99, 248, 207, 192,
+            240, 31, 0, 5, 0, 1, 255, 137, 153, 61, 29, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        fs::write(icons.join("sample.png"), png).unwrap();
+        symlink(icons.join("sample.png"), icons.join("linked.png")).unwrap();
+        fs::write(
+            icons.join("large.png"),
+            vec![0; MAX_ICON_BYTES as usize + 1],
+        )
+        .unwrap();
+        let mut huge = png.to_vec();
+        huge[16..20].copy_from_slice(&8192u32.to_be_bytes());
+        fs::write(icons.join("huge.png"), huge).unwrap();
+        for (name, icon) in [
+            ("good", "sample"),
+            ("bad", "/dev/zero"),
+            ("relative", "../sample"),
+            ("linked", "linked"),
+            ("large", "large"),
+            ("huge", "huge"),
+        ] {
+            fs::write(
+                descriptors.join(format!("{name}.desktop")),
+                format!(
+                    "[Desktop Entry]\nType=Application\nName={name}\nExec=never-run\nIcon={icon}\n"
+                ),
+            )
+            .unwrap();
+        }
+        let result = inventory(
+            scope(None, Some(base.as_os_str()), Some(base.as_os_str())),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(result.applications.len(), 6);
+        for entry in result.applications {
+            assert_eq!(
+                entry.icon_png.as_deref(),
+                (entry.name == "good").then_some(png)
+            );
+        }
     }
 
     #[test]

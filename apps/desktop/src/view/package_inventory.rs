@@ -1,7 +1,12 @@
 //! Tools-page access to the existing read-only native package queries.
 use super::{Palette, action, heading, label, panel};
-use crate::workspace::{Page, Workspace};
-use gpui::{AppContext, Context, Div, Role, div, prelude::*, px, uniform_list};
+use crate::{
+    search_input::SearchInput,
+    workspace::{Page, Workspace},
+};
+use gpui::{
+    AppContext, Context, Div, Entity, FontWeight, Role, div, prelude::*, px, rgb, uniform_list,
+};
 use pira_core::{
     human_bytes,
     packages::{self, Inventory, Manager},
@@ -13,8 +18,22 @@ pub(crate) enum State {
     #[default]
     Idle,
     Loading,
-    Ready(Inventory),
+    Ready {
+        inventory: Inventory,
+        query: Entity<SearchInput>,
+    },
     Failed(&'static str),
+}
+
+impl State {
+    pub(crate) fn set_dark(&self, dark: bool, cx: &mut Context<Workspace>) {
+        if let Self::Ready { query, .. } = self {
+            query.update(cx, |field, cx| {
+                field.dark = dark;
+                cx.notify();
+            });
+        }
+    }
 }
 
 fn friendly(error: &io::Error) -> &'static str {
@@ -49,7 +68,7 @@ impl Workspace {
             return;
         }
         if orphans
-            && !matches!(&self.package_inventory, State::Ready(result) if matches!(result.manager, Manager::Pacman))
+            && !matches!(&self.package_inventory, State::Ready { inventory, .. } if matches!(inventory.manager, Manager::Pacman))
         {
             return;
         }
@@ -62,7 +81,14 @@ impl Workspace {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
                 this.package_inventory = match result {
-                    Ok(result) => State::Ready(result),
+                    Ok(inventory) => {
+                        let query = cx.new(|cx| {
+                            SearchInput::with_placeholder(this.dark, "Search packages", cx)
+                                .with_accessible_name("Search installed packages")
+                        });
+                        cx.observe(&query, |_, _, cx| cx.notify()).detach();
+                        State::Ready { inventory, query }
+                    }
                     Err(error) => State::Failed(error),
                 };
                 cx.notify();
@@ -75,7 +101,7 @@ impl Workspace {
 
 pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) -> Div {
     let ready = match &this.package_inventory {
-        State::Ready(result) => Some(result),
+        State::Ready { inventory, .. } => Some(inventory),
         _ => None,
     };
     let card = panel(p)
@@ -117,9 +143,19 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
         });
     match &this.package_inventory {
         State::Idle => card,
-        State::Loading => card.child(status("Reading package database…", p)),
+        State::Loading => card.child(status("Reading package database…", p)).child(
+            super::operation_progress::unknown(
+                "package-read-progress",
+                "Reading package database",
+                p,
+                this.motion && !cx.reduce_motion(),
+            ),
+        ),
         State::Failed(reason) => card.child(status(reason, p)),
-        State::Ready(result) => {
+        State::Ready {
+            inventory: result,
+            query,
+        } => {
             let card = card
                 .child(
                     heading(description(result), p)
@@ -143,11 +179,42 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                         .aria_label(message),
                 );
             }
+            let filter = query.read(cx).query().trim().to_lowercase();
+            let visible: Vec<usize> = result
+                .packages
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| {
+                    filter.is_empty()
+                        || entry.name.to_lowercase().contains(&filter)
+                        || entry.version.to_lowercase().contains(&filter)
+                        || entry
+                            .architecture
+                            .as_ref()
+                            .is_some_and(|arch| arch.to_lowercase().contains(&filter))
+                })
+                .map(|(index, _)| index)
+                .collect();
+            let count = visible.len();
+            let card = card
+                .child(query.clone())
+                .child(label(format!("{count} matching packages"), p.muted));
+            if count == 0 {
+                return card.child(label("No matching packages. Try another search.", p.text));
+            }
+            let show_size = result
+                .packages
+                .iter()
+                .any(|entry| entry.installed_bytes.is_some());
             let rows = cx.processor(move |this, range: std::ops::Range<usize>, _, _| {
-                let State::Ready(result) = &this.package_inventory else {
+                let State::Ready {
+                    inventory: result, ..
+                } = &this.package_inventory
+                else {
                     return Vec::new();
                 };
                 range
+                    .filter_map(|i| visible.get(i).copied())
                     .filter_map(|i| result.packages.get(i).map(|entry| (i, entry)))
                     .map(|(i, entry)| {
                         let detail = match &entry.architecture {
@@ -162,15 +229,19 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                             .id(("package-row", i))
                             .role(Role::Group)
                             .aria_label(format!("{} · {detail} · {size}", entry.name))
-                            .h(px(32.))
+                            .h(px(38.))
+                            .px_3()
                             .flex()
                             .gap_3()
                             .items_center()
+                            .border_b_1()
+                            .border_color(rgb(p.border))
                             .child(
                                 div()
                                     .min_w_0()
                                     .flex_1()
                                     .truncate()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .child(label(entry.name.clone(), p.text)),
                             )
                             .child(
@@ -180,18 +251,64 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                                     .truncate()
                                     .child(label(detail, p.muted)),
                             )
-                            .child(div().flex_none().child(label(size, p.muted)))
+                            .when(show_size, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(96.))
+                                        .text_align(gpui::TextAlign::Right)
+                                        .child(label(size, p.muted)),
+                                )
+                            })
                     })
                     .collect::<Vec<_>>()
             });
-            card.child(
+            card.when(!show_size, |card| {
+                card.child(label(
+                    "Installed sizes are unavailable from this package query.",
+                    p.muted,
+                ))
+            })
+            .child(
                 div()
-                    .h(px(32. * result.packages.len().min(6) as f32))
                     .flex()
+                    .flex_col()
+                    .border_1()
+                    .border_color(rgb(p.border))
+                    .rounded(px(7.))
                     .child(
-                        uniform_list("package-results", result.packages.len(), rows)
-                            .flex_1()
-                            .min_w_0(),
+                        div()
+                            .h(px(34.))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .bg(rgb(p.bg))
+                            .border_b_1()
+                            .border_color(rgb(p.border))
+                            .child(div().flex_1().min_w_0().child(super::caption("PACKAGE", p)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(super::caption("VERSION / ARCH", p)),
+                            )
+                            .when(show_size, |row| {
+                                row.child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(96.))
+                                        .text_align(gpui::TextAlign::Right)
+                                        .child(super::caption("REPORTED SIZE", p)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div().h(px(38. * count.min(9) as f32)).flex().child(
+                            uniform_list("package-results", count, rows)
+                                .flex_1()
+                                .min_w_0(),
+                        ),
                     ),
             )
         }

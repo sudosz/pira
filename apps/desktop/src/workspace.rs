@@ -1984,6 +1984,11 @@ impl Workspace {
             return;
         }
         self.dark = dark;
+        #[cfg(target_os = "linux")]
+        {
+            self.app_inventory.set_dark(dark, cx);
+            self.package_inventory.set_dark(dark, cx);
+        }
         if let Some(state) = &self.navigation_palette {
             state.query.update(cx, |input, cx| {
                 input.dark = dark;
