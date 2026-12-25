@@ -339,6 +339,9 @@ The preview keeps the newest snapshots required by any selected rule. It only
 counts calendar periods with snapshots, using restic's calendar rules; a snapshot
 is not marked for removal just because it falls outside the daily window.
 
+**Schedule preview** helps plan a repeating backup rather than activating it.
+It shows the chosen days in plain language and the next planned run.
+
 In **Backups**, select **Schedule preview** and enter a time, fixed UTC offset,
 and weekdays to see seven future runs in both local time and UTC. This does not
 require a repository and does not start a backup or configure a timer. For the
@@ -835,8 +838,10 @@ not produce a growth delta. The store is skipped if it is inside the scanned roo
 Use a directory only your account can access; on Windows set its access permissions
 before recording. Space history is separate from the file catalog.
 
-In the desktop **Space history** view, choose that exact sampled folder and the
-existing private history store, then select **Read saved history**. The 20 latest
+In the desktop **Space history** view, choose the folder to track, then the
+existing private storage folder, and select **Read saved history**. History
+answers “how much did this folder grow?”; Catalog answers “which indexed files
+match this search?”. Neither is an archive or backup of the contents. The 20 latest
 samples show logical and allocated bytes separately and label incomplete totals.
 Logical change is shown only between neighboring complete, comparable samples.
 On Unix, a replaced folder at the same path or an older record without a saved
@@ -875,8 +880,10 @@ in bulk to avoid large final database pages from random insertion. Cancellation
 interrupts the index builder and rolls back the previous state; commit itself
 is an atomic boundary. Only UTF-8 file paths are supported in this preview.
 
-In the desktop **Catalog** view, choose the folder to index. Select an existing
-private store or choose **New private store** and review the full path to an empty
+In the desktop **Catalog** view, choose the folder to index (or **Use current
+scan folder** to reuse the selected scan location without reading it again).
+The original folder path must still be accessible; offline media discovery is
+not implemented in this preview. Select an existing private store or choose **New private store** and review the full path to an empty
 folder under an existing parent. Pira creates only that new folder, without
 changing an existing item or starting a scan. On Unix the new folder is created
 without group or other access. On Windows choose a parent only your account can

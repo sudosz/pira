@@ -88,9 +88,9 @@ impl Page {
                 }
             }
             Self::Remote => "Add an SSH server and browse its files without changing them.",
-            Self::Organizer => "Preview numbered names for selected files without changing them.",
-            Self::History => "Read saved totals for one folder without rescanning it.",
-            Self::Catalog => "Search saved file metadata without scanning your disk.",
+            Self::Organizer => "Batch-rename files or create category rules, with a preview first.",
+            Self::History => "Track how a folder’s total storage changes over time.",
+            Self::Catalog => "Search previously indexed files without scanning again.",
             Self::Backups => {
                 "Inspect and restore saved snapshots from an existing local repository."
             }
@@ -840,6 +840,32 @@ impl Workspace {
             });
         })
         .detach();
+    }
+
+    /// Select the explicitly shown scan root, without reading or indexing it.
+    pub fn use_catalog_scan_root(&mut self, shown_root: &Path, cx: &mut Context<Self>) {
+        if self.page != Page::Catalog
+            || self.picker_open
+            || self.saved_catalog.pending
+            || self.saved_catalog.rules_loading.is_some()
+            || self.saved_catalog.refreshing.is_some()
+            || self.saved_catalog.store_pending
+            || self.saved_catalog.store_form
+            || !self
+                .scan
+                .as_ref()
+                .is_some_and(|scan| scan.root == shown_root)
+        {
+            return;
+        }
+        let model = &mut self.saved_catalog;
+        model.root = Some(shown_root.to_path_buf());
+        model.result = None;
+        model.refresh_result = None;
+        model.dismiss_refresh_review();
+        model.store_notice = None;
+        model.close_store_form();
+        cx.notify();
     }
 
     pub fn open_catalog_store_form(&mut self, cx: &mut Context<Self>) {

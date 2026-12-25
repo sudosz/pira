@@ -195,6 +195,22 @@ impl Draft {
     }
 }
 
+/// Human-readable repetition summary; no timezone inference or scheduling.
+pub fn repeat_label(days: [bool; 7]) -> String {
+    match days {
+        [true, true, true, true, true, true, true] => "Every day".into(),
+        [true, true, true, true, true, false, false] => "Weekdays".into(),
+        [false, false, false, false, false, true, true] => "Weekends".into(),
+        [false, false, false, false, false, false, false] => "No days selected".into(),
+        _ => DAYS
+            .into_iter()
+            .zip(days)
+            .filter_map(|((_, name), selected)| selected.then_some(name))
+            .collect::<Vec<_>>()
+            .join(", "),
+    }
+}
+
 fn weekdays(days: [bool; 7]) -> Option<Option<String>> {
     let selected = DAYS
         .into_iter()
@@ -354,6 +370,24 @@ fn display_runs(value: &Value) -> Option<Vec<Run>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn repetition_summary_is_explicit_and_does_not_guess() {
+        assert_eq!(repeat_label([true; 7]), "Every day");
+        assert_eq!(
+            repeat_label([true, true, true, true, true, false, false]),
+            "Weekdays"
+        );
+        assert_eq!(
+            repeat_label([false, false, false, false, false, true, true]),
+            "Weekends"
+        );
+        assert_eq!(repeat_label([false; 7]), "No days selected");
+        assert_eq!(
+            repeat_label([true, false, true, false, false, false, true]),
+            "Mon, Wed, Sun"
+        );
+    }
 
     #[test]
     fn weekly_preview_reports_local_and_utc_dates_across_midnight() {

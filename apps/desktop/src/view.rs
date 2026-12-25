@@ -1374,41 +1374,52 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
     let ready = !this.picker_open && !model.pending;
     #[cfg(target_os = "linux")]
     let ready = ready && model.reviewed_record().is_none();
-    let mut selectors = div().flex().gap_3().flex_wrap();
-    for (id, title, path, button, location) in [
+    // History contains aggregate totals, not an index of individual files.
+    let mut selectors = panel(p)
+        .child(heading("Track storage over time", p))
+        .child(label("Save a folder’s totals at different times to see its growth. Unlike Catalog, history does not store a list of its files.", p.muted));
+    for (id, title, hint, path, button, location) in [
         (
             "history-scope",
-            "Sampled folder",
+            "1 · Folder to track",
+            "The original folder whose storage totals you want to compare.",
             model.scope.as_deref(),
             "Choose sampled folder",
             Location::Scope,
         ),
         (
             "history-store",
-            "Private history store",
+            "2 · History storage",
+            "An existing private folder for saved totals. Use one outside the tracked folder when saving a completed scan.",
             model.store.as_deref(),
             "Choose history store",
             Location::Store,
         ),
     ] {
-        let section = panel(p)
-            .flex_1()
-            .min_w(px(220.))
-            .child(heading(title, p))
+        let section = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(hint, p.muted))
             .child(label(
                 path.map(typography::path_label)
                     .unwrap_or_else(|| "Not selected".into()),
-                p.muted,
+                p.text,
             ))
             .when(ready, |section| {
-                section.child(action(
+                section.child(div().flex().flex_wrap().gap_2().child(action(
                     id,
                     button,
                     p,
-                    false,
+                    path.is_none()
+                        && (matches!(location, Location::Scope) || model.scope.is_some()),
                     move |this, _, _, cx| this.choose_history_location(location, cx),
                     cx,
-                ))
+                )))
             });
         #[cfg(target_os = "linux")]
         let section = section.when(ready && matches!(location, Location::Scope), |section| {
@@ -1430,7 +1441,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                             "history-use-completed-scope",
                             "Use completed scan folder",
                             p,
-                            model.scope.is_none(),
+                            false,
                             move |this, _, window, cx| {
                                 if this.use_history_capture_scope(&shown_root, cx) {
                                     window.focus(&this.focus, cx);
@@ -1442,6 +1453,9 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             )
         });
         selectors = selectors.child(section);
+    }
+    if model.store.is_none() || model.scope.is_none() {
+        selectors = selectors.child(label("Choose the folder, then its private history store. Read previous samples or record new ones to track changes.", p.muted));
     }
     let mut body = div().flex().flex_col().gap_4().child(selectors);
 
@@ -1495,11 +1509,6 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     ))
                 }),
         );
-    } else {
-        body = body.child(panel(p).child(label(
-            "Choose both the original sampled folder and the private store holding its aggregate samples.",
-            p.muted,
-        )));
     }
 
     #[cfg(target_os = "linux")]
@@ -1520,7 +1529,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         body = match result {
             Err(error) => body.child(panel(p).child(heading("History could not be loaded", p)).child(label(*error, p.text))),
             Ok(recent) if recent.total == 0 => body.child(panel(p).child(heading("No saved samples", p))
-                .child(label("This pair has no history. Choose a different store or record a sample with the CLI.", p.muted))),
+                .child(label(if cfg!(target_os = "linux") { "No totals have been saved for this folder yet. Review a completed scan above to start tracking its growth." } else { "No totals have been saved for this folder yet. Record a sample with the CLI, then return here." }, p.muted))),
             Ok(recent) => body.child(saved_space_chart(recent, p)).child(panel(p)
                 .child(heading("Recent samples", p))
                 .child(label(format!("Showing {} of {} · newest first", recent.newest.len(), recent.total), p.muted))
@@ -2127,6 +2136,7 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
     let mut card = panel(p)
         .child(heading("Category rule", p))
         .child(label("Preview one final-extension rule for the selected filenames. No contents are read and nothing is moved or saved.", p.muted))
+        .when(model.selection.is_some(), |section| section
         .child(label("File extension", p.dim))
         .child(model.rule_suffix.clone())
         .child(label("Proposed category", p.dim))
@@ -2135,7 +2145,7 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             table_order::category_label(category), p, model.rule_category == category,
             move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
         ))))
-        .when(model.selection.is_some(), |section| section.child(action("organizer-preview-rule", "Preview category rule", p, true,
+        .child(action("organizer-preview-rule", "Preview category rule", p, true,
             |this, _, _, cx| this.preview_organizer_rule(cx), cx)))
         .when(model.selection.is_none(), |section| section.child(label("Choose files to preview a proposed rule.", p.muted)));
     if let Some(result) = &model.rule_preview {
@@ -2196,6 +2206,7 @@ fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
 }
 
 fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
+    use crate::organizer::Mode;
     use pira_core::organize::{Order, Status};
     #[cfg(target_os = "linux")]
     if let Some(actions) =
@@ -2207,6 +2218,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     let ready = !this.picker_open && !model.pending;
     let picker = panel(p)
         .child(heading("Selected files", p))
+        .when(model.selection.is_none(), |section| section.child(label("Choose files from one folder. Pira will show you a preview before making any change.", p.muted)))
         .child(label(
             model
                 .selection
@@ -2245,7 +2257,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
                         "organizer-select",
                         "Choose files",
                         p,
-                        false,
+                        model.selection.is_none(),
                         |this, _, _, cx| this.choose_organizer_files(cx),
                         cx,
                     ))
@@ -2269,6 +2281,51 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     #[cfg(target_os = "linux")]
     if let Some(notice) = organizer_group_notice(this, p, cx) {
         body = body.child(notice);
+    }
+    // Put the intent before the file picker and avoid displaying irrelevant forms.
+    if !model.pending && model.selection.is_none() {
+        body = body.child(panel(p)
+            .child(heading("What do you want to organize?", p))
+            .child(div().flex().flex_wrap().gap_3()
+                .child(div().flex_1().min_w(px(200.)).flex().flex_col().gap_2()
+                    .child(label("Batch rename", p.text).font_weight(FontWeight::SEMIBOLD))
+                    .child(label("Apply consistent numbered names to selected files; keep their extensions.", p.muted))
+                    .child(action("organizer-mode-names", "Numbered names", p, model.mode == Mode::Names,
+                        |this, _, _, cx| { this.organizer.set_mode(Mode::Names); cx.notify(); }, cx)))
+                .child(div().flex_1().min_w(px(200.)).flex().flex_col().gap_2()
+                    .child(label("File categories", p.text).font_weight(FontWeight::SEMIBOLD))
+                    .child(label("Teach Pira to classify a file extension. This does not move files.", p.muted))
+                    .child(action("organizer-mode-rules", "Category rule", p, model.mode == Mode::Categories,
+                        |this, _, _, cx| { this.organizer.set_mode(Mode::Categories); cx.notify(); }, cx)))));
+    } else if !model.pending {
+        body = body.child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .child(action(
+                    "organizer-mode-names",
+                    "Numbered names",
+                    p,
+                    model.mode == Mode::Names,
+                    |this, _, _, cx| {
+                        this.organizer.set_mode(Mode::Names);
+                        cx.notify();
+                    },
+                    cx,
+                ))
+                .child(action(
+                    "organizer-mode-rules",
+                    "Category rule",
+                    p,
+                    model.mode == Mode::Categories,
+                    |this, _, _, cx| {
+                        this.organizer.set_mode(Mode::Categories);
+                        cx.notify();
+                    },
+                    cx,
+                )),
+        );
     }
     body = body.child(picker);
     #[cfg(target_os = "linux")]
@@ -2315,39 +2372,8 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         });
         return body.child(status);
     }
-    {
-        use crate::organizer::Mode;
-        body = body.child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .child(action(
-                    "organizer-mode-names",
-                    "Numbered names",
-                    p,
-                    model.mode == Mode::Names,
-                    |this, _, _, cx| {
-                        this.organizer.set_mode(Mode::Names);
-                        cx.notify();
-                    },
-                    cx,
-                ))
-                .child(action(
-                    "organizer-mode-rules",
-                    "Category rule",
-                    p,
-                    model.mode == Mode::Categories,
-                    |this, _, _, cx| {
-                        this.organizer.set_mode(Mode::Categories);
-                        cx.notify();
-                    },
-                    cx,
-                )),
-        );
-        if model.mode == Mode::Categories {
-            return body.child(category_rule_panel(this, p, cx));
-        }
+    if model.mode == Mode::Categories {
+        return body.child(category_rule_panel(this, p, cx));
     }
     if model.selection.is_some() {
         body = body.child(
@@ -2491,6 +2517,33 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         };
     }
     #[cfg(target_os = "linux")]
+    if model.selection.is_none() {
+        return body.child(
+            panel(p)
+                .child(heading("Previous renames", p))
+                .child(label(
+                    "Open a saved rename receipt to inspect or review an undo.",
+                    p.muted,
+                ))
+                .when(ready, |row| {
+                    row.child(action(
+                        "organizer-native-receipt",
+                        "Inspect a rename or batch receipt",
+                        p,
+                        false,
+                        |this, _, _, cx| {
+                            this.open_native_receipt(
+                                crate::organizer_actions::Purpose::Rename,
+                                false,
+                                cx,
+                            )
+                        },
+                        cx,
+                    ))
+                }),
+        );
+    }
+    #[cfg(target_os = "linux")]
     {
         let one_proposal = model.result.as_ref().is_some_and(|result| match result {
             Ok(result) => matches!(result.rows.as_slice(), [row] if row.status == Status::Proposed),
@@ -2538,7 +2591,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
 #[cfg(target_os = "linux")]
 fn systemd_status_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let schedule = &this.saved_backup.schedule;
-    let card=panel(p).child(heading("Existing Linux timer",p))
+    let card=panel(p).child(heading("Existing timer status",p))
         .child(label("Read the current user's systemd status for the two fixed Pira backup unit names. This is independent of the draft, repository and password file. No unit is loaded, installed, enabled or started.",p.muted))
         .when(!schedule.timer_status_pending,|card|card.child(action(
             "check-systemd-status",
@@ -2575,7 +2628,7 @@ fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let draft = &model.schedule;
     let ready = !this.picker_open && model.busy.is_none() && !draft.unit_pending;
     let card = panel(p)
-        .child(heading("Linux user-unit draft", p))
+        .child(heading("Export Linux timer files", p))
         .child(label("Draft only. This draft does not query or change systemd. The separate timer status check above observes names only. A copied plan is only text until you manually review and configure it.", p.text))
         .child(label("Use trusted, stable local paths only. Removable or replaceable mounts are not supported. The draft does not verify the source, executable, or password-file identity; it guards only the repository at backup time.", p.muted));
     if model.repository.is_none() || model.password.is_none() {
@@ -2628,7 +2681,7 @@ fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
 }
 
 fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    use crate::saved_backup::schedule::DAYS;
+    use crate::saved_backup::schedule::{DAYS, repeat_label};
     let draft = &this.saved_backup.schedule;
     let mut days = div().flex().flex_wrap().gap_2();
     for (index, (_, name)) in DAYS.into_iter().enumerate() {
@@ -2647,22 +2700,24 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
         ));
     }
     let mut card = panel(p)
-        .child(heading("Schedule preview", p))
-        .child(label(
-            "Preview seven future runs at a fixed UTC offset. Daylight-saving changes do not apply; this does not install a timer or start a backup.",
-            p.muted,
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_3()
-                .child(div().flex_1().min_w(px(140.)).child(label("TIME · 24-HOUR", p.dim)).child(draft.at.clone()))
-                .child(div().flex_1().min_w(px(140.)).child(label("FIXED UTC OFFSET", p.dim)).child(draft.offset.clone())),
-        )
-        .child(label("REPEAT ON", p.dim))
-        .child(days)
-        .child(div().flex().flex_wrap().gap_2()
+        .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
+            .child(heading("Plan automatic backups", p))
+            .child(div().px_2().py_1().rounded(px(5.)).bg(rgb(p.active))
+                .child(label("PREVIEW ONLY", p.text))))
+        .child(label("Choose when backups should run. Pira previews the calendar and can prepare Linux timer files for manual setup; nothing new is installed or started here.", p.muted))
+        .child(div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
+            .child(label("1 · When", p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(div().flex().flex_wrap().gap_3()
+                .child(div().flex_1().min_w(px(140.)).flex().flex_col().gap_1()
+                    .child(label("Time (24-hour)", p.dim)).child(draft.at.clone()))
+                .child(div().flex_1().min_w(px(140.)).flex().flex_col().gap_1()
+                    .child(label("Fixed UTC offset", p.dim)).child(draft.offset.clone())))
+            .child(label("Enter your offset, for example +03:30. Daylight-saving changes do not apply.", p.muted)))
+        .child(div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
+            .child(label("2 · Repeat", p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(days)
+            .child(label(repeat_label(draft.days), p.muted)))
+        .child(div().flex().flex_wrap().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
             .child(action("backup-schedule-preview", "Preview next 7 runs", p, true,
                 |this, _, _, cx| this.preview_backup_schedule(cx), cx))
             .child(action("backup-schedule-close", "Back to backups", p, false,
@@ -2680,6 +2735,24 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
                     .child(div().flex_1().min_w(px(210.)).child(label(local, color)))
                     .child(div().flex_1().min_w(px(160.)).child(label(utc, color)))
             };
+            if let Some(next) = runs.first() {
+                card = card.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded(px(7.))
+                        .bg(rgb(p.active))
+                        .child(caption("NEXT PLANNED RUN", p))
+                        .child(heading(next.local.clone(), p))
+                        .child(label(format!("{} · UTC", next.utc), p.muted))
+                        .child(label(
+                            "Calendar prediction, not a configured backup.",
+                            p.muted,
+                        )),
+                );
+            }
             card = card.child(schedule_row(
                 "LOCAL TIME".to_owned(),
                 "UTC".to_owned(),
@@ -2690,7 +2763,12 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
             }
         }
         Some(Err(error)) => card = card.child(label(error.clone(), p.text)),
-        None => {}
+        None => {
+            card = card.child(label(
+                "The next planned runs will appear after you preview the calendar.",
+                p.muted,
+            ))
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -2699,6 +2777,9 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
             .flex_col()
             .gap_4()
             .child(card)
+            .child(div().flex().flex_col().gap_1()
+                .child(heading("Advanced Linux setup", p))
+                .child(label("Inspect existing timer state or prepare the optional files for manual setup.", p.muted)))
             .child(systemd_status_panel(this, p, cx))
             .child(systemd_unit_panel(this, p, cx))
     }
@@ -3088,64 +3169,92 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         && !this.picker_open
         && !model.store_pending;
     let editable = ready && !model.store_form;
-    let mut paths = div().flex().flex_wrap().gap_3();
-    for (store, title, location, id, button) in [
+    let mut paths = panel(p)
+        .child(heading("Find files without scanning again", p))
+        .child(label("Catalog keeps a private index of file names, paths, sizes and categories so you can search it later. Space history tracks only totals; neither is a backup of your files.", p.muted));
+    for (store, title, hint, location, id, button) in [
         (
             false,
-            "Indexed folder",
+            "1 · Folder to index",
+            "The folder or drive whose files you want to search later.",
             model.root.as_deref(),
             "catalog-root",
             "Choose indexed folder",
         ),
         (
             true,
-            "Private store",
+            "2 · Catalog storage",
+            "A private folder where Pira saves its search index. Prefer a separate location.",
             model.store.as_deref(),
             "catalog-store",
             "Choose private store",
         ),
     ] {
-        paths = paths.child(
-            panel(p)
-                .flex_1()
-                .min_w(px(225.))
-                .child(heading(title, p))
-                .child(
-                    label(
-                        location
-                            .map(typography::path_label)
-                            .unwrap_or_else(|| "Not selected".into()),
-                        p.muted,
-                    )
-                    .truncate(),
-                )
-                .when(editable, |slot| {
-                    slot.child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2()
-                            .child(action(
-                                id,
-                                button,
+        let row = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pt_3()
+            .border_t_1()
+            .border_color(rgb(p.border))
+            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(label(hint, p.muted))
+            .child(label(
+                location
+                    .map(typography::path_label)
+                    .unwrap_or_else(|| "Not selected".into()),
+                p.text,
+            ))
+            .when(editable, |slot| {
+                slot.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(action(
+                            id,
+                            button,
+                            p,
+                            location.is_none() && (!store || model.root.is_some()),
+                            move |this, _, _, cx| this.choose_catalog_location(store, cx),
+                            cx,
+                        ))
+                        .when(!store, |row| {
+                            row.when_some(
+                                this.scan.as_ref().filter(|scan| {
+                                    model.root.as_deref() != Some(scan.root.as_path())
+                                }),
+                                |row, scan| {
+                                    let shown = scan.root.clone();
+                                    row.child(action(
+                                        "catalog-use-scan-folder",
+                                        "Use current scan folder",
+                                        p,
+                                        false,
+                                        move |this, _, _, cx| {
+                                            this.use_catalog_scan_root(&shown, cx)
+                                        },
+                                        cx,
+                                    ))
+                                },
+                            )
+                        })
+                        .when(store && model.root.is_some(), |row| {
+                            row.child(action(
+                                "catalog-store-open",
+                                "New private store",
                                 p,
                                 false,
-                                move |this, _, _, cx| this.choose_catalog_location(store, cx),
+                                |this, _, _, cx| this.open_catalog_store_form(cx),
                                 cx,
                             ))
-                            .when(store && model.root.is_some(), |row| {
-                                row.child(action(
-                                    "catalog-store-open",
-                                    "New private store",
-                                    p,
-                                    false,
-                                    |this, _, _, cx| this.open_catalog_store_form(cx),
-                                    cx,
-                                ))
-                            }),
-                    )
-                }),
-        );
+                        }),
+                )
+            });
+        paths = paths.child(row);
+    }
+    if model.root.is_none() || model.store.is_none() {
+        paths = paths.child(label("Choose a folder and its index storage. Next, search an existing index or review a scan to build one.", p.muted));
     }
     let mut body = div().flex().flex_col().gap_4().child(paths);
     if let Some(notice) = model.store_notice {
@@ -3208,10 +3317,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     |this, _, _, cx| { this.saved_catalog.close_store_form(); this.saved_catalog.store_notice = None; cx.notify(); }, cx))));
     }
     if model.root.is_none() || model.store.is_none() {
-        return body.child(panel(p).child(label(
-            "Choose an indexed folder, then choose an existing private store or create an empty one.",
-            p.muted,
-        )));
+        return body;
     }
     let mut filters = div().flex().flex_wrap().gap_2();
     for (id, (category, title)) in [
