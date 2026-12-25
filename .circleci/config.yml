@@ -122,6 +122,10 @@ jobs:
               echo 'Duplicate keeper and explicit single-file Trash review did not pass.'
               outcome=1
             fi
+            if ! atspi_logged health-volume /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --health-volume; then
+              echo 'Health folder-volume selection reset the scan or capacity/inode evidence failed.'
+              outcome=1
+            fi
             if ! atspi_logged compare /usr/bin/python3 scripts/ci/smoke-atspi-linux.py target/debug/pira-desktop --compare-summary; then
               echo 'Native comparison summary did not pass.'
               outcome=1
