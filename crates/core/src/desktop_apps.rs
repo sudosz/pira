@@ -342,7 +342,9 @@ fn bounded_png(data: &[u8]) -> bool {
     if data.len() < 33 || &data[..8] != b"\x89PNG\r\n\x1a\n" || &data[8..16] != b"\0\0\0\rIHDR" {
         return false;
     }
-    let dimensions = |range| u32::from_be_bytes(data[range].try_into().expect("four IHDR bytes"));
+    let dimensions = |range: std::ops::Range<usize>| {
+        u32::from_be_bytes(data[range].try_into().expect("four IHDR bytes"))
+    };
     (1..=192).contains(&dimensions(16..20)) && (1..=192).contains(&dimensions(20..24))
 }
 
