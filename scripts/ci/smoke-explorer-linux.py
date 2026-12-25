@@ -587,8 +587,31 @@ def check_properties_escape_focus(window, image):
         raise RuntimeError("Expected the indexed All files switch beside folder actions")
 
     def properties_from_menu(*, keyboard=False):
-        wait_for(window, image, "Copy", region=menu_item)
-        item = wait_for(window, image, "Properties", region=menu_item)
+        deadline = time.monotonic() + 18
+        item = None
+        while time.monotonic() < deadline:
+            rows = words(window, image)
+            copy = find(rows, "copy", region=menu_item)
+            if copy:
+                item = find(rows, "properties", region=menu_item)
+                if not item:
+                    # A focused border can confuse sparse OCR. Read the first
+                    # row from the same captured pixels, near the Copy row.
+                    x, y = int(copy["left"]) - 10, int(copy["top"]) - 49
+                    crop = image.with_name("menu-properties-crop.png")
+                    run("convert", str(image), "-crop", f"170x28+{x}+{y}", "+repage",
+                        "-resize", "300%", "-colorspace", "gray", str(crop))
+                    found = find(image_words(crop, psm=7), "properties")
+                    if found:
+                        item = {"left": str(x + int(found["left"]) // 3),
+                                "top": str(y + int(found["top"]) // 3),
+                                "width": str(max(1, int(found["width"]) // 3)),
+                                "height": str(max(1, int(found["height"]) // 3))}
+            if item:
+                break
+            time.sleep(.18)
+        if not item:
+            raise RuntimeError("Properties not visibly rendered in first folder menu row")
         if keyboard:
             run("xdotool", "key", "Return")
         else:

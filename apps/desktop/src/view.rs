@@ -5870,7 +5870,7 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 } else if this.file_location_menu_open {
                     cx.stop_propagation();
-                    file_location_menu::cycle_focus(this, false, window, cx);
+                    file_location_menu::tab_focus(this, false, window, cx);
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, false, window, cx);
@@ -5890,7 +5890,7 @@ impl Render for Workspace {
                     cx.stop_propagation();
                 } else if this.file_location_menu_open {
                     cx.stop_propagation();
-                    file_location_menu::cycle_focus(this, true, window, cx);
+                    file_location_menu::tab_focus(this, true, window, cx);
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, true, window, cx);

@@ -65,6 +65,45 @@ fn focus_edge(this: &Workspace, last: bool, window: &mut Window, cx: &mut Contex
     window.focus(&this.file_location_action_focus[next], cx);
 }
 
+// The first callback is dispatched before the dirty frame; the second
+// runs after that frame has published its new focus and accessibility tree.
+fn after_popup_frame(
+    window: &mut Window,
+    cx: &Context<Workspace>,
+    action: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    cx.on_next_frame(window, move |_, window, cx| {
+        cx.on_next_frame(window, action);
+    });
+}
+
+pub(super) fn tab_focus(
+    this: &mut Workspace,
+    backward: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let actions = available_actions(this);
+    let edge = next_action(&actions, None, !backward);
+    if this.file_location_action_focus[edge].is_focused(window) {
+        close(this, window, cx);
+        after_popup_frame(window, cx, move |this, window, cx| {
+            if this.page == Page::Files
+                && !this.file_location_menu_open
+                && this.folder_properties_focus.is_focused(window)
+            {
+                if backward {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+        });
+    } else {
+        cycle_focus(this, backward, window, cx);
+    }
+}
+
 pub(super) fn handle_key(
     this: &mut Workspace,
     event: &gpui::KeyDownEvent,
@@ -79,7 +118,7 @@ pub(super) fn handle_key(
         && event.keystroke.modifiers.number_of_modifiers()
             == u8::from(event.keystroke.modifiers.shift)
     {
-        cycle_focus(this, event.keystroke.modifiers.shift, window, cx);
+        tab_focus(this, event.keystroke.modifiers.shift, window, cx);
     } else if event.keystroke.modifiers.number_of_modifiers() == 0 {
         match key {
             "escape" => close(this, window, cx),
@@ -147,10 +186,11 @@ pub(super) fn render(
                 this.largest_file_menu = None;
                 this.categories_open = false;
                 this.file_location_menu_open = true;
-                // The deferred popup is not in the rendered dispatch/accessibility tree yet.
-                // Keep the anchor focused until its child handles have been registered.
+                // GPUI next-frame callbacks run before drawing, including the
+                // AccessKit tree update. Publish the popup with its anchor still
+                // focused first; only then move focus to the registered child.
                 window.focus(&this.folder_properties_focus, cx);
-                cx.on_next_frame(window, |this, window, cx| {
+                after_popup_frame(window, cx, |this, window, cx| {
                     if this.page == Page::Files
                         && this.file_location_menu_open
                         && this.folder_properties_focus.is_focused(window)
@@ -178,13 +218,13 @@ pub(super) fn render(
         .on_action(cx.listener(|this, _: &super::NextControl, window, cx| {
             if this.file_location_menu_open {
                 cx.stop_propagation();
-                cycle_focus(this, false, window, cx);
+                tab_focus(this, false, window, cx);
             }
         }))
         .on_action(cx.listener(|this, _: &super::PreviousControl, window, cx| {
             if this.file_location_menu_open {
                 cx.stop_propagation();
-                cycle_focus(this, true, window, cx);
+                tab_focus(this, true, window, cx);
             }
         }))
         .block_mouse_except_scroll()
