@@ -389,7 +389,10 @@ def drive(binary, stage):
             y = anchor_y()
             assert y is not None, "Missing outer-page anchor"
             x, mouse_y = r.x + min(100, r.width // 2), r.y + r.height // 2
-            run("xdotool", "mousemove", str(x), str(mouse_y),
+            # GPUI's AT-SPI extents are window-relative on this X11
+            # backend even when SCREEN is requested. Match click() above,
+            # so the first wheel event really lands inside the list.
+            run("xdotool", "mousemove", "--window", window, str(x), str(mouse_y),
                 "click", "--repeat", "5", "--delay", "75", "5")
             wait(lambda: row_labels() != initial and row_labels(), "inner list scrolls")
             assert anchor_y() == y, "Wheel inside Apps also moved the outer Tools page"
