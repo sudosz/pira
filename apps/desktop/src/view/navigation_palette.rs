@@ -75,7 +75,7 @@ fn aliases(page: Page) -> &'static str {
         Page::Tools => {
             "utilities app apps application applications package packages pacman dpkg ابزار ابزارها بسته بسته‌ها"
         }
-        Page::Catalog => "inventory index فهرست کاتالوگ ایندکس",
+        Page::Catalog => "inventory index saved file metadata فهرست کاتالوگ ایندکس",
         Page::Backups => "backup restic بکاپ پشتیبان پشتیبان گیری پشتیبانگیری",
         Page::Remote => "sftp سرور اتصال راه دور",
         Page::Organizer => "rename دسته بندی دستهبندی مرتب سازی تغییر نام",
@@ -286,6 +286,8 @@ mod tests {
         assert_eq!(matches("").len(), 12);
         assert!(matches(" SSH FILES ") == vec![Page::Remote]);
         assert!(matches("space HISTORY") == vec![Page::History]);
+        assert!(matches("saved file metadata") == vec![Page::Catalog]);
+        assert!(matches("previously indexed files") == vec![Page::Catalog]);
         assert!(matches("no realistic match here").is_empty());
     }
     #[test]
