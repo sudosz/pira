@@ -227,6 +227,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                             .unwrap_or_else(|| "Size unknown".into());
                         div()
                             .id(("package-row", i))
+                            .w_full()
                             .role(Role::Group)
                             .aria_label(format!("{} · {detail} · {size}", entry.name))
                             .h(px(38.))
@@ -304,11 +305,13 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                             }),
                     )
                     .child(
-                        div().h(px(38. * count.min(9) as f32)).flex().child(
-                            uniform_list("package-results", count, rows)
-                                .flex_1()
-                                .min_w_0(),
-                        ),
+                        super::nested_list_viewport(count > 9)
+                            .h(px(38. * count.min(9) as f32))
+                            .child(
+                                uniform_list("package-results", count, rows)
+                                    .flex_1()
+                                    .min_w_0(),
+                            ),
                     ),
             )
         }

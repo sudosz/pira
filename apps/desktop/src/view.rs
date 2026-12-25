@@ -245,6 +245,15 @@ fn panel(p: Palette) -> Div {
         .border_color(rgb(p.border))
         .rounded(px(11.))
 }
+/// A bounded, nested list receives the wheel first; stop the bubble here
+/// so the surrounding page cannot scroll on the same event. Short lists
+/// do not trap scrolling when there is nothing inside them to scroll.
+fn nested_list_viewport(overflowing: bool) -> Div {
+    div().flex().when(overflowing, |region| {
+        region.on_scroll(|_, _, cx| cx.stop_propagation())
+    })
+}
+
 fn heading(text: impl Into<gpui::SharedString>, p: Palette) -> Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)

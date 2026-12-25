@@ -112,6 +112,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                     let detail = format!("{} · {source}", entry.source.scope.label());
                     div()
                         .id(("app-inventory-row", i))
+                        .w_full()
                         .role(Role::Group)
                         .aria_label(format!(
                             "{} · {detail} · Size unknown",
@@ -142,9 +143,8 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                 .collect::<Vec<_>>()
         });
         card.child(
-            div()
+            super::nested_list_viewport(result.applications.len() > 6)
                 .h(px(60. * result.applications.len().min(6) as f32))
-                .flex()
                 .child(
                     uniform_list("apps-inventory-results", result.applications.len(), rows)
                         .flex_1()

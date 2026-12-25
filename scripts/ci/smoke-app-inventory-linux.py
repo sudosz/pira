@@ -228,7 +228,7 @@ def drive(binary, stage):
                     if rect.height > 0 and 65 <= rect.y and rect.y + rect.height <= height - 35:
                         break
                     direction = "5" if rect.y + rect.height > height - 35 else "4"
-                    run("xdotool", "mousemove", "--window", window, str(width - 100),
+                    run("xdotool", "mousemove", "--window", window, str(width - 8),
                         str(height // 2), "click", direction)
                     time.sleep(.12)
                     node = wait(unique, name)
@@ -347,6 +347,66 @@ def drive(binary, stage):
             time.sleep(.35)
             assert reads.drain() == set(), "Accessible navigation opened metadata without request"
             check_fixture(stage, before, final=True)
+
+            # Explicitly grow our disposable fixture only after the original
+            # exact-read/unchanged-byte checks. Exercise a genuinely overflowing
+            # inner list while the outer Tools page can also scroll.
+            for i in range(24):
+                (stage / "data/applications" / f"scroll-{i:02d}.desktop").write_text(
+                    f"[Desktop Entry]\nType=Application\nName=Scroll sample {i:02d}\nExec=not-run\n"
+                )
+            run("xdotool", "windowsize", "--sync", window, "1120", "820")
+            geo = dict(line.split("=", 1) for line in run(
+                "xdotool", "getwindowgeometry", "--shell", window,
+                capture_output=True, text=True).stdout.splitlines() if "=" in line)
+            width, height = int(geo["WIDTH"]), int(geo["HEIGHT"])
+            click("List desktop apps")
+
+            def row_labels():
+                return {n.get_name() for n in tree(appnode())
+                        if (n.get_name() or "").startswith("Scroll sample ")
+                        and n.get_role() == Atspi.Role.PANEL}
+
+            def anchor_y():
+                nodes = find("Search desktop apps", Atspi.Role.ENTRY)
+                if len(nodes) != 1:
+                    return None
+                return nodes[0].get_component_iface().get_extents(Atspi.CoordType.SCREEN).y
+
+            def visible_row():
+                for n in tree(appnode()):
+                    if not (n.get_name() or "").startswith("Scroll sample "):
+                        continue
+                    if n.get_role() != Atspi.Role.PANEL:
+                        continue
+                    r = n.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+                    if r.width > 10 and r.height > 10 and 100 <= r.y and r.y + r.height < height - 35:
+                        return r
+                return None
+
+            r = wait(visible_row, "overflowing app list")
+            initial = row_labels()
+            y = anchor_y()
+            assert y is not None, "Missing outer-page anchor"
+            x, mouse_y = r.x + min(100, r.width // 2), r.y + r.height // 2
+            run("xdotool", "mousemove", str(x), str(mouse_y),
+                "click", "--repeat", "5", "--delay", "75", "5")
+            wait(lambda: row_labels() != initial and row_labels(), "inner list scrolls")
+            assert anchor_y() == y, "Wheel inside Apps also moved the outer Tools page"
+            run("xdotool", "click", "--repeat", "36", "--delay", "30", "5")
+            wait(lambda: any(v.startswith("Scroll sample 23") for v in row_labels()),
+                 "last row is reachable by inner scrolling")
+            assert anchor_y() == y, "Wheel at Apps list bottom also moved the outer Tools page"
+            run("xdotool", "click", "--repeat", "36", "--delay", "30", "4")
+            wait(lambda: any(v.startswith("Scroll sample 00") for v in row_labels()),
+                 "first row is reachable by inner scrolling")
+            assert anchor_y() == y, "Wheel at Apps list top also moved the outer Tools page"
+            run("xdotool", "mousemove", "--window", window, str(width - 8), str(height // 2),
+                "click", "--repeat", "4", "--delay", "75", "5")
+            wait(lambda: anchor_y() is not None and anchor_y() != y,
+                 "outer page still scrolls outside the list")
+            assert not (stage / "launcher-executed").exists()
+            print("Native Apps nested scrolling: rows move independently; page stays fixed at the list boundary and scrolls outside it.")
             print("Native Apps inventory: no reads at launch/entry; explicit query and refresh "
                   "read exact direct descriptors only, duplicate IDs scoped, Hidden/NoDisplay "
                   "shown, unknown sizes, skip counts, navigation clears results, package action "

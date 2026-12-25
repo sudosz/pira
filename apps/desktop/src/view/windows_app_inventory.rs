@@ -152,6 +152,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                     };
                     div()
                         .id(("app-inventory-row", i))
+                        .w_full()
                         .role(Role::Group)
                         .aria_label(format!(
                             "{} · {details} · {source} · {size} · {component}",
@@ -197,9 +198,8 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                 .collect::<Vec<_>>()
         });
         card.child(
-            div()
+            super::nested_list_viewport(result.programs.len() > 6)
                 .h(px(76. * result.programs.len().min(6) as f32))
-                .flex()
                 .child(
                     uniform_list("apps-inventory-results", result.programs.len(), rows)
                         .flex_1()

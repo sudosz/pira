@@ -293,6 +293,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                     let tag = row_status(entry);
                     div()
                         .id(("app-inventory-row", i))
+                        .w_full()
                         .role(Role::Group)
                         .aria_label(format!("{} · {detail} · {tag} · Size unknown", entry.name))
                         .h(px(56.))
@@ -336,9 +337,8 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                 .collect::<Vec<_>>()
         });
         card.child(
-            div()
+            super::nested_list_viewport(count > 8)
                 .h(px(56. * count.min(8) as f32))
-                .flex()
                 .border_1()
                 .border_color(rgb(p.border))
                 .rounded(px(7.))
