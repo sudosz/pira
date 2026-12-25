@@ -1529,6 +1529,10 @@ impl Workspace {
         })
         .detach();
     }
+    pub(crate) fn duplicate_search_active(&self) -> bool {
+        self.duplicate_job_active
+    }
+
     pub fn find_duplicates(&mut self, cx: &mut Context<Self>) {
         if self.cancel.is_some() {
             return;

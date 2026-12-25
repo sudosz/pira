@@ -114,7 +114,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             p.muted,
         ))
         .child(if state.pending {
-            div().child(label("macOS is listing physical disks…", p.muted))
+            div().child(label("macOS is listing physical disks…", p.muted)).child(super::operation_progress::unknown("macos-disk-list-progress", "Reading physical disk list", p, this.motion && !cx.reduce_motion()))
         } else if state.reading.is_some() {
             div().child(label("Refresh the disk list after the current reading.", p.muted))
         } else {
@@ -163,7 +163,14 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                                 p.text,
                             ))
                             .when(checking, |row| {
-                                row.child(label("Reading this disk…", p.muted))
+                                row.child(label("Reading this disk…", p.muted)).child(
+                                    super::operation_progress::unknown(
+                                        "macos-smart-progress",
+                                        "Reading selected disk",
+                                        p,
+                                        this.motion && !cx.reduce_motion(),
+                                    ),
+                                )
                             })
                             .when(state.reading.is_none() && row.can_read_status(), |card| {
                                 card.child(action(

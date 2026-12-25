@@ -146,6 +146,10 @@ fn activity_track(
         marker.left(relative(0.38)).into_any_element()
     };
     div()
+        .id("scan-metadata-progress")
+        .role(Role::ProgressIndicator)
+        .aria_label("Scan activity")
+        .aria_description("Work in progress; completion amount unknown")
         .relative()
         .w_full()
         .h(px(height))

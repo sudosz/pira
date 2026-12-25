@@ -310,7 +310,16 @@ fn drive_list(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
         .child(controls);
     let mut list = div().flex().flex_col().gap_2().child(top);
     match discovery.result.as_ref() {
-        None => list.child(label("Detecting compatible disks…", p.muted)),
+        None => list
+            .child(label("Detecting compatible disks…", p.muted))
+            .when(discovery.pending(), |list| {
+                list.child(super::operation_progress::unknown(
+                    "health-disk-list-progress",
+                    "Detecting compatible disks",
+                    p,
+                    this.motion && !cx.reduce_motion(),
+                ))
+            }),
         Some(Ok(devices)) if devices.is_empty() => list
             .child(label("No compatible disks found.", p.text))
             .child(label(
@@ -656,7 +665,15 @@ fn drive_detail(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     card = card
         .child(drive_header(title.to_owned(), subtitle, actions, p))
         .child(drive_divider(p))
-        .child(drive_status(status.0, status.1, status_ink, p));
+        .child(drive_status(status.0, status.1, status_ink, p))
+        .when(state.pending(), |card| {
+            card.child(super::operation_progress::unknown(
+                "health-smart-progress",
+                status.0,
+                p,
+                this.motion && !cx.reduce_motion(),
+            ))
+        });
     if device.kind == DeviceKind::Nvme && state.can_read() {
         card = card.child(label(
             "Checking may wake the SSD. Linux may ask for permission.",

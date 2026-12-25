@@ -145,7 +145,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             p.muted,
         ))
         .child(if state.pending {
-            div().child(label("Windows is reading the disk list…", p.muted))
+            div().child(label("Windows is reading the disk list…", p.muted)).child(super::operation_progress::unknown("windows-disk-list-progress", "Reading disk list", p, this.motion && !cx.reduce_motion()))
         } else if state.pending_reliability.is_some() {
             div().child(label("Refresh the disk list after the current reading.", p.muted))
         } else {
@@ -208,7 +208,14 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                                 },
                             )
                             .child(if state.pending_reliability == Some(index) {
-                                div().child(label("Reading Windows counters…", p.muted))
+                                div()
+                                    .child(label("Reading Windows counters…", p.muted))
+                                    .child(super::operation_progress::unknown(
+                                        "windows-disk-counter-progress",
+                                        "Reading selected disk counters",
+                                        p,
+                                        this.motion && !cx.reduce_motion(),
+                                    ))
                             } else {
                                 div().child(action(
                                     ("windows-disk-counters", index),

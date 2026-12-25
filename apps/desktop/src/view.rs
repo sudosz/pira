@@ -1468,7 +1468,14 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         let notice = model.record_busy.unwrap_or("Reading saved samples…");
         #[cfg(not(target_os = "linux"))]
         let notice = "Reading saved samples…";
-        return body.child(panel(p).child(label(notice, p.muted)));
+        return body.child(panel(p).child(label(notice, p.muted)).child(
+            operation_progress::unknown(
+                "history-work-progress",
+                notice,
+                p,
+                this.motion && !cx.reduce_motion(),
+            ),
+        ));
     }
     if model.store.is_some() && model.scope.is_some() {
         body = body.child(
@@ -1685,6 +1692,7 @@ fn organizer_action_panel(
     if let Some(busy) = flow.busy {
         return Some(panel(p)
             .child(heading(busy, p))
+            .child(operation_progress::unknown("organizer-action-progress", busy, p, this.motion && !cx.reduce_motion()))
             .child(label("A reviewed move only acts on one file. No catalogs or scans are updated automatically.", p.muted)));
     }
     if let Some(review) = &flow.review {
@@ -2275,18 +2283,25 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
         }
     }
     if model.pending {
-        let status = panel(p).child(label(
-            if model.impact_busy() {
-                "Comparing existing indexed category hints…"
-            } else if model.rules_busy() {
-                "Reading or saving private category rules…"
-            } else if model.actions_committing_group() {
-                "Renaming reviewed files one at a time…"
-            } else {
-                "Checking the selected files and occupied names…"
-            },
-            p.muted,
-        ));
+        let status = panel(p)
+            .child(label(
+                if model.impact_busy() {
+                    "Comparing existing indexed category hints…"
+                } else if model.rules_busy() {
+                    "Reading or saving private category rules…"
+                } else if model.actions_committing_group() {
+                    "Renaming reviewed files one at a time…"
+                } else {
+                    "Checking the selected files and occupied names…"
+                },
+                p.muted,
+            ))
+            .child(operation_progress::unknown(
+                "organizer-work-progress",
+                "Organizer operation",
+                p,
+                this.motion && !cx.reduce_motion(),
+            ));
         #[cfg(target_os = "linux")]
         let status = status.when(model.impact_busy(), |section| {
             section.child(action(
@@ -2695,7 +2710,13 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     use crate::saved_backup::{Location, PAGE_SIZE, RETENTION_PRESETS};
     let model = &this.saved_backup;
     if let Some(browser) = &model.browser {
-        return snapshot_browser::browse(browser, &model.browser_close_focus, p, cx);
+        return snapshot_browser::browse(
+            browser,
+            &model.browser_close_focus,
+            p,
+            this.motion && !cx.reduce_motion(),
+            cx,
+        );
     }
     if model.schedule.open {
         return backup_schedule_panel(this, p, cx);
@@ -2798,7 +2819,17 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         });
     let mut body = div().flex().flex_col().gap_4().child(overview);
     if let Some(status) = model.busy.or(model.notice) {
-        body = body.child(panel(p).child(label(status, p.text)));
+        body = body.child(panel(p).child(label(status, p.text)).when(
+            model.busy.is_some(),
+            |card| {
+                card.child(operation_progress::unknown(
+                    "backup-operation-progress",
+                    status,
+                    p,
+                    this.motion && !cx.reduce_motion(),
+                ))
+            },
+        ));
     }
     if model.retention_open {
         let preview = model.retention.as_ref();
@@ -3312,6 +3343,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 }, cx))
             .when(ready, |row| row.child(action("catalog-search", "Search catalog", p, true, |this, _, _, cx| this.query_saved_catalog(cx), cx)))
             .when(model.pending, |row| row.child(label("Reading saved index…", p.muted))))
+        .when(model.pending, |card| card.child(operation_progress::unknown("catalog-query-progress", "Reading saved index", p, this.motion && !cx.reduce_motion())))
         .child(label("Read-only search. The latest saved snapshot is filtered and ordered before the 50-result limit.", p.muted));
     let mut refresh = panel(p).child(heading("Refresh this index", p)).child(label(
         "Scans the selected folder only when you confirm. Saves relative names, categories and sizes in the private store, not file contents.",
@@ -3356,6 +3388,12 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                     .role(Role::Group)
                     .aria_label(counts),
             )
+            .child(operation_progress::unknown(
+                "catalog-refresh-progress",
+                phase,
+                p,
+                this.motion && !cx.reduce_motion() && !stopping,
+            ))
             .when(!stopping && !progress.committing, |row| {
                 row.child(action(
                     "catalog-refresh-stop",
@@ -3367,12 +3405,19 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 ))
             });
     } else if model.rules_loading.is_some() {
-        refresh = refresh.child(
-            label("Reading saved category rules…", p.text)
-                .id("catalog-rules-loading")
-                .role(Role::Status)
-                .aria_label("Reading saved category rules"),
-        );
+        refresh = refresh
+            .child(
+                label("Reading saved category rules…", p.text)
+                    .id("catalog-rules-loading")
+                    .role(Role::Status)
+                    .aria_label("Reading saved category rules"),
+            )
+            .child(operation_progress::unknown(
+                "catalog-rules-progress",
+                "Reading saved category rules",
+                p,
+                this.motion && !cx.reduce_motion(),
+            ));
     } else if ready && model.refresh_confirm {
         refresh = refresh.child(label(
             "The previous index is replaced only when a complete scan succeeds.",
@@ -4377,6 +4422,7 @@ fn compare_results(
         .child(label("Select a status to filter the table.", p.dim))
         .when(this.compare_order.pending, |panel| {
             panel.child(label("Updating comparison…", p.dim).id("compare-update-status").role(Role::Status).aria_label("Updating comparison…"))
+                .child(operation_progress::unknown("compare-update-progress", "Updating comparison", p, this.motion && !cx.reduce_motion()))
         });
     if total == 0 {
         return base.child(label("Neither folder contains comparable files.", p.dim));
@@ -5426,6 +5472,18 @@ impl Render for Workspace {
                         cx,
                     )));
                 }
+                if self.duplicate_search_active() {
+                    let stopping = self
+                        .cancel
+                        .as_ref()
+                        .is_some_and(|cancel| cancel.load(std::sync::atomic::Ordering::Relaxed));
+                    body = body.child(operation_progress::unknown(
+                        "duplicate-search-progress",
+                        "Searching for duplicate files",
+                        p,
+                        self.motion && !cx.reduce_motion() && !stopping,
+                    ));
+                }
                 #[cfg(target_os = "linux")]
                 let results = duplicate_panel::render(self, p, cx);
                 #[cfg(not(target_os = "linux"))]
@@ -5446,6 +5504,21 @@ impl Render for Workspace {
                 }));
             }
             Page::Compare => {
+                // The shared cancellation flag is also used for scanning and duplicates.
+                if let Some(cancel) = self
+                    .cancel
+                    .as_ref()
+                    .filter(|_| self.scan_activity.is_none() && !self.duplicate_search_active())
+                {
+                    body = body.child(operation_progress::unknown(
+                        "compare-folder-progress",
+                        "Comparing folder inventories",
+                        p,
+                        self.motion
+                            && !cx.reduce_motion()
+                            && !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                    ));
+                }
                 if self.root.is_some() {
                     let right = self
                         .compare_right
@@ -5557,23 +5630,30 @@ impl Render for Workspace {
                     "Check filenames on PATH without opening or running them. Installed versions and trust are not verified.", p.muted));
                 if let Some(cancel) = &self.tools_cancel {
                     let stopping = cancel.load(std::sync::atomic::Ordering::Relaxed);
-                    tools = tools.child(
-                        label(
-                            if stopping {
-                                "Stopping after the current check…"
+                    tools = tools
+                        .child(
+                            label(
+                                if stopping {
+                                    "Stopping after the current check…"
+                                } else {
+                                    "Checking PATH…"
+                                },
+                                p.muted,
+                            )
+                            .id("optional-tools-status")
+                            .role(gpui::Role::Status)
+                            .aria_label(if stopping {
+                                "Stopping after the current check"
                             } else {
-                                "Checking PATH…"
-                            },
-                            p.muted,
+                                "Checking PATH"
+                            }),
                         )
-                        .id("optional-tools-status")
-                        .role(gpui::Role::Status)
-                        .aria_label(if stopping {
-                            "Stopping after the current check"
-                        } else {
-                            "Checking PATH"
-                        }),
-                    );
+                        .child(operation_progress::unknown(
+                            "optional-tools-progress",
+                            "Checking optional tools",
+                            p,
+                            self.motion && !cx.reduce_motion() && !stopping,
+                        ));
                     if !stopping {
                         tools = tools.child(div().flex().child(action(
                             "cancel-optional-tools",

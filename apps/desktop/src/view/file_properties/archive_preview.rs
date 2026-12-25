@@ -261,7 +261,14 @@ pub(super) fn render(
             },
             p,
         )),
-        Status::Loading => section.child(status_label("Reading ZIP central directory…", p)),
+        Status::Loading => section
+            .child(status_label("Reading ZIP central directory…", p))
+            .child(super::super::operation_progress::unknown(
+                "archive-preview-progress",
+                "Reading ZIP central directory",
+                p,
+                this.motion && !cx.reduce_motion(),
+            )),
         Status::Finished(Err(message)) => section.child(status_label(*message, p)),
         Status::Finished(Ok(report)) => {
             let total = report.members.len();

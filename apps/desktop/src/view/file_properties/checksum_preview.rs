@@ -7,12 +7,13 @@ use pira_core::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 pub(super) struct State {
     generation: u64,
-    pending: Option<(Algorithm, Arc<AtomicBool>)>,
+    pending: Option<(Algorithm, Arc<AtomicBool>, Arc<AtomicU64>)>,
+    observed_bytes: u64,
     result: Option<Result<IndexedChecksum, &'static str>>,
     copied: bool,
     algorithm_focus: [FocusHandle; 2],
@@ -24,6 +25,7 @@ impl State {
         Self {
             generation: 0,
             pending: None,
+            observed_bytes: 0,
             result: None,
             copied: false,
             algorithm_focus: [cx.focus_handle(), cx.focus_handle()],
@@ -55,7 +57,7 @@ impl State {
 
     fn stop(&mut self) {
         self.generation = self.generation.wrapping_add(1);
-        if let Some((_, cancel)) = self.pending.take() {
+        if let Some((_, cancel, _)) = self.pending.take() {
             cancel.store(true, Ordering::Relaxed);
         }
         self.result = Some(Err("Checksum stopped. No digest is shown."));
@@ -65,7 +67,7 @@ impl State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        if let Some((_, cancel)) = &self.pending {
+        if let Some((_, cancel, _)) = &self.pending {
             cancel.store(true, Ordering::Relaxed);
         }
     }
@@ -113,12 +115,17 @@ fn calculate(
     let generation = state.generation;
     let epoch = this.inspector_epoch;
     let cancel = Arc::new(AtomicBool::new(false));
-    state.pending = Some((algorithm, cancel.clone()));
+    let latest = Arc::new(AtomicU64::new(0));
+    state.pending = Some((algorithm, cancel.clone(), latest.clone()));
+    state.observed_bytes = 0;
+    let worker_progress = latest.clone();
     state.result = None;
     state.copied = false;
     let read = cx.background_spawn(async move {
-        integrity_manifest::checksum_indexed(&entry, algorithm, &cancel)
-            .map_err(|error| friendly(&error))
+        integrity_manifest::checksum_indexed_with_progress(&entry, algorithm, &cancel, |bytes| {
+            worker_progress.store(bytes, Ordering::Relaxed);
+        })
+        .map_err(|error| friendly(&error))
     });
     cx.spawn(async move |weak, cx| {
         let result = read.await;
@@ -135,8 +142,38 @@ fn calculate(
         });
     })
     .detach();
+    sample_progress(latest, cx);
     window.focus(&this.inspector_close_focus, cx);
     cx.notify();
+}
+
+fn sample_progress(latest: Arc<AtomicU64>, cx: &mut Context<Workspace>) {
+    let timer = cx
+        .background_executor()
+        .timer(std::time::Duration::from_millis(180));
+    cx.spawn(async move |weak, cx| {
+        timer.await;
+        let _ = weak.update(cx, |this, cx| {
+            let Some(details) = this.file_inspection.as_mut() else {
+                return;
+            };
+            let state = &mut details.checksum;
+            let Some((_, _, active)) = &state.pending else {
+                return;
+            };
+            // A stale worker/callback may not publish progress into another checksum.
+            if !Arc::ptr_eq(active, &latest) {
+                return;
+            }
+            let bytes = latest.load(Ordering::Relaxed);
+            if state.observed_bytes != bytes {
+                state.observed_bytes = bytes;
+                cx.notify();
+            }
+            sample_progress(latest, cx);
+        });
+    })
+    .detach();
 }
 
 fn algorithm_label(algorithm: Algorithm) -> &'static str {
@@ -185,16 +222,31 @@ pub(super) fn render(
         ));
     }
     let state = &details.checksum;
-    if let Some((algorithm, _)) = &state.pending {
+    if let Some((algorithm, _, _)) = &state.pending {
+        let bytes = state.observed_bytes.min(entry.bytes);
         return card
             .child(status(
                 format!(
-                    "Calculating {} · {} file bytes",
+                    "Calculating {} · {} / {} bytes read",
                     algorithm_label(*algorithm),
+                    bytes,
                     entry.bytes
                 ),
                 p,
             ))
+            .child(super::super::operation_progress::known(
+                "checksum-read-progress",
+                "Checksum bytes read",
+                bytes,
+                entry.bytes,
+                p,
+            ))
+            .when(bytes == entry.bytes, |card| {
+                card.child(label(
+                    "Checking file identity before showing digest…",
+                    p.muted,
+                ))
+            })
             .child(div().flex().child(control(
                 "stop-indexed-checksum",
                 "Stop checksum",

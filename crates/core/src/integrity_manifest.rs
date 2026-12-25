@@ -54,16 +54,27 @@ pub fn checksum_indexed(
     algorithm: Algorithm,
     cancel: &AtomicBool,
 ) -> io::Result<IndexedChecksum> {
+    checksum_indexed_with_progress(entry, algorithm, cancel, |_| {})
+}
+
+/// Observe actual bytes hashed from the pinned, read-only descriptor. The
+/// last byte count is not completion: stamp/path checks still must succeed.
+pub fn checksum_indexed_with_progress(
+    entry: &crate::scan::Entry,
+    algorithm: Algorithm,
+    cancel: &AtomicBool,
+    observe: impl FnMut(u64),
+) -> io::Result<IndexedChecksum> {
     if !indexed_checksum_available(entry) {
         return Err(invalid("a fresh eligible Linux file scan is required"));
     }
     #[cfg(target_os = "linux")]
     {
-        linux::checksum_indexed(entry, algorithm, cancel)
+        linux::checksum_indexed(entry, algorithm, cancel, observe)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (algorithm, cancel);
+        let _ = (algorithm, cancel, observe);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "indexed checksum is Linux only",
@@ -478,7 +489,12 @@ mod linux {
             Ok(())
         }
 
-        fn digest(&self, algorithm: Algorithm, cancel: &AtomicBool) -> io::Result<String> {
+        fn digest(
+            &self,
+            algorithm: Algorithm,
+            cancel: &AtomicBool,
+            mut observe: impl FnMut(u64),
+        ) -> io::Result<String> {
             check(cancel)?;
             if Stamp::read(self.anchored.metadata()?)? != self.stamp {
                 return Err(changed());
@@ -524,6 +540,7 @@ mod linux {
                     }
                 }
                 left -= read as u64;
+                observe(self.stamp.bytes - left);
             }
             check(cancel)?;
             if data.read(&mut block[..1])? != 0 || Stamp::read(data.metadata()?)? != self.stamp {
@@ -548,6 +565,7 @@ mod linux {
         entry: &crate::scan::Entry,
         algorithm: Algorithm,
         cancel: &AtomicBool,
+        observe: impl FnMut(u64),
     ) -> io::Result<IndexedChecksum> {
         check(cancel)?;
         let parent = entry
@@ -571,7 +589,7 @@ mod linux {
         }
         input.validate(&root, name)?;
         check(cancel)?;
-        let digest = input.digest(algorithm, cancel)?;
+        let digest = input.digest(algorithm, cancel, observe)?;
         input.validate(&root, name)?;
         if !crate::file_preview::matches_scan_stamp(entry, &input.anchored.metadata()?) {
             return Err(changed());
@@ -609,7 +627,7 @@ mod linux {
             files.push(Member {
                 path: name.clone(),
                 bytes: input.stamp.bytes,
-                digest: input.digest(algorithm, cancel)?,
+                digest: input.digest(algorithm, cancel, |_| {})?,
             });
         }
         for (name, input) in names.iter().zip(&inputs) {
@@ -677,7 +695,7 @@ mod linux {
                 Status::SizeMismatch
             } else {
                 input.validate(&root, &member.path)?;
-                match input.digest(manifest.algorithm, cancel) {
+                match input.digest(manifest.algorithm, cancel, |_| {}) {
                     Ok(digest) if digest.eq_ignore_ascii_case(&member.digest) => Status::Match,
                     Ok(_) => Status::DigestMismatch,
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
@@ -766,7 +784,12 @@ mod tests {
             ),
             (Algorithm::Blake3, blake3::hash(b"abc").to_hex().to_string()),
         ] {
-            let result = checksum_indexed(entry, algorithm, &cancel).unwrap();
+            let mut observed = Vec::new();
+            let result = checksum_indexed_with_progress(entry, algorithm, &cancel, |bytes| {
+                observed.push(bytes)
+            })
+            .unwrap();
+            assert_eq!(observed, vec![3]);
             assert_eq!(
                 result,
                 IndexedChecksum {
@@ -795,6 +818,40 @@ mod tests {
         assert!(checksum_indexed(&oversize, Algorithm::Sha256, &cancel).is_err());
         assert_eq!(identity(handle.metadata().unwrap()), before);
         assert_eq!(fs::read(&file).unwrap(), b"abc");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn indexed_checksum_reports_monotone_bytes_and_stops_without_digest() {
+        use std::{fs, sync::atomic::Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("large.bin");
+        let payload = vec![0x5a; 1024 * 1024];
+        fs::write(&file, &payload).unwrap();
+        let cancel = AtomicBool::new(false);
+        let scan =
+            crate::scan::scan(dir.path(), &crate::scan::ScanOptions::default(), &cancel).unwrap();
+        let entry = scan.files.iter().find(|e| e.path == file).unwrap();
+        let mut counts = Vec::new();
+        let report = checksum_indexed_with_progress(entry, Algorithm::Blake3, &cancel, |bytes| {
+            counts.push(bytes)
+        })
+        .unwrap();
+        assert!(!counts.is_empty());
+        assert_eq!(counts.last(), Some(&entry.bytes));
+        assert!(counts.iter().all(|b| *b > 0 && *b <= entry.bytes));
+        assert!(counts.windows(2).all(|pair| pair[0] < pair[1]));
+        assert_eq!(report.digest, blake3::hash(&payload).to_hex().to_string());
+
+        let mut cancelled_counts = Vec::new();
+        let error = checksum_indexed_with_progress(entry, Algorithm::Sha256, &cancel, |bytes| {
+            cancelled_counts.push(bytes);
+            cancel.store(true, Ordering::Relaxed);
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(cancelled_counts.len(), 1);
+        assert!(cancelled_counts[0] <= entry.bytes);
     }
 
     #[cfg(target_os = "linux")]

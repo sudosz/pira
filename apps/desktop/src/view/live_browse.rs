@@ -348,9 +348,9 @@ pub(super) fn can_choose(this: &Workspace) -> bool {
 }
 
 pub(super) fn entry_status(this: &Workspace, p: Palette) -> Div {
-    div().flex().items_center()
+    div().flex().flex_col().gap_2()
         .when(this.live_browse.pending, |bar| {
-            bar.child(status("files-live-open-status", "Opening folder…", p))
+            bar.child(status("files-live-open-status", "Opening folder…", p)).child(super::operation_progress::unknown("files-live-open-progress", "Opening folder", p, false))
         })
         .when(this.live_browse.unavailable, |bar| {
             bar.child(status(
@@ -596,7 +596,14 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             p.muted,
         ));
     if browse.pending {
-        surface = surface.child(status("files-live-navigation-status", "Reading folder…", p));
+        surface = surface
+            .child(status("files-live-navigation-status", "Reading folder…", p))
+            .child(super::operation_progress::unknown(
+                "files-live-navigation-progress",
+                "Reading folder",
+                p,
+                this.motion && !cx.reduce_motion(),
+            ));
     } else if browse.page_failed {
         surface = surface.child(status(
             "files-live-page-status",

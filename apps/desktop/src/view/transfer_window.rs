@@ -3,8 +3,8 @@ use super::{FullPathTip, NextControl, Palette, PreviousControl, caption, heading
 use crate::{appearance, typography};
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, Div, FocusHandle, FontWeight, PathPromptOptions,
-    Role, TaskExt, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px,
-    relative, rgb, size, svg, transparent_black,
+    Role, TaskExt, TitlebarOptions, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
+    size, svg, transparent_black,
 };
 use pira_core::{
     human_bytes,
@@ -371,6 +371,20 @@ impl TransferWindow {
             );
         }
         let mut view = div().flex().flex_col().gap_3().child(pair);
+        if let Some(cancel) = self.verify_job.as_ref() {
+            view = view.child(
+                panel(p)
+                    .child(label("Comparing file contents…", p.text))
+                    .child(super::operation_progress::unknown(
+                        "transfer-verify-progress",
+                        "Comparing file contents",
+                        p,
+                        self.appearance.motion
+                            && !cx.reduce_motion()
+                            && !cancel.load(Ordering::Relaxed),
+                    )),
+            );
+        }
         if let Some(report) = &self.verify_report {
             view = view.child(
                 panel(p)
@@ -844,27 +858,19 @@ fn status_text(status: &CopyStatus) -> &'static str {
     }
 }
 
-fn progress_text(progress: Option<&CopyProgress>) -> (String, f32) {
+fn progress_text(progress: Option<&CopyProgress>) -> String {
     let Some(progress) = progress else {
-        return ("Starting…".into(), 0.);
-    };
-    let ratio = if progress.total_bytes == 0 {
-        0.
-    } else {
-        (progress.bytes as f64 / progress.total_bytes as f64).clamp(0., 1.) as f32
+        return "Starting…".into();
     };
     let phase = match progress.phase {
         CopyPhase::Copying => "Copying",
         CopyPhase::Verifying => "Verifying",
         CopyPhase::Finished => "Processed",
     };
-    (
-        format!(
-            "{phase} · File {} of {}",
-            progress.index + 1,
-            progress.total
-        ),
-        ratio,
+    format!(
+        "{phase} · File {} of {}",
+        progress.index + 1,
+        progress.total
     )
 }
 
@@ -994,8 +1000,46 @@ impl Render for TransferWindow {
                         .child(label("Plans contain file locations only.", p.muted).min_w_0()),
                 );
             }
+            if self.reviewing {
+                content = content.child(
+                    panel(p)
+                        .child(label("Checking selected paths…", p.text))
+                        .child(super::operation_progress::unknown(
+                            "transfer-review-progress",
+                            "Checking selected paths",
+                            p,
+                            self.appearance.motion && !cx.reduce_motion(),
+                        )),
+                );
+            }
             if running.is_some() {
-                let (status, ratio) = progress_text(self.progress.as_ref());
+                let status = progress_text(self.progress.as_ref());
+                let track = self
+                    .progress
+                    .as_ref()
+                    .filter(|progress| progress.total_bytes != 0)
+                    .map_or_else(
+                        || {
+                            super::operation_progress::unknown(
+                                "transfer-copy-progress",
+                                "Processing transfer",
+                                p,
+                                self.appearance.motion
+                                    && !cx.reduce_motion()
+                                    && !cancelling
+                                    && pause == pause::PauseState::Running,
+                            )
+                        },
+                        |progress| {
+                            super::operation_progress::known(
+                                "transfer-copy-progress",
+                                "Current file bytes processed",
+                                progress.bytes,
+                                progress.total_bytes,
+                                p,
+                            )
+                        },
+                    );
                 content = content.child(
                     panel(p)
                         .child(label(
@@ -1012,20 +1056,7 @@ impl Render for TransferWindow {
                             },
                             p.text,
                         ))
-                        .child(
-                            div()
-                                .h(px(5.))
-                                .w_full()
-                                .rounded_full()
-                                .bg(rgb(p.active))
-                                .child(
-                                    div()
-                                        .h_full()
-                                        .w(relative(ratio))
-                                        .rounded_full()
-                                        .bg(rgb(p.button)),
-                                ),
-                        ),
+                        .child(track),
                 );
             }
             if let Some(report) = &self.report {

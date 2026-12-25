@@ -251,6 +251,14 @@ impl TransferWindow {
                 p.muted,
             )),
         );
+        if state.busy {
+            content = content.child(super::super::operation_progress::unknown(
+                "transfer-move-progress",
+                "Processing reviewed move",
+                p,
+                self.appearance.motion && !cx.reduce_motion(),
+            ));
+        }
         if state.receipt.is_none() && state.reviewed.is_none() {
             content = content.child(
                 panel(p)

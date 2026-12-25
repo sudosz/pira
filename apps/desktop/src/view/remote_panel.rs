@@ -302,11 +302,23 @@ pub(super) fn add_server_dialog(
                 .max_w(px(580.))
                 .max_h((window_height - px(32.)).max(px(1.)))
                 .overflow_y_scroll()
-                .child(direct_server(state, p, cx, ready)),
+                .child(direct_server(
+                    state,
+                    p,
+                    cx,
+                    ready,
+                    this.motion && !cx.reduce_motion(),
+                )),
         )
 }
 
-fn direct_server(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: bool) -> Div {
+fn direct_server(
+    state: &RemoteBrowser,
+    p: Palette,
+    cx: &Context<Workspace>,
+    ready: bool,
+    animate: bool,
+) -> Div {
     let fields = |fields: [(&str, &gpui::Entity<crate::search_input::SearchInput>); 2]| {
         div()
             .flex()
@@ -419,6 +431,14 @@ fn direct_server(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, rea
                     .role(Role::Status)
                     .aria_label(message),
             )
+        })
+        .when_some(state.busy, |section, work| {
+            section.child(super::operation_progress::unknown(
+                "remote-connect-progress",
+                work,
+                p,
+                animate,
+            ))
         })
         .when(ready, |section| {
             section.child(
@@ -580,7 +600,18 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
     let ready = modal || (state.busy.is_none() && !this.picker_open);
     let mut body = div().flex().flex_col().gap_4();
     if let Some(note) = state.busy.or(state.notice).filter(|_| !modal) {
-        body = body.child(panel(p).child(label(note, p.text)));
+        body = body.child(
+            panel(p)
+                .child(label(note, p.text))
+                .when(state.busy.is_some(), |card| {
+                    card.child(super::operation_progress::unknown(
+                        "remote-operation-progress",
+                        note,
+                        p,
+                        this.motion && !cx.reduce_motion(),
+                    ))
+                }),
+        );
     }
     let Some(review) = &state.selection else {
         return match state.setup {

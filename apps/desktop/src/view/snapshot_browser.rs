@@ -12,6 +12,7 @@ pub(super) fn browse(
     browser: &Browser,
     close_focus: &FocusHandle,
     p: Palette,
+    animate: bool,
     cx: &Context<Workspace>,
 ) -> Div {
     let ready = browser.pending_folder().is_none();
@@ -30,6 +31,12 @@ pub(super) fn browse(
                     .role(Role::Status)
                     .aria_label(format!("Reading snapshot folder: {folder}")),
             )
+            .child(super::operation_progress::unknown(
+                "snapshot-folder-progress",
+                "Reading snapshot folder",
+                p,
+                animate,
+            ))
             .child(label(
                 "Leaving hides this result. The current metadata request may finish first.",
                 p.muted,
