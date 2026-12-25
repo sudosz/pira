@@ -387,20 +387,25 @@ pub(super) fn dialog(
         body = body.child(
             div()
                 .id("overview-trash-path")
+                .role(Role::Group)
+                .aria_label(format!("File path: {value}"))
                 .overflow_x_scroll()
                 .pb_1()
                 .child(label(value, p.text).flex_none()),
         );
     }
     if let Some(keeper) = &flow.duplicate_keeper {
+        let value = typography::path_label(keeper);
         body = body
             .child(label("Keep this copy", p.muted))
             .child(
                 div()
                     .id("duplicate-trash-keeper-path")
+                    .role(Role::Group)
+                    .aria_label(format!("Keep this copy: {value}"))
                     .overflow_x_scroll()
                     .pb_1()
-                    .child(label(typography::path_label(keeper), p.text).flex_none()),
+                    .child(label(value, p.text).flex_none()),
             )
             .child(label(
                 "The selected copy and keeper are byte-checked again immediately before the move. Matching bytes do not establish independent backups. Never remove a backup or reference copy.",

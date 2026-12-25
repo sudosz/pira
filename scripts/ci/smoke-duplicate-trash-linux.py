@@ -134,7 +134,10 @@ def drive(binary, stage):
             click("Move to Trash: \u2066remove.txt\u2069")
             confirm = wait(dialog, "explicit candidate Trash dialog")
             assert "remove.txt" in confirm.get_name()
-            assert any("keep.txt" in (n.get_name() or "") for n in tree(confirm)), "Keeper path absent from review"
+            wait(lambda: find(f"Keep this copy: \u2066{keep}\u2069", under=dialog()),
+                 "exact full keeper path accessible")
+            wait(lambda: find(f"File path: \u2066{remove}\u2069", under=dialog()),
+                 "exact full candidate path accessible")
             unchanged()
             click("Cancel", modal=True)
             wait(lambda: not dialog(), "cancel cleared review")
