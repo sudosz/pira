@@ -1376,7 +1376,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
     let ready = ready && model.reviewed_record().is_none();
     // History contains aggregate totals, not an index of individual files.
     let mut selectors = panel(p)
-        .child(heading("Track storage over time", p))
+        .child(heading("Track storage over time", p).id("history-workflow-title").role(Role::Heading).aria_label("Track storage over time"))
         .child(label("Save a folder’s totals at different times to see its growth. Unlike Catalog, history does not store a list of its files.", p.muted));
     for (id, title, hint, path, button, location) in [
         (
@@ -1403,7 +1403,17 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .pt_3()
             .border_t_1()
             .border_color(rgb(p.border))
-            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                label(title, p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .id(if matches!(location, Location::Store) {
+                        "history-store-step"
+                    } else {
+                        "history-folder-step"
+                    })
+                    .role(Role::Heading)
+                    .aria_label(title),
+            )
             .child(label(hint, p.muted))
             .child(label(
                 path.map(typography::path_label)
@@ -2300,7 +2310,7 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
     // Put the intent before the file picker and avoid displaying irrelevant forms.
     if !model.pending && model.selection.is_none() {
         body = body.child(panel(p)
-            .child(heading("What do you want to organize?", p))
+            .child(heading("What do you want to organize?", p).id("organizer-workflow-title").role(Role::Heading).aria_label("What do you want to organize?"))
             .child(div().flex().flex_wrap().gap_3()
                 .child(div().flex_1().min_w(px(200.)).flex().flex_col().gap_2()
                     .child(label("Batch rename", p.text).font_weight(FontWeight::SEMIBOLD))
@@ -2716,9 +2726,9 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
     }
     let mut card = panel(p)
         .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-            .child(heading("Plan automatic backups", p))
+            .child(heading("Plan automatic backups", p).id("schedule-workflow-title").role(Role::Heading).aria_label("Plan automatic backups"))
             .child(div().px_2().py_1().rounded(px(5.)).bg(rgb(p.active))
-                .child(label("PREVIEW ONLY", p.text))))
+                .child(label("PREVIEW ONLY", p.text).id("schedule-preview-status").role(Role::Status).aria_label("PREVIEW ONLY"))))
         .child(label("Choose when backups should run. Pira previews the calendar and can prepare Linux timer files for manual setup; nothing new is installed or started here.", p.muted))
         .child(div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
             .child(label("1 · When", p.text).font_weight(FontWeight::SEMIBOLD))
@@ -2731,7 +2741,7 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
         .child(div().flex().flex_col().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
             .child(label("2 · Repeat", p.text).font_weight(FontWeight::SEMIBOLD))
             .child(days)
-            .child(label(repeat_label(draft.days), p.muted)))
+            .child(label(repeat_label(draft.days), p.muted).id("schedule-repeat-summary").role(Role::Status).aria_label(repeat_label(draft.days))))
         .child(div().flex().flex_wrap().gap_2().pt_3().border_t_1().border_color(rgb(p.border))
             .child(action("backup-schedule-preview", "Preview next 7 runs", p, true,
                 |this, _, _, cx| this.preview_backup_schedule(cx), cx))
@@ -2759,13 +2769,20 @@ fn backup_schedule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) 
                         .p_3()
                         .rounded(px(7.))
                         .bg(rgb(p.active))
-                        .child(caption("NEXT PLANNED RUN", p))
+                        .child(
+                            caption("NEXT PLANNED RUN", p)
+                                .id("schedule-next-run-heading")
+                                .role(Role::Heading)
+                                .aria_label("NEXT PLANNED RUN"),
+                        )
                         .child(heading(next.local.clone(), p))
                         .child(label(format!("{} · UTC", next.utc), p.muted))
-                        .child(label(
-                            "Calendar prediction, not a configured backup.",
-                            p.muted,
-                        )),
+                        .child(
+                            label("Calendar prediction, not a configured backup.", p.muted)
+                                .id("schedule-next-run-notice")
+                                .role(Role::Status)
+                                .aria_label("Calendar prediction, not a configured backup."),
+                        ),
                 );
             }
             card = card.child(schedule_row(
@@ -3185,7 +3202,7 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         && !model.store_pending;
     let editable = ready && !model.store_form;
     let mut paths = panel(p)
-        .child(heading("Find files without scanning again", p))
+        .child(heading("Find files without scanning again", p).id("catalog-workflow-title").role(Role::Heading).aria_label("Find files without scanning again"))
         .child(label("Catalog keeps a private index of file names, paths, sizes and categories so you can search it later. Space history tracks only totals; neither is a backup of your files.", p.muted));
     for (store, title, hint, location, id, button) in [
         (
@@ -3212,7 +3229,17 @@ fn saved_catalog_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .pt_3()
             .border_t_1()
             .border_color(rgb(p.border))
-            .child(label(title, p.text).font_weight(FontWeight::SEMIBOLD))
+            .child(
+                label(title, p.text)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .id(if store {
+                        "catalog-store-step"
+                    } else {
+                        "catalog-folder-step"
+                    })
+                    .role(Role::Heading)
+                    .aria_label(title),
+            )
             .child(label(hint, p.muted))
             .child(label(
                 location
