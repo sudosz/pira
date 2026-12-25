@@ -70,18 +70,18 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         if not interface or not interface.get_n_actions() or not interface.do_action(0):
             die(f"Cannot activate accessible {node.get_name()!r}")
 
-    def send_key(key):
-        def mapped_window():
-            result = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
-                                     "--pid", str(pid), "--name", "^Pira$"],
-                                    capture_output=True, text=True, timeout=5)
-            if result.returncode not in (0, 1):
-                result.check_returncode()
-            windows = result.stdout.split()
-            if len(windows) > 1:
-                die("Expected exactly one Pira window on the private display")
-            return windows[0] if len(windows) == 1 else None
+    def mapped_window():
+        result = subprocess.run(["xdotool", "search", "--all", "--onlyvisible",
+                                 "--pid", str(pid), "--name", "^Pira$"],
+                                capture_output=True, text=True, timeout=5)
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        windows = result.stdout.split()
+        if len(windows) > 1:
+            die("Expected exactly one Pira window on the private display")
+        return windows[0] if len(windows) == 1 else None
 
+    def send_key(key):
         xid = wait(mapped_window, "the mapped Pira window before keyboard input")
         subprocess.run(["xdotool", "windowfocus", "--sync", xid, "key", key],
                        check=True, timeout=7)
@@ -735,6 +735,13 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             assert not find("Browse live") and not find("Root properties") and not find("Choose folder")
             bounds = trigger.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
             assert bounds.width == 34 and bounds.height == 34, "folder action grid changed"
+            # Xvfb lacks a window manager. AT-SPI activation alone does not
+            # give the top-level window OS focus, so AccessKit correctly
+            # withholds FOCUSED even when the menu has internal GPUI focus.
+            # Focus the exact fixture window without moving any menu focus.
+            xid = wait(mapped_window, "mapped Pira window before menu activation")
+            subprocess.run(["xdotool", "windowfocus", "--sync", xid], check=True, timeout=5)
+            assert subprocess.check_output(["xdotool", "getwindowfocus"], text=True, timeout=5).strip() == xid
             click(trigger)
             menu = wait(lambda: find("Folder actions menu"), "anchored folder menu")
             assert find("Root properties", under=menu) or find("Folder properties", under=menu)
