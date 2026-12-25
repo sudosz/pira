@@ -127,8 +127,11 @@ def drive(binary, stage):
             click("Duplicates", role=None)
             click("Find duplicate files")
             click("Open candidate group 1")
-            click("Set keeper: keep.txt")
-            click("Move to Trash: remove.txt")
+            # Path-bearing accessible names deliberately isolate bidirectional
+            # text. A keeper is a toggled Button in AccessKit, hence a native
+            # AT-SPI toggle button, not a push button.
+            click("Set keeper: \u2066keep.txt\u2069", role=Atspi.Role.TOGGLE_BUTTON)
+            click("Move to Trash: \u2066remove.txt\u2069")
             confirm = wait(dialog, "explicit candidate Trash dialog")
             assert "remove.txt" in confirm.get_name()
             assert any("keep.txt" in (n.get_name() or "") for n in tree(confirm)), "Keeper path absent from review"
@@ -136,7 +139,7 @@ def drive(binary, stage):
             click("Cancel", modal=True)
             wait(lambda: not dialog(), "cancel cleared review")
             unchanged()
-            click("Move to Trash: remove.txt")
+            click("Move to Trash: \u2066remove.txt\u2069")
             wait(dialog, "second independent review")
             click("Move to Trash", modal=True)
             wait(lambda: not remove.exists(), "only selected candidate moved")
