@@ -109,9 +109,11 @@ fn inode_summary(sample: &Capacity, p: Palette) -> Div {
 }
 
 pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    let selected = this.root.as_ref();
+    let volume = &this.folder_volume;
+    let selected = volume.path(this.root.as_deref());
+    let location = selected.map_or_else(|| "No folder selected".into(), typography::path_label);
     let supported = pira_core::health::SUPPORTED;
-    let allow_choose = this.cancel.is_none() && !this.picker_open;
+    let allow_choose = supported && this.cancel.is_none() && !this.picker_open;
     let mut card = panel(p).p_5().child(
         div()
             .flex()
@@ -128,35 +130,33 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     .min_w(px(210.))
                     .child(heading("Folder volume", p))
                     .child(
-                        label(
-                            selected.map_or_else(
-                                || "No folder selected".into(),
-                                |root| typography::path_label(root),
-                            ),
-                            p.muted,
-                        )
-                        .truncate(),
+                        label(location.clone(), p.muted)
+                            .id("volume-folder-location")
+                            .role(Role::Status)
+                            .aria_label("Folder used for space")
+                            .aria_description(location)
+                            .truncate(),
                     ),
             )
             .when(allow_choose, |row| {
                 row.child(action(
                     "health-choose-folder",
-                    "Choose folder",
+                    "Choose folder for space",
                     p,
                     false,
-                    |this, _, _, cx| this.choose(cx),
+                    |this, _, _, cx| this.choose_volume_folder(cx),
                     cx,
                 ))
             })
             .when(
-                supported && selected.is_some() && !this.health_pending,
+                supported && selected.is_some() && !volume.pending && !this.picker_open,
                 |row| {
                     row.child(action(
                         "read-capacity",
-                        if this.health_result.is_some() {
-                            "Refresh space"
-                        } else {
-                            "Read space"
+                        match &volume.result {
+                            Some(Ok(_)) => "Refresh space",
+                            Some(Err(_)) => "Retry read",
+                            None => "Read space",
                         },
                         p,
                         true,
@@ -172,24 +172,59 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
             p.muted,
         ));
     }
+    if volume.picker_error {
+        let error = "The folder picker could not open. Try again.";
+        card = card.child(
+            label(error, p.text)
+                .id("volume-picker-error")
+                .role(Role::Status)
+                .aria_label(error),
+        );
+    }
     if selected.is_none() {
         return card.child(label(
-            "Choose a folder to see space on its filesystem.",
+            "Choose a folder to read space on its filesystem. No file scan.",
             p.muted,
         ));
     }
     card = card.child(label(
-        "Space on this folder’s filesystem, not on the drive selected above.",
+        "Space on this folder’s filesystem. No file scan or disk health check.",
         p.dim,
     ));
-    if this.health_pending {
-        card = card.child(label("Reading space…", p.muted));
-    } else if let Some(result) = &this.health_result {
+    if volume.pending {
+        let status = if volume.result.is_some() {
+            "Refreshing space… Showing the previous reading."
+        } else {
+            "Reading folder space…"
+        };
+        card = card
+            .child(
+                label(status, p.muted)
+                    .id("volume-reading-status")
+                    .role(Role::Status)
+                    .aria_label(status),
+            )
+            .child(super::operation_progress::unknown(
+                "health-capacity-progress",
+                "Reading folder space",
+                p,
+                this.motion && !cx.reduce_motion(),
+            ));
+    }
+    if let Some(result) = &volume.result {
         card = match result {
             Ok(sample) => card
                 .child(space_summary(sample, p))
                 .child(inode_summary(sample, p)),
-            Err(error) => card.child(label(format!("Could not read space: {error}"), p.muted)),
+            Err(error) => {
+                let status = format!("Could not read space: {error}");
+                card.child(
+                    label(status.clone(), p.text)
+                        .id("volume-read-error")
+                        .role(Role::Status)
+                        .aria_label(status),
+                )
+            }
         };
     }
     card

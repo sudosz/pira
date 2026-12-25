@@ -270,6 +270,117 @@ pub struct ScanActivity {
     latest: Arc<Mutex<ScanActivitySnapshot>>,
 }
 
+/// Volume space is a read-only observation, independent of the workspace
+/// inventory. Choosing a volume folder never changes the scan root.
+#[derive(Default)]
+pub struct FolderVolume {
+    selected: Option<PathBuf>,
+    pub result: Option<Result<health::Capacity, String>>,
+    pub pending: bool,
+    pub picker_error: bool,
+    generation: u64,
+}
+
+impl FolderVolume {
+    pub fn path<'a>(&'a self, scan_root: Option<&'a Path>) -> Option<&'a Path> {
+        self.selected.as_deref().or(scan_root)
+    }
+
+    fn invalidate(&mut self) {
+        self.result = None;
+        self.pending = false;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn select(&mut self, path: PathBuf) {
+        self.selected = Some(path);
+        self.picker_error = false;
+        self.invalidate();
+    }
+
+    fn scan_root_changed(&mut self) {
+        if self.selected.is_none() {
+            self.invalidate();
+        }
+    }
+
+    fn begin(&mut self, scan_root: Option<&Path>) -> Option<(PathBuf, u64)> {
+        if self.pending {
+            return None;
+        }
+        let path = self.path(scan_root)?.to_path_buf();
+        self.generation = self.generation.wrapping_add(1);
+        self.pending = true;
+        // Keep a successful reading visible during refresh for the same
+        // volume, but do not keep an obsolete error visible while retrying.
+        if self.result.as_ref().is_some_and(Result::is_err) {
+            self.result = None;
+        }
+        Some((path, self.generation))
+    }
+
+    fn finish(&mut self, generation: u64, result: Result<health::Capacity, String>) -> bool {
+        if self.generation != generation || !self.pending {
+            return false;
+        }
+        self.pending = false;
+        self.result = Some(result);
+        true
+    }
+}
+
+#[cfg(test)]
+mod folder_volume_tests {
+    use super::*;
+
+    fn sample(total: u64) -> Result<health::Capacity, String> {
+        Ok(health::Capacity {
+            total_bytes: total,
+            free_bytes: total / 2,
+            available_bytes: total / 2,
+            inodes: None,
+        })
+    }
+
+    #[test]
+    fn selecting_volume_does_not_replace_or_follow_scan_root() {
+        let mut volume = FolderVolume::default();
+        let root = Path::new("scan");
+        assert_eq!(volume.path(Some(root)), Some(root));
+        let (_, old) = volume.begin(Some(root)).unwrap();
+        volume.select(PathBuf::from("volume"));
+        let (path, generation) = volume.begin(Some(root)).unwrap();
+        assert_eq!(path, Path::new("volume"));
+        assert!(!volume.finish(old, sample(100)));
+        assert!(volume.pending);
+        volume.scan_root_changed();
+        assert_eq!(
+            volume.path(Some(Path::new("new-scan"))),
+            Some(path.as_path())
+        );
+        assert!(volume.finish(generation, sample(200)));
+        assert_eq!(volume.result, Some(sample(200)));
+    }
+
+    #[test]
+    fn default_folder_root_change_rejects_stale_reading_and_same_folder_refresh_keeps_it() {
+        let mut volume = FolderVolume::default();
+        assert!(volume.begin(None).is_none());
+        let (_, old) = volume.begin(Some(Path::new("old"))).unwrap();
+        assert!(volume.begin(Some(Path::new("old"))).is_none());
+        volume.scan_root_changed();
+        let (_, fresh) = volume.begin(Some(Path::new("new"))).unwrap();
+        assert!(!volume.finish(old, sample(100)));
+        assert!(volume.finish(fresh, sample(200)));
+        let (_, refresh) = volume.begin(Some(Path::new("new"))).unwrap();
+        assert_eq!(volume.result, Some(sample(200)));
+        assert!(!volume.finish(fresh, sample(150)));
+        assert!(volume.pending);
+        assert!(volume.finish(refresh, Err("unavailable".into())));
+        assert_eq!(volume.result, Some(Err("unavailable".into())));
+    }
+}
+
 pub struct Workspace {
     pub page: Page,
     pub intro_skipped: bool,
@@ -392,8 +503,7 @@ pub struct Workspace {
     pub package_inventory: crate::view::package_inventory::State,
     #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
     pub app_inventory: crate::view::app_inventory::State,
-    pub health_result: Option<Result<health::Capacity, String>>,
-    pub health_pending: bool,
+    pub folder_volume: FolderVolume,
     #[cfg(windows)]
     pub windows_health: crate::view::windows_health::WindowsHealth,
     #[cfg(target_os = "macos")]
@@ -406,7 +516,6 @@ pub struct Workspace {
     pub smart_review: crate::smart_review::Review,
     #[cfg(target_os = "linux")]
     pub smart_discovery: crate::smart_discovery::Discovery,
-    health_generation: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub scan_activity: Option<ScanActivity>,
     pub message: String,
@@ -658,8 +767,7 @@ impl Workspace {
             package_inventory: Default::default(),
             #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
             app_inventory: Default::default(),
-            health_result: None,
-            health_pending: false,
+            folder_volume: FolderVolume::default(),
             #[cfg(windows)]
             windows_health: Default::default(),
             #[cfg(target_os = "macos")]
@@ -672,7 +780,6 @@ impl Workspace {
             smart_review: Default::default(),
             #[cfg(target_os = "linux")]
             smart_discovery: Default::default(),
-            health_generation: 0,
             cancel: None,
             scan_activity: None,
             message: "Choose a location to begin. No background scanning.".into(),
@@ -1080,27 +1187,56 @@ impl Workspace {
         cx.notify();
     }
 
-    pub fn read_capacity(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.root.clone() else {
-            return;
-        };
-        if self.health_pending {
+    pub fn choose_volume_folder(&mut self, cx: &mut Context<Self>) {
+        if !health::SUPPORTED
+            || self.cancel.is_some()
+            || self.picker_open
+            || self.compare_scope_dialog.is_some()
+        {
             return;
         }
-        self.health_pending = true;
-        let generation = self.health_generation;
+        self.folder_volume.picker_error = false;
+        self.picker_open = true;
+        cx.notify();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Choose folder to read filesystem space".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let result = picker.await;
+            let _ = this.update(cx, |this, cx| {
+                this.picker_open = false;
+                match result {
+                    Ok(Ok(Some(paths))) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            this.folder_volume.select(path);
+                            this.read_capacity(cx);
+                        }
+                    }
+                    Ok(Ok(None)) => {}
+                    _ => this.folder_volume.picker_error = true,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn read_capacity(&mut self, cx: &mut Context<Self>) {
+        let Some((path, generation)) = self.folder_volume.begin(self.root.as_deref()) else {
+            return;
+        };
         let job = cx.background_spawn(async move {
             health::capacity(&path).map_err(|error| error.to_string())
         });
         cx.spawn(async move |weak, cx| {
             let result = job.await;
             let _ = weak.update(cx, |this, cx| {
-                if this.health_generation != generation {
-                    return;
+                if this.folder_volume.finish(generation, result) {
+                    cx.notify();
                 }
-                this.health_result = Some(result);
-                this.health_pending = false;
-                cx.notify();
             });
         })
         .detach();
@@ -1202,9 +1338,7 @@ impl Workspace {
             self.overview_trash.reset_for_scan();
             self.overview_delete.reset_for_scan();
         }
-        self.health_result = None;
-        self.health_pending = false;
-        self.health_generation = self.health_generation.wrapping_add(1);
+        self.folder_volume.scan_root_changed();
         self.scan = None;
         // The previous tall results view may have been scrolled far down.
         // Show the new live activity from its beginning, not the old offset.
