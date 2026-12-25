@@ -740,6 +740,20 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             assert find("Root properties", under=menu) or find("Folder properties", under=menu)
             assert find("Copy folder path", under=menu) and find("Browse live", under=menu)
             assert find("Choose folder", under=menu)
+            def menu_focus(label):
+                node = find(label)
+                return node if node and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None
+            wait(lambda: menu_focus("Root properties") or menu_focus("Folder properties"), "menu opens with Properties focused")
+            send_key("Down")
+            wait(lambda: menu_focus("Copy folder path"), "Down moves to copy folder path")
+            send_key("Tab")
+            wait(lambda: menu_focus("Choose folder"), "Tab cycles within folder actions")
+            send_key("shift+Tab")
+            wait(lambda: menu_focus("Copy folder path"), "Shift+Tab reverses within menu")
+            send_key("End")
+            wait(lambda: menu_focus("Browse live"), "End reaches last available action")
+            send_key("Home")
+            wait(lambda: menu_focus("Root properties") or menu_focus("Folder properties"), "Home returns to the first action")
             send_key("Escape")
             wait(lambda: not find("Folder actions menu") and not find("Browse live"), "Escape closes menu")
             wait(lambda: (node if (node := find("Folder actions")) and
@@ -747,7 +761,28 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                  "menu dismissal restores trigger focus")
             send_key("Return")
             wait(lambda: find("Folder actions menu"), "keyboard reopens folder actions")
-            print("Indexed toolbar: compact folder actions hide secondary commands, expose all actions on demand, and restore focus.")
+            # Scope must follow the indexed folder, not selection or a stale menu.
+            send_key("Escape")
+            click(wait(lambda: find("Folders"), "indexed folder mode"))
+            indexed_root = stage / "indexed-fixture"
+            indexed_before = fixture_state(indexed_root)
+            for folder_name in ("Scope A", "گزارش"):
+                def folder_target():
+                    return next((node for node in tree(app()) if (node.get_name() or "").translate({0x2066: None, 0x2069: None}) == "Open folder " + folder_name), None)
+                click(wait(folder_target, "indexed folder " + folder_name))
+                click(wait(lambda: find("Folder actions"), "actions in current indexed subfolder"))
+                scoped = wait(lambda: find("Folder actions menu"), "current folder actions menu")
+                click(wait(lambda: find("Copy folder path", under=scoped), "copy scoped folder path"))
+                def folder_scope_clipboard():
+                    result = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=2)
+                    return result.returncode == 0 and result.stdout == os.fsencode(indexed_root / folder_name)
+                wait(folder_scope_clipboard, "exact current folder path after switching scope")
+                click(wait(lambda: find("Root"), "return to indexed root"))
+                wait(folder_target, "restored indexed folder rows")
+            assert fixture_state(indexed_root) == indexed_before, "folder commands changed indexed fixture"
+            click(wait(lambda: find("Folder actions"), "reopen current root menu for live browse"))
+            wait(lambda: find("Folder actions menu"), "current root menu before live browse")
+            print("Indexed toolbar: keyboard traversal and focus restoration, exact two indexed folder scopes, unchanged fixture.")
         browse_action = wait(lambda: find(browse_label), "scan-free Browse action")
         click(browse_action)
         wait(lambda: find("Live folder"), "explicit live folder")
@@ -1435,6 +1470,14 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         result = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=2)
         return result.returncode == 0 and result.stdout == os.fsencode(stage / "fixture" / "read-only.txt")
     wait(selected_clipboard, "selected path clipboard matches exact fixture")
+    click(wait(lambda: find("Folder actions"), "folder menu with a file selected"))
+    folder_menu = wait(lambda: find("Folder actions menu"), "scoped folder menu")
+    click(wait(lambda: find("Copy folder path", under=folder_menu), "folder path distinct from selected file"))
+    def folder_clipboard():
+        result = subprocess.run(["xclip", "-selection", "clipboard", "-o"], capture_output=True, timeout=2)
+        return result.returncode == 0 and result.stdout == os.fsencode(stage / "fixture")
+    wait(folder_clipboard, "copy exact indexed root without extra separator")
+    wait(lambda: selection_exact("read-only.txt") and not find("Folder actions menu"), "folder action leaves exact file selection intact")
     after = wait(indexed_geometry, "selected rows preserve pitch and alignment")
     # Selection adds its existing toolbar, so absolute row y may move. The
     # surface width/height and row-to-row pitch must remain unchanged.
@@ -1464,8 +1507,12 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
          "exact file receives keyboard focus")
     send_key("space")
     wait(lambda: selection_exact("read-only.txt"), "keyboard replaces selection with exact focused file")
-    click(wait(lambda: find("Clear selection"), "clear inset row selection"))
+    clear = wait(lambda: find("Clear selection"), "clear inset row selection")
+    assert clear.get_component_iface().grab_focus(), "Clear selection was not keyboard focusable"
+    wait(lambda: (node if (node := find("Clear selection")) and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None), "clear selection owns focus")
+    send_key("Return")
     wait(lambda: selection_exact() and indexed_geometry(), "selection clear restores plain rows")
+    wait(lambda: (node if (node := find("Search indexed files")) and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None), "clear selection returns focus to stable search")
     print("Indexed row selection: exact AT-SPI state and counter, contextual single-file actions and clipboard, mouse replacement, checkbox, keyboard, hover, clear, and unchanged row pitch.")
 
     def focused_sort(label):
@@ -1884,6 +1931,9 @@ def main():
         indexed = stage / "indexed-fixture"
         indexed.mkdir(mode=0o700)
         (indexed / "indexed-only.txt").write_bytes(b"separate synthetic scan root")
+        for name in ("Scope A", "گزارش"):
+            (indexed / name).mkdir(mode=0o700)
+            (indexed / name / "scope.txt").write_bytes(name.encode("utf-8"))
     if args.live_browse:
         (fixture / "nested fixture").mkdir()
         (fixture / "temporary empty folder").mkdir()

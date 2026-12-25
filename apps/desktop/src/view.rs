@@ -3816,7 +3816,9 @@ fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div 
 
 fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
     let path = this.folder_path.as_deref();
-    let current = path.map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
+    let current = path
+        .filter(|path| !path.as_os_str().is_empty())
+        .map_or_else(|| scan.root.clone(), |path| scan.root.join(path));
     let current = typography::path_label(&current);
     let toolbar = folder_toolbar(this, p, cx)
         .child(explorer_navigation_button(
@@ -5724,12 +5726,7 @@ impl Render for Workspace {
                     cx.stop_propagation();
                     this.close_add_server(window, cx);
                 }
-                if this.file_location_menu_open
-                    && event.keystroke.key == "escape"
-                    && event.keystroke.modifiers.number_of_modifiers() == 0
-                {
-                    cx.stop_propagation();
-                    file_location_menu::close(this, window, cx);
+                if file_location_menu::handle_key(this, event, window, cx) {
                     return;
                 }
                 if matches!(this.page, Page::Files | Page::Overview)
@@ -5871,6 +5868,9 @@ impl Render for Workspace {
                     quick_start::cycle_focus(this, window, cx);
                 } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
+                } else if this.file_location_menu_open {
+                    cx.stop_propagation();
+                    file_location_menu::cycle_focus(this, false, window, cx);
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, false, window, cx);
@@ -5888,6 +5888,9 @@ impl Render for Workspace {
                     quick_start::cycle_focus(this, window, cx);
                 } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
+                } else if this.file_location_menu_open {
+                    cx.stop_propagation();
+                    file_location_menu::cycle_focus(this, true, window, cx);
                 } else if this.file_inspection.is_some() {
                     cx.stop_propagation();
                     file_properties::cycle_focus(this, true, window, cx);

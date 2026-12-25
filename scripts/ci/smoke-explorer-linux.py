@@ -549,30 +549,63 @@ def check_folder_hotkey_focus(window, image):
     wait_for(window, image, "matching", region=lambda row: int(row["left"]) > 185)
 
 
+def folder_switch_target(rows):
+    """Locate the exact All files switch, even when OCR fuses its words."""
+    def toolbar(row):
+        return int(row["left"]) > 850 and 60 < int(row["top"]) < 110
+
+    if fused := find(rows, "allfiles", region=toolbar):
+        return fused
+    first = find(rows, "all", region=toolbar)
+    last = find(rows, "files", region=toolbar)
+    if first and last and 0 < int(last["left"]) - int(first["left"]) < 45 and abs(int(last["top"]) - int(first["top"])) <= 5:
+        return {**first, "width": str(int(last["left"]) + int(last["width"]) - int(first["left"]))}
+    return None
+
+
 def check_properties_escape_focus(window, image):
     def modal_content(row):
         return 290 < int(row["left"]) < 890 and int(row["top"]) > 160
 
-    def toolbar(row):
-        return int(row["left"]) > 185 and int(row["top"]) < 160
+    def menu_item(row):
+        return int(row["left"]) > 870 and 105 < int(row["top"]) < 260
 
     def motion_switch(row):
         return int(row["left"]) < 175
 
-    # Exercise the same dismissal and immediate keyboard re-entry with the
-    # normal preference, then after changing the actual Reduce motion switch.
-    # Do not wait for a transition between Escape and the follow-up Return.
+    def open_menu_by_pointer():
+        # The compact 34px folder-actions trigger sits just right of the
+        # indexed location switch. Verify anchored menu before activating it.
+        deadline = time.monotonic() + 18
+        while time.monotonic() < deadline:
+            if switch := folder_switch_target(words(window, image)):
+                x = int(switch["left"]) + int(switch["width"]) + 28
+                y = int(switch["top"]) + int(switch["height"]) // 2
+                run("xdotool", "mousemove", "--window", window, str(x), str(y), "click", "1")
+                return
+            time.sleep(.18)
+        raise RuntimeError("Expected the indexed All files switch beside folder actions")
+
+    def properties_from_menu(*, keyboard=False):
+        wait_for(window, image, "Copy", region=menu_item)
+        item = wait_for(window, image, "Properties", region=menu_item)
+        if keyboard:
+            run("xdotool", "key", "Return")
+        else:
+            click(window, item)
+        wait_for(window, image, "Location", region=modal_content)
+
+    # Escape restores the compact trigger; Return opens its menu, focused on
+    # Properties. Another Return opens General, not the old Permissions tab.
     for reduced in (False, True):
         if reduced:
             click(window, wait_for(window, image, "Reduce", region=motion_switch))
-        click(window, wait_for(window, image, "Properties", region=toolbar))
-        wait_for(window, image, "Location", region=modal_content)
+        open_menu_by_pointer()
+        properties_from_menu()
         click(window, wait_for(window, image, "Permissions", region=modal_content))
         wait_for(window, image, "Owner", absent="Location", region=modal_content)
         run("xdotool", "key", "--delay", "8", "Escape", "Return")
-        # Returning to the same button must reopen General, not leave the
-        # dismissed dialog on Permissions or send Return to another page.
-        wait_for(window, image, "Location", region=modal_content)
+        properties_from_menu(keyboard=True)
         run("xdotool", "key", "Escape")
         wait_for(window, image, "South.txt", absent="Location")
 

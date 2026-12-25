@@ -1,7 +1,7 @@
 use super::{Palette, explorer_name_cell, file_row_with_name, label, overview_files};
 use crate::{table_order, workspace::Workspace};
 use gpui::{
-    Bounds, Context, DispatchPhase, Div, HitboxBehavior, MouseButton, MouseDownEvent,
+    Bounds, Context, DispatchPhase, Div, Focusable, HitboxBehavior, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Role, ScrollHandle, Toggled, canvas, div, fill, point,
     prelude::*, px, rgb, size,
 };
@@ -166,7 +166,10 @@ pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         super::chart_button(
             "clear-files-selection",
             p,
-            |this, _, _, cx| {
+            |this, _, window, cx| {
+                // Context controls disappear immediately on clearing. Land on
+                // the stable indexed search field instead of a dead focus node.
+                window.focus(&this.file_query.read(cx).focus_handle(cx), cx);
                 this.file_selection = Selection::default();
                 cx.notify();
             },

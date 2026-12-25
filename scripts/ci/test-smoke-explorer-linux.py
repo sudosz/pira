@@ -82,6 +82,15 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(recover(rows[:-2], [anchor]))
         self.assertIsNone(recover(rows + [anchor], [anchor]))
 
+    def test_folder_switch_target_requires_actual_toolbar_location(self):
+        target = SMOKE["folder_switch_target"]
+        fused = row("Allfiles", 1052, 80)
+        self.assertEqual(target([fused]), fused)
+        split = [row("All", 1052, 80), row("files", 1070, 80)]
+        self.assertEqual(target(split)["left"], "1052")
+        self.assertIsNone(target([row("All", 1052, 80), row("files", 1070, 240)]))
+        self.assertIsNone(target([row("Allfiles", 235, 280)]))
+
     def test_stale_frame_cannot_confirm_a_target(self):
         stable = [row("Atlas", 245, 280), row("Folder", 430, 280), row("South.txt", 245, 310)]
         stale = stable + [row("No matching files", 245, 340)]

@@ -103,7 +103,11 @@ fn open_folder(
     };
     let root = relative.as_os_str().is_empty();
     let item = Item::Folder {
-        path: scan.root.join(relative),
+        path: if root {
+            scan.root.clone()
+        } else {
+            scan.root.join(relative)
+        },
         bytes: folder.total.bytes,
         allocated: root.then_some(scan.allocated_bytes).flatten(),
         files: folder.total.files,
@@ -130,6 +134,7 @@ pub(super) fn folder_button(
 ) -> impl IntoElement {
     let relative = relative.to_path_buf();
     let page = this.page;
+    let expected_location = super::file_location_menu::location_path(this);
     let text = if page == Page::Files && this.folder_path.is_none() {
         "Root properties"
     } else {
@@ -139,14 +144,22 @@ pub(super) fn folder_button(
         "indexed-folder-properties",
         p,
         move |this, _, window, cx| {
-            if this.page == page {
+            if this.page == page
+                && (page != Page::Files
+                    || (this.file_location_menu_open
+                        && super::file_location_menu::location_path(this) == expected_location))
+            {
                 this.file_location_menu_open = false;
                 open_folder(this, &relative, window, cx);
             }
         },
         cx,
     )
-    .when(page == Page::Files, |button| button.h(px(34.)))
+    .when(page == Page::Files, |button| {
+        button
+            .h(px(34.))
+            .track_focus(&this.file_location_action_focus[0])
+    })
     .when(page != Page::Files, |button| {
         button.track_focus(&this.folder_properties_focus)
     })
