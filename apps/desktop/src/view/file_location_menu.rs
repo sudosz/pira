@@ -147,7 +147,17 @@ pub(super) fn render(
                 this.largest_file_menu = None;
                 this.categories_open = false;
                 this.file_location_menu_open = true;
-                focus_edge(this, false, window, cx);
+                // The deferred popup is not in the rendered dispatch/accessibility tree yet.
+                // Keep the anchor focused until its child handles have been registered.
+                window.focus(&this.folder_properties_focus, cx);
+                cx.on_next_frame(window, |this, window, cx| {
+                    if this.page == Page::Files
+                        && this.file_location_menu_open
+                        && this.folder_properties_focus.is_focused(window)
+                    {
+                        focus_edge(this, false, window, cx);
+                    }
+                });
                 cx.notify();
             }
         }));
