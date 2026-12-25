@@ -1433,7 +1433,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def indexed_geometry():
         try:
             extent = lambda node: node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
-            name_header = find("Sort by NAME / PATH: not sorted")
+            name_header = find("Select all files")
             date_header = next((node for node in tree(app())
                                 if (node.get_name() or "").startswith("Sort by MODIFIED:")), None)
             if name_header is None or date_header is None:
@@ -1520,24 +1520,51 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         subprocess.run(["import", "-window", sort_windows[0], str(screenshots / "indexed-row-inset.png")],
                        check=True, timeout=7)
 
+    def header_state(expected):
+        header = find("Select all files")
+        if not header or header.get_role() != Atspi.Role.CHECK_BOX:
+            return False
+        states = header.get_state_set()
+        checked = states.contains(Atspi.StateType.CHECKED)
+        mixed = states.contains(Atspi.StateType.INDETERMINATE)
+        return (checked, mixed) == expected
+
+    wait(lambda: header_state((False, True)), "one manual selection exposes a mixed header checkbox")
     pointer_click(wait(lambda: indexed_named("Select small-sort.txt"), "native second file target"))
-    wait(lambda: selection_exact("small-sort.txt"), "plain click replaces exact file selection")
-    pointer_click(wait(lambda: find("Add file to selection"), "add first file checkbox"))
-    wait(lambda: selection_exact("read-only.txt", "small-sort.txt"), "checkbox adds exact second selection")
+    wait(lambda: selection_exact("read-only.txt", "small-sort.txt") and header_state((True, False)),
+         "name click toggles second file and checks the header")
+    click(wait(lambda: find("Select all files"), "checked select-all header"))
+    wait(lambda: selection_exact() and header_state((False, False)), "checked header clears all")
+    select_all = wait(lambda: find("Select all files"), "unchecked select-all header")
+    assert select_all.get_component_iface().grab_focus(), "Select all must be keyboard focusable"
+    wait(lambda: (node if (node := find("Select all files")) and
+                  node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+         "select-all header owns keyboard focus")
+    send_key("space")
+    wait(lambda: selection_exact("read-only.txt", "small-sort.txt") and header_state((True, False)),
+         "keyboard header selects all current results")
+    pointer_click(wait(lambda: find("Deselect file", under=indexed_named("Select read-only.txt")),
+                       "deselect exact first file checkbox"))
+    wait(lambda: selection_exact("small-sort.txt") and header_state((False, True)),
+         "individual checkbox deselects and returns header to mixed")
+    click(wait(lambda: find("Select all files"), "mixed select-all header"))
+    wait(lambda: selection_exact("read-only.txt", "small-sort.txt") and header_state((True, False)),
+         "mixed header selects all again")
     target = wait(lambda: indexed_named("Select read-only.txt"), "keyboard file target")
     assert target.get_component_iface().grab_focus(), "could not focus exact file target"
     wait(lambda: (node if (node := indexed_named("Select read-only.txt")) and
                   node.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
          "exact file receives keyboard focus")
     send_key("space")
-    wait(lambda: selection_exact("read-only.txt"), "keyboard replaces selection with exact focused file")
+    wait(lambda: selection_exact("small-sort.txt") and header_state((False, True)),
+         "keyboard toggles off the exact focused file")
     clear = wait(lambda: find("Clear selection"), "clear inset row selection")
     assert clear.get_component_iface().grab_focus(), "Clear selection was not keyboard focusable"
     wait(lambda: (node if (node := find("Clear selection")) and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None), "clear selection owns focus")
     send_key("Return")
     wait(lambda: selection_exact() and indexed_geometry(), "selection clear restores plain rows")
     wait(lambda: (node if (node := find("Search indexed files")) and node.get_state_set().contains(Atspi.StateType.FOCUSED) else None), "clear selection returns focus to stable search")
-    print("Indexed row selection: exact AT-SPI state and counter, contextual single-file actions and clipboard, mouse replacement, checkbox, keyboard, hover, clear, and unchanged row pitch.")
+    print("Indexed row selection: exact states, tri-state select-all, name toggle, keyboard, scoped actions, hover, clear and unchanged row pitch.")
 
     def focused_sort(label):
         node = find(label)
@@ -1548,8 +1575,10 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: file_order() == ["small-sort.txt", "read-only.txt"], "actual smallest-first rows")
     wait(lambda: focused_sort("Sort by LOGICAL SIZE: ascending"), "ascending header retains keyboard focus")
     send_key("Return")
-    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "descending sort from keyboard")
-    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "actual largest-first rows")
+    wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "third sort state restores original order")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "original indexed order restored")
+    click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "restart size sort"))
+    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "descending sort after reset")
     modified = wait(lambda: find("Sort by MODIFIED: not sorted"), "indexed modified column on wide layout")
     click(modified)
     wait(lambda: find("Sort by MODIFIED: descending"), "newest-first state")
@@ -1570,18 +1599,21 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     wait(lambda: find("Sort by LOGICAL SIZE: descending"), "size sort active")
     wait(lambda: find("Sort by MODIFIED: not sorted"), "inactive modified sort stays reachable at compact width")
     def compact_headers_fit():
-        name_node = find("Sort by NAME / PATH: not sorted")
+        name_node = find("Sort by NAME: not sorted")
         date_node = find("Sort by MODIFIED: not sorted")
-        if name_node is None or date_node is None:
+        type_node = find("Sort by TYPE: not sorted")
+        if name_node is None or date_node is None or type_node is None:
             return False
         # GPUI's private X11 backend reports window-relative SCREEN extents.
         try:
             name = name_node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
             date = date_node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+            kind = type_node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
         except GLib.Error:
             return False
-        return (name.width >= 100 and date.width >= 85 and
-                name.x + name.width <= date.x and date.x + date.width <= 880)
+        return (name.width >= 70 and kind.width >= 56 and date.width >= 85 and
+                name.x + name.width <= kind.x and kind.x + kind.width <= date.x
+                and date.x + date.width <= 880)
     wait(compact_headers_fit, "compact name and modified headers fit without overlap")
     wait(indexed_geometry, "compact inset rows still align with column headers and action targets")
     click(wait(lambda: find("Sort by MODIFIED: not sorted"), "compact modified sort"))
@@ -1592,6 +1624,15 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "restore size sorting before search"))
     wait(lambda: find("Sort by LOGICAL SIZE: descending"), "largest-first sort restored")
     wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "largest-first order restored")
+    click(wait(lambda: find("Sort by TYPE: not sorted"), "type header"))
+    wait(lambda: find("Sort by TYPE: ascending"), "extension ascending")
+    click(wait(lambda: find("Sort by TYPE: ascending"), "ascending type header"))
+    wait(lambda: find("Sort by TYPE: descending"), "extension descending")
+    click(wait(lambda: find("Sort by TYPE: descending"), "descending type header"))
+    wait(lambda: find("Sort by TYPE: not sorted"), "extension order reset")
+    wait(lambda: file_order() == ["read-only.txt", "small-sort.txt"], "original order after type reset")
+    click(wait(lambda: find("Sort by LOGICAL SIZE: not sorted"), "restore explicit size sort"))
+    wait(lambda: find("Sort by LOGICAL SIZE: descending"), "explicit descending size restored")
     send_key("ctrl+f")
     wait(lambda: (field if (field := find("Search indexed files")) and
                   field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
@@ -1602,6 +1643,18 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     subprocess.run(["xdotool", "type", "--clearmodifiers", "--delay", "0", "small-sort"],
                    check=True, timeout=5)
     wait(lambda: file_order() == ["small-sort.txt"], "only newest search result is visible")
+    click(wait(lambda: find("Select all files"), "select all filtered results"))
+    wait(lambda: find("1 selected") and header_state((True, False))
+         and not indexed_named("Select read-only.txt")
+         and indexed_named("Select small-sort.txt").get_state_set().contains(Atspi.StateType.PRESSED),
+         "select-all applies only to the exact filtered result, never hidden rows")
+    click(wait(lambda: find("Select all files"), "clear filtered selection"))
+    wait(lambda: not find("1 selected") and header_state((False, False)), "filtered selection clears")
+    send_key("ctrl+f")
+    wait(lambda: (field if (field := find("Search indexed files")) and
+                  field.get_state_set().contains(Atspi.StateType.FOCUSED) else None),
+         "search regains focus after header selection")
+
 
     # Ctrl+K exercises the actual modal and input, with exact semantic labels
     # rather than OCR matching a background file-search hint.

@@ -430,6 +430,16 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
 const CATEGORY_COLUMN_WIDTH: f32 = 132.;
 
 fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palette) -> Div {
+    file_row_with_name_width(name, kind, bytes, CATEGORY_COLUMN_WIDTH, p)
+}
+
+fn file_row_with_name_width(
+    name: impl IntoElement,
+    kind: String,
+    bytes: u64,
+    category_width: f32,
+    p: Palette,
+) -> Div {
     div()
         .w_full()
         .flex()
@@ -441,7 +451,7 @@ fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palet
         .child(name)
         .child(
             div()
-                .w(px(CATEGORY_COLUMN_WIDTH))
+                .w(px(category_width))
                 .flex_none()
                 .text_size(px(12.))
                 .text_color(rgb(p.dim))
@@ -3921,6 +3931,7 @@ fn indexed_folder_row(
     let surface = files_interactions::indexed_row_surface(
         explorer_name_cell(name, true, p),
         "Folder".into(),
+        "Folder".into(),
         bytes,
         p,
     )
@@ -4075,26 +4086,28 @@ fn sort_header<C: Copy + Eq + 'static>(
     columns: &[(C, &'static str, Option<f32>, bool)],
     id: &'static str,
     order: &TableOrder<C>,
-    focus_handles: &[gpui::FocusHandle],
+    controls: (&[gpui::FocusHandle], Option<gpui::AnyElement>),
     p: Palette,
     change_sort: fn(&mut Workspace, C, &mut Context<Workspace>),
     cx: &Context<Workspace>,
 ) -> Div {
+    let (focus_handles, mut first_prefix) = controls;
     let mut header = div()
         .flex()
+        .items_center()
         .gap_3()
         .pb_1()
         .border_b_1()
         .border_color(rgb(p.border));
     for (index, (column, title, width, right_aligned)) in columns.iter().copied().enumerate() {
-        let selected = order.column == column;
+        let selected = order.column == column && order.direction != Direction::Original;
         let arrow = match (selected, order.direction) {
-            (false, _) => "↕",
+            (false, _) | (true, Direction::Original) => "↕",
             (true, Direction::Ascending) => "↑",
             (true, Direction::Descending) => "↓",
         };
         let state = match (selected, order.direction) {
-            (false, _) => "not sorted",
+            (false, _) | (true, Direction::Original) => "not sorted",
             (true, Direction::Ascending) => "ascending",
             (true, Direction::Descending) => "descending",
         };
@@ -4116,6 +4129,7 @@ fn sort_header<C: Copy + Eq + 'static>(
             .flex()
             .items_center()
             .gap_1()
+            .px(px(6.))
             .h(px(29.))
             .cursor_pointer()
             .hover(move |style| style.bg(rgb(p.active)))
@@ -4151,7 +4165,22 @@ fn sort_header<C: Copy + Eq + 'static>(
         if right_aligned {
             cell = cell.justify_end();
         }
-        header = header.child(cell);
+        if index == 0
+            && let Some(prefix) = first_prefix.take()
+        {
+            header = header.child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .gap_1()
+                    .child(prefix)
+                    .child(cell),
+            );
+        } else {
+            header = header.child(cell);
+        }
     }
     header
 }
@@ -4378,7 +4407,7 @@ fn compare_results(
             ],
             "compare-sort",
             &this.compare_order,
-            &this.compare_sort_focus,
+            (&this.compare_sort_focus, None),
             p,
             Workspace::sort_comparison,
             cx,
@@ -5213,11 +5242,17 @@ impl Render for Workspace {
                     // Keep every indexed sort reachable at the minimum window size;
                     // the name cell flexes and the date uses a short UTC format.
                     let file_columns = [
-                        (FileColumn::Path, "NAME / PATH", None, false),
+                        (FileColumn::Path, "NAME", None, false),
+                        (
+                            FileColumn::Type,
+                            "TYPE",
+                            Some(files_interactions::TYPE_COLUMN_WIDTH),
+                            false,
+                        ),
                         (
                             FileColumn::Category,
                             "CATEGORY",
-                            Some(CATEGORY_COLUMN_WIDTH),
+                            Some(files_interactions::INDEXED_CATEGORY_WIDTH),
                             false,
                         ),
                         (FileColumn::Size, "LOGICAL SIZE", Some(104.), true),
@@ -5242,9 +5277,14 @@ impl Render for Workspace {
                             })
                             .child(div().flex().flex_wrap().items_center().justify_between().gap_2().min_h(px(30.))
                                 .child(div().flex().flex_wrap().items_center().gap_2()
-                                    .child(label(count_caption.clone(), p.dim)
+                                    .child(div().flex().items_center().gap_1()
+                                        .child(sidebar_icon::document(p.dim))
+                                        .child(label(count_caption.clone(), p.dim))
                                         .id("indexed-file-count").role(Role::Status).aria_label(count_caption))
-                                    .when(partial, |bar| bar.child(label("Partial results", p.muted)
+                                    .when(partial, |bar| bar.child(div().flex().items_center().gap_1()
+                                        .child(div().size(px(14.)).rounded_full().flex().items_center().justify_center()
+                                            .border_1().border_color(rgb(p.muted)).text_size(px(10.)).text_color(rgb(p.muted)).child("!"))
+                                        .child(label("Partial results", p.muted))
                                         .id("indexed-partial-results").role(Role::Status)
                                         .aria_label("Partial scan. Open View details in the status bar for skipped items."))))
                                 .when(self.file_selection.active(), |bar| bar.child(files_interactions::toolbar(self, p, cx))))
@@ -5260,7 +5300,7 @@ impl Render for Workspace {
                                         &file_columns,
                                         "files-sort",
                                         &self.file_order,
-                                        &self.file_sort_focus,
+                                        (&self.file_sort_focus, Some(files_interactions::select_all(self, count, p, cx).into_any_element())),
                                         p,
                                         Workspace::sort_files,
                                         cx,

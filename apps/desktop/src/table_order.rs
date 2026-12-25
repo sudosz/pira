@@ -4,6 +4,7 @@ use std::{cmp::Ordering, sync::Arc};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum FileColumn {
     Path,
+    Type,
     Category,
     Size,
     Modified,
@@ -18,6 +19,7 @@ pub enum CompareColumn {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Direction {
+    Original,
     Ascending,
     Descending,
 }
@@ -25,6 +27,7 @@ pub enum Direction {
 impl Direction {
     fn reverse(self) -> Self {
         match self {
+            Self::Original => Self::Original,
             Self::Ascending => Self::Descending,
             Self::Descending => Self::Ascending,
         }
@@ -32,6 +35,7 @@ impl Direction {
 
     fn apply(self, ordering: Ordering) -> Ordering {
         match self {
+            Self::Original => Ordering::Equal,
             Self::Ascending => ordering,
             Self::Descending => ordering.reverse(),
         }
@@ -56,10 +60,12 @@ impl<C: Copy + Eq> TableOrder<C> {
     }
 
     pub fn next_direction(&self, column: C, initial: Direction) -> Direction {
-        if self.column == column {
-            self.direction.reverse()
-        } else {
+        if self.column != column || self.direction == Direction::Original {
             initial
+        } else if self.direction == initial {
+            initial.reverse()
+        } else {
+            Direction::Original
         }
     }
 
@@ -123,6 +129,36 @@ fn compare_sizes(a: Option<u64>, b: Option<u64>, direction: Direction) -> Orderi
     }
 }
 
+// Match real filename suffixes, not inferred categories. Comparing encoded
+// bytes with ASCII folding keeps non-UTF-8 names distinct and avoids allocations.
+pub fn compare_extension(a: &std::path::Path, b: &std::path::Path) -> Ordering {
+    match (
+        a.extension().filter(|ext| !ext.is_empty()),
+        b.extension().filter(|ext| !ext.is_empty()),
+    ) {
+        (Some(a), Some(b)) => a
+            .as_encoded_bytes()
+            .iter()
+            .map(u8::to_ascii_lowercase)
+            .cmp(b.as_encoded_bytes().iter().map(u8::to_ascii_lowercase)),
+        (None, Some(_)) => Ordering::Less,
+        (Some(_), None) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    }
+}
+
+pub fn extension_label(path: &std::path::Path) -> String {
+    path.extension().filter(|ext| !ext.is_empty()).map_or_else(
+        || "—".to_owned(),
+        |ext| {
+            format!(
+                ".{}",
+                crate::typography::path_label(std::path::Path::new(ext))
+            )
+        },
+    )
+}
+
 pub fn sort_files(rows: &[scan::Entry], column: FileColumn, direction: Direction) -> Vec<usize> {
     let mut indices: Vec<_> = (0..rows.len()).collect();
     sort_file_subset(rows, &mut indices, column, direction);
@@ -135,10 +171,15 @@ pub fn sort_file_subset(
     column: FileColumn,
     direction: Direction,
 ) {
+    if direction == Direction::Original {
+        indices.sort_unstable();
+        return;
+    }
     indices.sort_unstable_by(|&i, &j| {
         let (a, b) = (&rows[i], &rows[j]);
         match column {
             FileColumn::Path => direction.apply(a.path.cmp(&b.path)),
+            FileColumn::Type => direction.apply(compare_extension(&a.path, &b.path)),
             FileColumn::Category => {
                 direction.apply(category_label(a.category).cmp(category_label(b.category)))
             }
@@ -163,6 +204,9 @@ pub fn sort_comparison(
         .filter(|(_, row)| filter.is_none_or(|status| row.difference == status))
         .map(|(index, _)| index)
         .collect();
+    if direction == Direction::Original {
+        return indices;
+    }
     indices.sort_unstable_by(|&i, &j| {
         let (a, b) = (&rows[i], &rows[j]);
         match column {
@@ -224,6 +268,18 @@ mod tests {
             sort_files(&rows, FileColumn::Modified, Direction::Descending),
             [2, 0, 1]
         );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Modified, Direction::Original),
+            [0, 1, 2]
+        );
+        let mut subset = [2, 0];
+        sort_file_subset(
+            &rows,
+            &mut subset,
+            FileColumn::Modified,
+            Direction::Original,
+        );
+        assert_eq!(subset, [0, 2]);
         rows[0].modified_secs = Some(20);
         for direction in [Direction::Ascending, Direction::Descending] {
             assert_eq!(
@@ -231,6 +287,45 @@ mod tests {
                 [2, 0, 1]
             );
         }
+    }
+
+    #[test]
+    fn extension_sort_is_case_insensitive_and_preserves_folder_dots_and_no_extension() {
+        use std::path::Path;
+        assert_eq!(
+            compare_extension(Path::new("folder.x/a.TXT"), Path::new("b.txt")),
+            Ordering::Equal
+        );
+        assert_eq!(
+            compare_extension(Path::new(".gitignore"), Path::new("b.txt")),
+            Ordering::Less
+        );
+        assert_eq!(
+            compare_extension(Path::new("a.png"), Path::new("b.TXT")),
+            Ordering::Less
+        );
+        assert_eq!(extension_label(Path::new("folder.x/README")), "—");
+        let rows = ["z.TXT", "a.png", "b.txt", "README"].map(|path| scan::Entry {
+            #[cfg(target_os = "linux")]
+            preview_stamp: None,
+            path: path.into(),
+            bytes: 1,
+            allocated: None,
+            modified_secs: None,
+            category: Category::Other,
+        });
+        assert_eq!(
+            sort_files(&rows, FileColumn::Type, Direction::Ascending),
+            [3, 1, 2, 0]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Type, Direction::Descending),
+            [2, 0, 1, 3]
+        );
+        assert_eq!(
+            sort_files(&rows, FileColumn::Type, Direction::Original),
+            [0, 1, 2, 3]
+        );
     }
 
     #[test]
@@ -307,6 +402,12 @@ mod tests {
         order.apply(FileColumn::Size, direction, vec![2, 0, 1]);
         assert_eq!(order.visible_index(0), Some(2));
         assert_eq!(order.visible_index(3), None);
+        assert_eq!(
+            order.next_direction(FileColumn::Size, Direction::Descending),
+            Direction::Original
+        );
+        order.apply(FileColumn::Size, Direction::Original, vec![0, 1, 2]);
+        assert_eq!(order.visible_index(0), Some(0));
         assert_eq!(
             order.next_direction(FileColumn::Size, Direction::Descending),
             Direction::Descending

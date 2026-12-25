@@ -1,4 +1,4 @@
-use super::{Palette, explorer_name_cell, file_row_with_name, label, overview_files};
+use super::{Palette, explorer_name_cell, file_row_with_name_width, label, overview_files};
 use crate::{table_order, workspace::Workspace};
 use gpui::{
     Bounds, Context, DispatchPhase, Div, Focusable, HitboxBehavior, MouseButton, MouseDownEvent,
@@ -10,6 +10,8 @@ use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 const SELECTION_LIMIT: usize = 4096;
 pub(super) const RAIL_WIDTH: f32 = 12.;
+pub(super) const TYPE_COLUMN_WIDTH: f32 = 60.;
+pub(super) const INDEXED_CATEGORY_WIDTH: f32 = 104.;
 // Keep one virtual-list measurement for file/folder, hover, selection and
 // focus. The state surface is inset within the pitch rather than changing it.
 const ROW_PITCH: f32 = 38.;
@@ -22,11 +24,37 @@ pub(super) const ROW_CONTENT_INSET: f32 = ROW_INSET_X + ROW_PADDING_X + ROW_BORD
 
 pub(super) fn indexed_row_surface(
     name: impl IntoElement,
+    file_type: String,
     kind: String,
     bytes: u64,
     p: Palette,
 ) -> Div {
-    file_row_with_name(name, kind, bytes, p)
+    let name_and_type = div()
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex()
+        .items_center()
+        .gap_3()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .child(name),
+        )
+        .child(
+            div()
+                .w(px(TYPE_COLUMN_WIDTH))
+                .flex_none()
+                .text_size(px(12.))
+                .text_color(rgb(p.dim))
+                .truncate()
+                .child(file_type),
+        );
+    file_row_with_name_width(name_and_type, kind, bytes, INDEXED_CATEGORY_WIDTH, p)
         .h(px(ROW_SURFACE_HEIGHT))
         .px(px(ROW_PADDING_X))
         .rounded(px(7.))
@@ -49,25 +77,32 @@ pub(super) fn indexed_row_frame(surface: impl IntoElement) -> Div {
 pub(crate) struct Selection {
     // Indices are stable within an immutable scan. Invalidate on query/scope
     // changes rather than leaving invisible files in an active selection.
+    // In all-mode, items contains only deselected IDs. Select-all is O(1)
+    // even for huge indexes; membership belongs to the current visible scope.
     items: BTreeSet<usize>,
+    all_count: Option<usize>,
     anchor: Option<usize>,
 }
 
 impl Selection {
     fn insert(&mut self, index: usize) {
-        if self.items.len() < SELECTION_LIMIT {
-            self.items.insert(index);
-        }
+        self.items.insert(index);
     }
 
     fn toggle(&mut self, row: usize, id: usize) {
         if !self.items.remove(&id) {
             self.insert(id);
         }
-        self.anchor = Some(row);
+        if self.len() == 0 {
+            *self = Self::default();
+        } else {
+            self.anchor = Some(row);
+        }
     }
 
+    #[cfg(test)]
     fn replace(&mut self, row: usize, id: usize) {
+        self.all_count = None;
         self.items.clear();
         self.insert(id);
         self.anchor = Some(row);
@@ -75,6 +110,7 @@ impl Selection {
 
     fn range(&mut self, row: usize, find: impl Fn(usize) -> Option<usize>) {
         let anchor = self.anchor.unwrap_or(row);
+        self.all_count = None;
         self.items.clear();
         let (first, last) = (anchor.min(row), anchor.max(row));
         let first = if row >= anchor {
@@ -93,22 +129,149 @@ impl Selection {
         self.anchor = Some(anchor);
     }
 
+    fn len(&self) -> usize {
+        self.all_count.map_or(self.items.len(), |count| {
+            count.saturating_sub(self.items.len())
+        })
+    }
+
+    fn contains(&self, id: usize) -> bool {
+        self.items.contains(&id) != self.all_count.is_some()
+    }
+
+    fn header_state(&self, total: usize) -> Toggled {
+        match self.len() {
+            0 => Toggled::False,
+            n if n == total => Toggled::True,
+            _ => Toggled::Mixed,
+        }
+    }
+
+    fn toggle_all(&mut self, total: usize) {
+        let clear = self.header_state(total) == Toggled::True || total == 0;
+        *self = Self::default();
+        if !clear {
+            self.all_count = Some(total);
+        }
+    }
+
+    fn single(&self, this: &Workspace) -> Option<usize> {
+        if self.len() != 1 {
+            return None;
+        }
+        if let Some(total) = self.all_count {
+            (0..total)
+                .filter_map(|i| this.visible_file_index(i))
+                .find(|&id| self.contains(id))
+        } else {
+            self.items.first().copied()
+        }
+    }
+
     pub(crate) fn multiple(&self) -> bool {
-        self.items.len() > 1
+        self.len() > 1
     }
 
     pub(crate) fn active(&self) -> bool {
-        !self.items.is_empty()
+        self.len() != 0
     }
 }
 
-pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
-    let count = this.file_selection.items.len();
-    let message = if count == SELECTION_LIMIT {
-        format!("{count} selected · selection limit reached")
-    } else {
-        format!("{count} selected")
+fn toggle_visible(this: &mut Workspace, cx: &mut Context<Workspace>) {
+    if this.filter_pending || this.file_order.pending || this.page != crate::workspace::Page::Files
+    {
+        return;
+    }
+    let Some(scan) = this.scan.as_ref() else {
+        return;
     };
+    let count = this.visible_file_count(scan);
+    let was_active = this.file_selection.active();
+    this.file_selection.toggle_all(count);
+    if !was_active && this.file_selection.active() {
+        this.file_selection_epoch = this.file_selection_epoch.wrapping_add(1);
+    }
+    cx.notify();
+}
+
+pub(super) fn select_all(
+    this: &Workspace,
+    count: usize,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let state = this.file_selection.header_state(count);
+    let enabled = count > 0 && !this.filter_pending && !this.file_order.pending;
+    let focus = this.file_select_all_focus.clone();
+    let click_focus = focus.clone();
+    let a11y_focus = focus.clone();
+    let entity = cx.weak_entity();
+    div()
+        .id("indexed-select-all")
+        .role(Role::CheckBox)
+        .aria_label("Select all files")
+        .aria_description("Select all files in the current results, or clear the selection.")
+        .aria_toggled(state)
+        .track_focus(&focus)
+        .key_context("PiraSortHeader")
+        .tab_index(0)
+        .size(px(26.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(move |s| s.border_color(rgb(p.focus)))
+        .when(enabled, |s| {
+            s.cursor_pointer().hover(move |s| s.bg(rgb(p.active)))
+        })
+        .when(!enabled, |s| s.opacity(0.4))
+        .child(
+            div()
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(rgb(if state == Toggled::False {
+                    p.border
+                } else {
+                    p.focus
+                }))
+                .when(state != Toggled::False, |mark| {
+                    mark.bg(rgb(p.button))
+                        .text_color(rgb(p.button_text))
+                        .text_size(px(11.))
+                        .child(if state == Toggled::True { "✓" } else { "−" })
+                }),
+        )
+        .on_click(cx.listener(move |this, _, window, cx| {
+            if enabled {
+                window.focus(&click_focus, cx);
+                toggle_visible(this, cx);
+            }
+            cx.stop_propagation();
+        }))
+        .on_action(
+            cx.listener(move |this, _: &super::ActivateTableSort, _, cx| {
+                toggle_visible(this, cx);
+                cx.stop_propagation();
+            }),
+        )
+        .on_a11y_action(gpui::AccessibleAction::Click, move |_, window, app| {
+            let _ = entity.update(app, |this, cx| {
+                window.focus(&a11y_focus, cx);
+                toggle_visible(this, cx);
+            });
+        })
+}
+
+pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
+    let count = this.file_selection.len();
+    let message = format!("{count} selected");
     let mut bar = div().flex().flex_wrap().items_center().gap_1().child(
         label(message.clone(), p.text)
             .id("indexed-file-selection-count")
@@ -120,7 +283,7 @@ pub(super) fn toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     if count == 1
         && !this.filter_pending
         && !this.file_order.pending
-        && let Some(id) = this.file_selection.items.first().copied()
+        && let Some(id) = this.file_selection.single(this)
         && let Some(entry) = this.scan.as_ref().and_then(|scan| scan.files.get(id))
     {
         let path = entry.path.clone();
@@ -187,8 +350,8 @@ fn selected_entry(this: &Workspace, id: usize) -> Option<Entry> {
     if this.page != crate::workspace::Page::Files
         || this.filter_pending
         || this.file_order.pending
-        || this.file_selection.items.len() != 1
-        || !this.file_selection.items.contains(&id)
+        || this.file_selection.len() != 1
+        || !this.file_selection.contains(id)
     {
         return None;
     }
@@ -208,7 +371,7 @@ pub(super) fn row(
         .as_ref()
         .and_then(|scan| entry.path.strip_prefix(&scan.root).ok())
         .unwrap_or(&entry.path);
-    let selected = this.file_selection.items.contains(&id);
+    let selected = this.file_selection.contains(id);
     let multi = this.file_selection.active();
     let name = div()
         .id(("indexed-file-selection", id))
@@ -290,10 +453,10 @@ pub(super) fn row(
                 let mut selection = std::mem::take(&mut this.file_selection);
                 selection.range(index, |row| this.visible_file_index(row));
                 this.file_selection = selection;
-            } else if modifiers.control || modifiers.platform {
-                this.file_selection.toggle(index, id);
             } else {
-                this.file_selection.replace(index, id);
+                // Plain name clicks have the same behavior as the checkbox;
+                // Shift still selects a contiguous range.
+                this.file_selection.toggle(index, id);
             }
             if !was_active && this.file_selection.active() {
                 this.file_selection_epoch = this.file_selection_epoch.wrapping_add(1);
@@ -303,6 +466,7 @@ pub(super) fn row(
     let path = entry.path.clone();
     let surface = indexed_row_surface(
         name,
+        table_order::extension_label(&entry.path),
         table_order::category_label(entry.category).to_owned(),
         entry.bytes,
         p,
@@ -486,6 +650,30 @@ mod tests {
         assert_eq!(s.items, [9, 24].into());
         s.range(1, |i| [12, 17, 24, 87, 9].get(i).copied());
         assert_eq!(s.items, [17, 24, 87].into());
+    }
+
+    #[test]
+    fn select_all_tracks_partial_manual_and_large_scopes() {
+        let mut s = Selection::default();
+        assert_eq!(s.header_state(2), Toggled::False);
+        s.toggle(0, 10);
+        assert_eq!(s.header_state(2), Toggled::Mixed);
+        s.toggle(1, 20);
+        assert_eq!(s.header_state(2), Toggled::True);
+        s.toggle_all(2);
+        assert!(!s.active());
+        s.toggle(0, 10);
+        s.toggle_all(1_000_000);
+        assert_eq!(s.len(), 1_000_000);
+        assert!(s.items.is_empty());
+        s.toggle(0, 10);
+        assert!(!s.contains(10));
+        assert!(s.contains(20));
+        assert_eq!(s.header_state(1_000_000), Toggled::Mixed);
+        s.toggle_all(1_000_000);
+        assert!(s.contains(10));
+        s.toggle_all(1_000_000);
+        assert!(!s.active());
     }
 
     #[test]
