@@ -689,6 +689,10 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
              "Catalog palette result")
         send_key("Return")
         wait(lambda: current("Catalog"), "active Catalog section")
+        wait(lambda: find("Find files without scanning again"), "Catalog purpose")
+        wait(lambda: find("1 · Folder to index"), "Catalog first setup step")
+        wait(lambda: find("2 · Catalog storage"), "Catalog private index setup step")
+        assert not list(store.iterdir()), "Catalog setup created a store before explicit approval"
         click(wait(lambda: find("Choose indexed folder"), "catalog folder picker"))
         wait(lambda: list((stage / "picks.jsonl").read_text().splitlines()) if (stage / "picks.jsonl").exists() else None,
              "explicit root picker")

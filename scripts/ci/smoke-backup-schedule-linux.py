@@ -324,6 +324,8 @@ def drive(binary, root, status_only=False, cli=None):
                 return service["contents"].encode(), timer["contents"].encode()
 
             click("Schedule preview")
+            wait(lambda: find("PREVIEW ONLY"), "explicit read-only schedule state")
+            wait(lambda: find("Every day"), "explicit initial repeat summary")
             wait(no_copy, "initial calendar and source form with no exports")
             if status_only:
                 def names():
@@ -360,7 +362,10 @@ def drive(binary, root, status_only=False, cli=None):
             fill("Schedule time", "02:00")
             fill("Fixed UTC offset", "+03:30")
             click("Mon")
+            wait(lambda: find("Tue, Wed, Thu, Fri, Sat, Sun"), "updated repeat summary")
             click("Preview next 7 runs")
+            wait(lambda: find("NEXT PLANNED RUN"), "first planned calendar run")
+            wait(lambda: find("Calendar prediction, not a configured backup."), "forecast is not configured")
             fill("Installed Pira CLI path", str(root / "bin/pira-cli-stub"))
             fill("Scheduled backup source", str(root / "source space"))
             wait(no_copy, "read-only inputs with no exports before review")
