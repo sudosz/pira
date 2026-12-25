@@ -10,8 +10,37 @@ use std::{cell::Cell, collections::BTreeSet, rc::Rc};
 
 const SELECTION_LIMIT: usize = 4096;
 pub(super) const RAIL_WIDTH: f32 = 12.;
-pub(super) const TYPE_COLUMN_WIDTH: f32 = 60.;
-pub(super) const INDEXED_CATEGORY_WIDTH: f32 = 104.;
+#[derive(Clone, Copy)]
+pub(super) struct ColumnMetrics {
+    pub file_type: f32,
+    pub category: f32,
+    pub size: f32,
+    pub modified: f32,
+    pub gap: f32,
+}
+impl ColumnMetrics {
+    pub fn for_compact(compact: bool) -> Self {
+        // Reserve room for a real filename even when the selection checkbox
+        // is present. Keep all five sort controls visible in both layouts.
+        if compact {
+            Self {
+                file_type: 60.,
+                category: 88.,
+                size: 92.,
+                modified: 94.,
+                gap: 6.,
+            }
+        } else {
+            Self {
+                file_type: 72.,
+                category: 132.,
+                size: 104.,
+                modified: 110.,
+                gap: 12.,
+            }
+        }
+    }
+}
 // Keep one virtual-list measurement for file/folder, hover, selection and
 // focus. The state surface is inset within the pitch rather than changing it.
 const ROW_PITCH: f32 = 38.;
@@ -27,6 +56,7 @@ pub(super) fn indexed_row_surface(
     file_type: String,
     kind: String,
     bytes: u64,
+    metrics: ColumnMetrics,
     p: Palette,
 ) -> Div {
     let name_and_type = div()
@@ -35,7 +65,7 @@ pub(super) fn indexed_row_surface(
         .h_full()
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(metrics.gap))
         .child(
             div()
                 .flex_1()
@@ -47,19 +77,25 @@ pub(super) fn indexed_row_surface(
         )
         .child(
             div()
-                .w(px(TYPE_COLUMN_WIDTH))
+                .w(px(metrics.file_type))
                 .flex_none()
                 .text_size(px(12.))
                 .text_color(rgb(p.dim))
                 .truncate()
                 .child(file_type),
         );
-    file_row_with_name_width(name_and_type, kind, bytes, INDEXED_CATEGORY_WIDTH, p)
-        .h(px(ROW_SURFACE_HEIGHT))
-        .px(px(ROW_PADDING_X))
-        .rounded(px(7.))
-        .border_1()
-        .border_color(gpui::transparent_black())
+    file_row_with_name_width(
+        name_and_type,
+        kind,
+        bytes,
+        (metrics.category, metrics.size, metrics.gap),
+        p,
+    )
+    .h(px(ROW_SURFACE_HEIGHT))
+    .px(px(ROW_PADDING_X))
+    .rounded(px(7.))
+    .border_1()
+    .border_color(gpui::transparent_black())
 }
 
 pub(super) fn indexed_row_frame(surface: impl IntoElement) -> Div {
@@ -363,6 +399,7 @@ pub(super) fn row(
     id: usize,
     index: usize,
     entry: &Entry,
+    metrics: ColumnMetrics,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -469,6 +506,7 @@ pub(super) fn row(
         table_order::extension_label(&entry.path),
         table_order::category_label(entry.category).to_owned(),
         entry.bytes,
+        metrics,
         p,
     )
     .id(("indexed-file-row", id))
@@ -492,6 +530,7 @@ pub(super) fn row(
     .child(super::indexed_modified_cell(
         ("file-modified", id),
         entry.modified_secs,
+        metrics.modified,
         p,
     ))
     .child(
@@ -629,6 +668,15 @@ pub(super) fn named_scrollbar(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_columns_reclaim_name_space_without_hiding_type() {
+        let c = ColumnMetrics::for_compact(true);
+        let w = ColumnMetrics::for_compact(false);
+        let fixed = |m: ColumnMetrics| m.file_type + m.category + m.size + m.modified + 5. * m.gap;
+        assert!(fixed(w) - fixed(c) >= 80.);
+        assert!(c.file_type >= 56. && c.modified >= 85.);
+    }
 
     #[test]
     fn indexed_row_insets_preserve_the_pitch_and_action_height() {

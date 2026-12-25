@@ -430,21 +430,22 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
 const CATEGORY_COLUMN_WIDTH: f32 = 132.;
 
 fn file_row_with_name(name: impl IntoElement, kind: String, bytes: u64, p: Palette) -> Div {
-    file_row_with_name_width(name, kind, bytes, CATEGORY_COLUMN_WIDTH, p)
+    file_row_with_name_width(name, kind, bytes, (CATEGORY_COLUMN_WIDTH, 104., 12.), p)
 }
 
 fn file_row_with_name_width(
     name: impl IntoElement,
     kind: String,
     bytes: u64,
-    category_width: f32,
+    widths: (f32, f32, f32),
     p: Palette,
 ) -> Div {
+    let (category_width, size_width, gap) = widths;
     div()
         .w_full()
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(gap))
         .h(px(38.))
         .border_b_1()
         .border_color(rgb(p.border))
@@ -460,7 +461,7 @@ fn file_row_with_name_width(
         )
         .child(
             div()
-                .w(px(104.))
+                .w(px(size_width))
                 .flex_none()
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
@@ -563,11 +564,10 @@ fn indexed_modified(secs: Option<u64>) -> String {
         )
 }
 
-const MODIFIED_COLUMN_WIDTH: f32 = 110.;
-
 fn indexed_modified_cell(
     id: impl Into<gpui::ElementId>,
     secs: Option<u64>,
+    width: f32,
     p: Palette,
 ) -> impl IntoElement {
     let full = indexed_modified(secs);
@@ -580,7 +580,7 @@ fn indexed_modified_cell(
         .id(id)
         .role(gpui::Role::Group)
         .aria_label(format!("Indexed modified time: {full}"))
-        .w(px(MODIFIED_COLUMN_WIDTH))
+        .w(px(width))
         .flex_none()
         .min_w_0()
         .text_size(px(12.))
@@ -3923,6 +3923,7 @@ fn indexed_folder_row(
     path: &Path,
     bytes: u64,
     index: usize,
+    metrics: files_interactions::ColumnMetrics,
     p: Palette,
     cx: &Context<Workspace>,
 ) -> impl IntoElement {
@@ -3933,6 +3934,7 @@ fn indexed_folder_row(
         "Folder".into(),
         "Folder".into(),
         bytes,
+        metrics,
         p,
     )
     .id(("indexed-folder", index))
@@ -3942,7 +3944,12 @@ fn indexed_folder_row(
     .focus_visible(move |style| style.bg(rgb(p.active)).border_color(rgb(p.focus)))
     .cursor_pointer()
     .hover(move |style| style.bg(rgb(p.active)))
-    .child(indexed_modified_cell(("folder-modified", index), None, p))
+    .child(indexed_modified_cell(
+        ("folder-modified", index),
+        None,
+        metrics.modified,
+        p,
+    ))
     .child(div().w(px(72.)).flex_none().child(label("›", p.muted)))
     .on_click(cx.listener(move |this, _, window, cx| {
         window.focus(&this.focus, cx);
@@ -4086,16 +4093,16 @@ fn sort_header<C: Copy + Eq + 'static>(
     columns: &[(C, &'static str, Option<f32>, bool)],
     id: &'static str,
     order: &TableOrder<C>,
-    controls: (&[gpui::FocusHandle], Option<gpui::AnyElement>),
+    controls: (&[gpui::FocusHandle], Option<gpui::AnyElement>, f32),
     p: Palette,
     change_sort: fn(&mut Workspace, C, &mut Context<Workspace>),
     cx: &Context<Workspace>,
 ) -> Div {
-    let (focus_handles, mut first_prefix) = controls;
+    let (focus_handles, mut first_prefix, gap) = controls;
     let mut header = div()
         .flex()
         .items_center()
-        .gap_3()
+        .gap(px(gap))
         .pb_1()
         .border_b_1()
         .border_color(rgb(p.border));
@@ -4407,7 +4414,7 @@ fn compare_results(
             ],
             "compare-sort",
             &this.compare_order,
-            (&this.compare_sort_focus, None),
+            (&this.compare_sort_focus, None, 12.),
             p,
             Workspace::sort_comparison,
             cx,
@@ -5241,25 +5248,22 @@ impl Render for Workspace {
                     };
                     // Keep every indexed sort reachable at the minimum window size;
                     // the name cell flexes and the date uses a short UTC format.
+                    let metrics =
+                        files_interactions::ColumnMetrics::for_compact(viewport.width < px(990.));
                     let file_columns = [
                         (FileColumn::Path, "NAME", None, false),
-                        (
-                            FileColumn::Type,
-                            "TYPE",
-                            Some(files_interactions::TYPE_COLUMN_WIDTH),
-                            false,
-                        ),
+                        (FileColumn::Type, "TYPE", Some(metrics.file_type), false),
                         (
                             FileColumn::Category,
                             "CATEGORY",
-                            Some(files_interactions::INDEXED_CATEGORY_WIDTH),
+                            Some(metrics.category),
                             false,
                         ),
-                        (FileColumn::Size, "LOGICAL SIZE", Some(104.), true),
+                        (FileColumn::Size, "LOGICAL SIZE", Some(metrics.size), true),
                         (
                             FileColumn::Modified,
                             "MODIFIED",
-                            Some(MODIFIED_COLUMN_WIDTH),
+                            Some(metrics.modified),
                             false,
                         ),
                     ];
@@ -5300,7 +5304,7 @@ impl Render for Workspace {
                                         &file_columns,
                                         "files-sort",
                                         &self.file_order,
-                                        (&self.file_sort_focus, Some(files_interactions::select_all(self, count, p, cx).into_any_element())),
+                                        (&self.file_sort_focus, Some(files_interactions::select_all(self, count, p, cx).into_any_element()), metrics.gap),
                                         p,
                                         Workspace::sort_files,
                                         cx,
@@ -5348,13 +5352,13 @@ impl Render for Workspace {
                                                         if row < folders {
                                                             let path = folder?.children.get(row)?;
                                                             let info = this.folders.as_ref()?.get(path)?;
-                                                            return Some(indexed_folder_row(path, info.total.bytes, row, p, cx).into_any_element());
+                                                            return Some(indexed_folder_row(path, info.total.bytes, row, metrics, p, cx).into_any_element());
                                                         }
                                                         let index = row - folders;
                                                         let id = this.visible_file_index(index)?;
                                                         let entry = s.files.get(id)?;
                                                         Some(files_interactions::row(
-                                                            this, id, index, entry, p, cx,
+                                                            this, id, index, entry, metrics, p, cx,
                                                         ).into_any_element())
                                                     })
                                                     .collect::<Vec<_>>()
