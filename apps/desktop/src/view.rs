@@ -2133,21 +2133,36 @@ fn saved_rule_studio_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>
 
 fn category_rule_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
     let model = &this.organizer;
+    // Editing a saved filename rule does not require a selected file. Only the
+    // single-rule filename preview requires a selection; after loading the
+    // saved rules the same editor must remain available in either workflow.
+    let editing = model.selection.is_some();
+    #[cfg(target_os = "linux")]
+    let editing = editing || matches!(&model.rule_studio.loaded, Some(Ok(_)));
     let mut card = panel(p)
         .child(heading("Category rule", p))
-        .child(label("Preview one final-extension rule for the selected filenames. No contents are read and nothing is moved or saved.", p.muted))
-        .when(model.selection.is_some(), |section| section
-        .child(label("File extension", p.dim))
-        .child(model.rule_suffix.clone())
-        .child(label("Proposed category", p.dim))
-        .child(div().flex().flex_wrap().gap_2().children(CATEGORIES.into_iter().enumerate().map(|(index, category)| action(
-            ("organizer-rule-category", index),
-            table_order::category_label(category), p, model.rule_category == category,
-            move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
-        ))))
-        .child(action("organizer-preview-rule", "Preview category rule", p, true,
+        .child(label(if cfg!(target_os = "linux") { "Choose a final-extension rule. Preview selected filenames, or edit a saved rule without choosing files. Nothing is moved or saved by previewing." } else { "Preview a final-extension rule on selected filenames. Nothing is moved or saved by previewing." }, p.muted))
+        .when(editing, |section| section
+            .child(label("File extension", p.dim))
+            .child(model.rule_suffix.clone())
+            .child(label("Proposed category", p.dim))
+            .child(div().flex().flex_wrap().gap_2().children(CATEGORIES.into_iter().enumerate().map(|(index, category)| action(
+                ("organizer-rule-category", index),
+                table_order::category_label(category), p, model.rule_category == category,
+                move |this, _, _, cx| { this.organizer.set_rule_category(category); cx.notify(); }, cx,
+            )))))
+        .when(model.selection.is_some(), |section| section.child(action("organizer-preview-rule", "Preview category rule", p, true,
             |this, _, _, cx| this.preview_organizer_rule(cx), cx)))
-        .when(model.selection.is_none(), |section| section.child(label("Choose files to preview a proposed rule.", p.muted)));
+        .when(model.selection.is_none(), |section| section.child(label("Choose files to preview this rule.", p.muted)));
+    #[cfg(target_os = "linux")]
+    {
+        card = card.when(!editing, |section| {
+            section.child(label(
+                "Load saved rules below to edit without choosing files.",
+                p.muted,
+            ))
+        });
+    }
     if let Some(result) = &model.rule_preview {
         match result {
             Err(error) => card = card.child(label(error.clone(), p.text)),

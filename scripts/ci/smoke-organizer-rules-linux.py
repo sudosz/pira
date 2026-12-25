@@ -199,7 +199,12 @@ def drive(binary, stage, impact=False):
                      "selected Organizer match")
                 run("xdotool", "key", "Return")
                 click("Category rule")
+                assert not find("Rule extension", Atspi.Role.ENTRY), "Editor appeared before selection or loading saved rules"
+                assert not find("Preview category rule", Atspi.Role.PUSH_BUTTON), "Preview requires selected files"
                 click("Load saved rules")
+                wait(lambda: len(find("Rule extension", Atspi.Role.ENTRY)) == 1,
+                     "saved rule editor without selected files")
+                assert not find("Preview category rule", Atspi.Role.PUSH_BUTTON), "Saved rule editing does not select files"
 
                 csv_bytes, png_bytes = map(len, DATA)
                 empty = "0 files · 0 bytes"
