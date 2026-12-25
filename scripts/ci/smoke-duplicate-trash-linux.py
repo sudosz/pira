@@ -178,6 +178,10 @@ def main():
                             ("XDG_STATE_HOME", "state"), ("XDG_RUNTIME_DIR", "runtime")):
             (stage / folder).mkdir(mode=0o700)
             env[key] = str(stage / folder)
+        # Production deliberately requires an existing same-volume Home Trash.
+        # Provide only private, empty fixture folders; never initialize real Trash.
+        for folder in (stage / "data" / "Trash", stage / "data" / "Trash" / "files", stage / "data" / "Trash" / "info"):
+            folder.mkdir(mode=0o700)
         config = stage / "config" / "pira"
         config.mkdir(mode=0o700)
         (config / "appearance.json").write_text('{"theme_mode":"dark","motion":false}')
