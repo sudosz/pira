@@ -19,7 +19,7 @@ pub(super) fn unknown(
     name: impl Into<SharedString>,
     p: Palette,
     animate: bool,
-) -> Div {
+) -> gpui::Stateful<Div> {
     // Unanchored moving marker means activity, not "24% done". Keep the
     // marker centered and still when motion is reduced or cancellation settles.
     let marker = div()
@@ -64,7 +64,7 @@ pub(super) fn known(
     done: u64,
     total: u64,
     p: Palette,
-) -> Div {
+) -> gpui::Stateful<Div> {
     let Some(ratio) = fraction(done, total) else {
         return unknown(id, name, p, false);
     };

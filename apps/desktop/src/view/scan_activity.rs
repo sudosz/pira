@@ -119,7 +119,7 @@ fn activity_track(
     p: Palette,
     height: f32,
     cx: &Context<Workspace>,
-) -> Div {
+) -> gpui::Stateful<Div> {
     // A looping activity indicator, not a completion fraction: total work is unknown.
     // Keep every control and counter still, including when reduced motion is enabled.
     let marker = div()
