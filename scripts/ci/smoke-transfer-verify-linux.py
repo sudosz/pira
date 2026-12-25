@@ -85,6 +85,8 @@ def serve_portal(root, mode):
     report = mode == "report"
     if mode == "live-browse":
         fixture_picks = [("OpenFile", "Choose a folder to browse without scanning", ["browse"], True, False)]
+    elif mode == "health-volume":
+        fixture_picks = [("OpenFile", "Choose folder to read filesystem space", ["volume-only"], True, False)]
     elif mode == "compare-summary":
         fixture_picks = [("OpenFile", "Select the folder to compare", ["compare-second"], True, False)]
     elif mode == "catalog":
@@ -516,7 +518,7 @@ def exercise_report(screen, fixtures, root, screenshots):
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut", "report", "live-browse", "catalog", "compare-summary"):
+    if len(sys.argv) == 4 and sys.argv[1] == "--portal" and sys.argv[3] in ("verify", "cut", "report", "live-browse", "catalog", "compare-summary", "health-volume"):
         serve_portal(Path(sys.argv[2]), sys.argv[3])
         return
     parser = argparse.ArgumentParser(description=__doc__)

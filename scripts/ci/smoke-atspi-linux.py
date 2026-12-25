@@ -32,7 +32,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False, file_types=False):
+          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False, file_types=False, health_volume=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -309,6 +309,53 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
     def current(label):
         node = find(label)
         return node if node and node.get_description() == "Current section" else None
+
+    if health_volume:
+        # Both paths belong to this disposable fixture. Health entry may list
+        # device metadata, but this scenario never activates any SMART control.
+        scan_root = stage / "fixture"
+        selected_root = stage / "fixtures/volume-only"
+        wait(lambda: find("Rescan"), "completed initial scan")
+        click(wait(lambda: find("Health"), "Health section"))
+        wait(lambda: current("Health"), "active Health section")
+
+        def folder_is(path):
+            node = find("Folder used for space")
+            return node if node and str(path) in (node.get_description() or "") else None
+
+        wait(lambda: folder_is(scan_root), "default scanned folder for volume space")
+        click(wait(lambda: find("Read space"), "explicit volume read"))
+        wait(lambda: find("Refresh space") and find("File entries (inodes)"),
+             "initial filesystem sample")
+
+        click(wait(lambda: find("Choose folder for space"), "independent volume folder picker"))
+        wait(lambda: folder_is(selected_root) and find("Refresh space"),
+             "explicit folder selected and read without scan")
+        stats = os.statvfs(selected_root)
+
+        def sample_matches():
+            for node in tree(app()):
+                name = node.get_name() or ""
+                match = re.fullmatch(r"(\d+) available of (\d+) reported entries", name)
+                if match:
+                    available, total = map(int, match.groups())
+                    return total == stats.f_files and 0 <= available <= total
+                if name == "Not reported by this filesystem.":
+                    return (stats.f_files in (0, 2**64 - 1) or
+                            not (0 <= stats.f_favail <= stats.f_ffree <= stats.f_files))
+            return False
+
+        wait(sample_matches, "selected filesystem entry counts or truthful unknown")
+        assert (stage / "picks.jsonl").read_text().splitlines(), "Folder picker did not return fixture"
+        click(wait(lambda: find("Files"), "Files after independent volume read"))
+        wait(lambda: current("Files") and find("Select read-only.txt")
+             and find("Select small-sort.txt"), "original indexed files remained available")
+        assert not find("Select volume-only.txt"), "Choosing a volume replaced the workspace scan"
+        click(wait(lambda: find("Health"), "return to Health"))
+        wait(lambda: folder_is(selected_root) and find("Refresh space"),
+             "independent volume folder and reading retained")
+        print("Health: chosen filesystem space was read without replacing original indexed files; no SMART probe.")
+        return
 
     if file_types:
         wait(lambda: find("Rescan"), "completed file-type fixture scan")
@@ -1916,6 +1963,7 @@ def main():
     parser.add_argument("--quick-start", action="store_true")
     parser.add_argument("--cleanup", action="store_true")
     parser.add_argument("--file-types", action="store_true")
+    parser.add_argument("--health-volume", action="store_true")
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--compare-summary", action="store_true")
     parser.add_argument("--visual-audit", action="store_true", help="capture every available synthetic section in two layouts")
@@ -1923,7 +1971,7 @@ def main():
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume)) > 1:
         parser.error("Choose only one specialized smoke scenario")
     if args.visual_audit and args.screenshots is None:
         parser.error("--visual-audit requires an unused --screenshots directory")
@@ -1942,6 +1990,8 @@ def main():
             scenarios = ("--cleanup",)
         elif args.file_types:
             scenarios = ("--file-types",)
+        elif args.health_volume:
+            scenarios = ("--health-volume",)
         elif args.catalog:
             scenarios = ("--catalog",)
         elif args.compare_summary:
@@ -2118,6 +2168,13 @@ def main():
         os.utime(fixture / "small-sort.txt", (1700000000, 1700000000))
     expected = fixture_state(fixture)
     observed_atimes = {}
+    if args.health_volume:
+        selected = stage / "fixtures/volume-only"
+        selected.mkdir(parents=True, mode=0o700)
+        marker = selected / "volume-only.txt"
+        marker.write_bytes(b"separate synthetic volume fixture")
+        os.utime(marker, ns=(1_000_000_000, marker.stat().st_mtime_ns))
+        observed_atimes[marker] = marker.stat().st_atime_ns
     if args.live_browse or args.catalog or args.file_types:
         for name, _ in expected:
             path = fixture / name
@@ -2140,11 +2197,11 @@ def main():
     if args.screenshots is not None:
         args.screenshots.mkdir(mode=0o700)
     with ExitStack() as portal_scope:
-        if args.live_browse or args.catalog or args.compare_summary:
+        if args.live_browse or args.catalog or args.compare_summary or args.health_volume:
             portal_log = portal_scope.enter_context((stage / "portal.log").open("w+"))
             portal = subprocess.Popen(
                 [sys.executable, str(Path(__file__).with_name("smoke-transfer-verify-linux.py")),
-                 "--portal", str(stage), "compare-summary" if args.compare_summary else "catalog" if args.catalog else "live-browse"],
+                 "--portal", str(stage), "health-volume" if args.health_volume else "compare-summary" if args.compare_summary else "catalog" if args.catalog else "live-browse"],
                 stdout=portal_log, stderr=subprocess.STDOUT,
             )
 
@@ -2173,11 +2230,13 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types)
+                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
                     die("Accessibility actions changed the synthetic source fixture")
+                if args.health_volume:
+                    assert (stage / "fixtures/volume-only/volume-only.txt").read_bytes() == b"separate synthetic volume fixture"
                 if args.cleanup:
                     expected_user_dirs = (f'XDG_DOCUMENTS_DIR="{fixture / "اسناد"}"\n'
                                           'XDG_DOWNLOAD_DIR="$HOME"\n')
