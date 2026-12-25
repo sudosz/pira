@@ -302,7 +302,7 @@ pub(super) fn render(
                         .child(label(row_details(row),p.muted).whitespace_normal())
                         .child(label(row_concerns(row),if row.concerns.is_empty(){p.muted}else{p.text}).whitespace_normal());
                     #[cfg(target_os = "linux")]
-                    let card=card.when_some(super::archive_verification::member_section(details,report,row,slot,p,cx),|card,check|card.child(check));
+                    let card=card.when_some(super::archive_verification::member_section(details,report,row,slot,p,this.motion && !cx.reduce_motion(),cx),|card,check|card.child(check));
                     card
                 })))
         }

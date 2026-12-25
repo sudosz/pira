@@ -165,6 +165,7 @@ pub(super) fn member_section(
     row: &Member,
     slot: usize,
     p: Palette,
+    animate: bool,
     cx: &Context<Workspace>,
 ) -> Option<Div> {
     let state = &details.archive_verify;
@@ -206,6 +207,12 @@ pub(super) fn member_section(
                         "Checking ZIP local metadata…"
                     },
                     p,
+                ))
+                .child(super::super::operation_progress::unknown(
+                    "archive-member-progress",
+                    if approval.is_some() { "Checking selected member CRC32" } else { "Checking ZIP local metadata" },
+                    p,
+                    animate,
                 ))
                 .child(label(
                     "Stop discards this result and stops further member reads after an active read returns.",
