@@ -22,6 +22,7 @@ pub(crate) mod live_browse;
 pub(crate) mod macos_health;
 mod motion;
 pub(crate) mod navigation_palette;
+mod operation_progress;
 #[cfg(target_os = "linux")]
 pub(crate) mod overview_delete;
 pub(crate) mod overview_files;
