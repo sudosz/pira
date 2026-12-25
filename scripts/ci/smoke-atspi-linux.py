@@ -348,9 +348,32 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(sample_matches, "selected filesystem entry counts or truthful unknown")
         assert (stage / "picks.jsonl").read_text().splitlines(), "Folder picker did not return fixture"
         click(wait(lambda: find("Files"), "Files after independent volume read"))
-        wait(lambda: current("Files") and find("Select read-only.txt")
-             and find("Select small-sort.txt"), "original indexed files remained available")
-        assert not find("Select volume-only.txt"), "Choosing a volume replaced the workspace scan"
+
+        def indexed_rows():
+            # typography::path_label wraps every displayed path in LRI/PDI.
+            # Normalize just those display boundaries, as in the general
+            # indexed Files smoke; the exact row name and role remain required.
+            names = []
+            try:
+                for node in tree(app()):
+                    name = node.get_name() or ""
+                    if node.get_role() == Atspi.Role.TOGGLE_BUTTON and name.startswith("Select "):
+                        names.append(name.removeprefix("Select ").removeprefix("\u2066").removesuffix("\u2069"))
+            except GLib.Error:
+                return None
+            return sorted(names)
+
+        original_names = ["read-only.txt", "small-sort.txt"]
+        try:
+            wait(lambda: current("Files") and find("2 files") and indexed_rows() == original_names,
+                 "original indexed files remained available")
+        except RuntimeError:
+            # Relevant, synthetic-only diagnostics aid distinguishing a real
+            # root replacement from an accessibility projection problem.
+            print("Health-volume Files diagnostic: current Files =", bool(current("Files")),
+                  "exact count label =", bool(find("2 files")), "rows =", indexed_rows(), file=sys.stderr)
+            raise
+        assert indexed_rows() == original_names, "Choosing a volume replaced the workspace scan"
         click(wait(lambda: find("Health"), "return to Health"))
         wait(lambda: folder_is(selected_root) and find("Refresh space"),
              "independent volume folder and reading retained")
