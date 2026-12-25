@@ -34,6 +34,9 @@ pub struct KeeperReview {
     pub removal_authorized: bool,
 }
 
+mod trash;
+pub use trash::{DuplicateTrashReview, apply_trash, protected_trash_candidate, review_trash};
+
 #[cfg(target_os = "linux")]
 mod candidate_linux;
 #[cfg(target_os = "linux")]

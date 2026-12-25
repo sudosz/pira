@@ -334,6 +334,33 @@ fn file_row(
                 }),
             );
     }
+    let protected = pira_core::duplicate::protected_trash_candidate(&group.paths[index]);
+    if !keep && eligible(group) && relative.is_some() {
+        let enabled = this.duplicate_trash_request(group_index, index).is_some();
+        controls = controls.child(
+            control(
+                ("duplicate-trash", index),
+                if protected {
+                    "Protected"
+                } else {
+                    "Move to Trash"
+                },
+                if protected {
+                    format!("Protected path: {safe}")
+                } else {
+                    format!("Move to Trash: {safe}")
+                },
+                p,
+                false,
+                enabled,
+            )
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
+                    super::overview_trash::stage_duplicate(this, group_index, index, window, cx);
+                }))
+            }),
+        );
+    }
     div()
         .id(("review-file", index))
         .flex()
@@ -501,7 +528,7 @@ fn active_group(
     if !allowed {
         card = card.child(label("Candidate list only. Live byte checks require non-empty files no larger than 128 MiB each.", p.muted));
     } else {
-        card = card.child(label("Choose a keeper for comparison, then add 1–7 candidates. This checks bytes only and does not select anything for deletion.", p.muted));
+        card = card.child(label("Choose a keeper first. Move one other copy to Trash, or add 1–7 candidates to a read-only byte check. Protected paths cannot be moved here.", p.muted));
         let mut summary = div()
             .id("review-summary")
             .flex()

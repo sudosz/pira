@@ -151,8 +151,20 @@ fn review_with(
     candidates: &[PathBuf],
     expected_hash: &str,
     cancel: &AtomicBool,
-    mut after_chunk: impl FnMut(),
+    after_chunk: impl FnMut(),
 ) -> io::Result<KeeperReview> {
+    review_with_identity(root, keeper, candidates, expected_hash, cancel, after_chunk)
+        .map(|(report, _)| report)
+}
+
+pub(super) fn review_with_identity(
+    root: &Path,
+    keeper: &Path,
+    candidates: &[PathBuf],
+    expected_hash: &str,
+    cancel: &AtomicBool,
+    mut after_chunk: impl FnMut(),
+) -> io::Result<(KeeperReview, String)> {
     checkpoint(cancel)?;
     if candidates.is_empty() || candidates.len() >= MAX_FILES {
         return Err(invalid("choose one keeper and 1–7 candidate files"));
@@ -266,15 +278,25 @@ fn review_with(
         }
     }
     checkpoint(cancel)?;
-    Ok(KeeperReview {
-        state: "review_only",
-        root: path,
-        keeper: keeper.to_owned(),
-        byte_equal_to_keeper: candidates.to_vec(),
-        bytes_per_file: bytes,
-        candidate_group_hash: expected_hash.to_owned(),
-        removal_authorized: false,
-    })
+    // Bind the exact root and the metadata of every still-verified live inode.
+    // A byte-identical replacement is not the same reviewed file.
+    let identity = format!(
+        "{root_id:?}{:?}",
+        files.iter().map(|f| &f.stamp).collect::<Vec<_>>()
+    );
+    let identity = blake3::hash(identity.as_bytes()).to_hex().to_string();
+    Ok((
+        KeeperReview {
+            state: "review_only",
+            root: path,
+            keeper: keeper.to_owned(),
+            byte_equal_to_keeper: candidates.to_vec(),
+            bytes_per_file: bytes,
+            candidate_group_hash: expected_hash.to_owned(),
+            removal_authorized: false,
+        },
+        identity,
+    ))
 }
 
 #[cfg(test)]

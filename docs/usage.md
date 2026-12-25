@@ -584,8 +584,20 @@ candidate group, choose a keeper, and add the files you want to check.
 **Add from this page** includes only eligible rows on the current page, up to
 the seven-candidate limit. **Clear candidates** keeps the keeper selected.
 After a successful check, **Copy check result** copies the point-in-time
-JSON report, including checked paths, to your clipboard. macOS and Windows
-show candidate groups only.
+JSON report, including checked paths, to your clipboard.
+
+To remove an accidental duplicate on Linux, choose a keeper first, then click
+**Move to Trash** on the exact other file. The review shows both paths and
+checks that the selected file and keeper still match the original BLAKE3 hash.
+Confirm the move only if this is not an intentional backup or reference copy.
+Immediately before moving that single file, Pira checks both identities and
+their bytes again, and refuses stale reviews, protected paths, links, and
+unsupported Trash locations. Known backup, snapshot, reference, browser,
+version-control and recovery paths are excluded conservatively. This is not
+a proof of backup independence. Existing same-filesystem Home Trash must
+be usable. There is no permanent-deletion fallback or automatic selection.
+Moving a file to Trash does not free disk space. Rescan afterwards to update
+the indexed totals. macOS and Windows show candidate groups only.
 
 ### Preview numbered filenames
 

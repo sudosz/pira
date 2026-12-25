@@ -18,7 +18,7 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
-fn home_trash() -> io::Result<PathBuf> {
+pub(crate) fn home_trash() -> io::Result<PathBuf> {
     let root = env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -236,7 +236,11 @@ fn checked(path: &Path, trash: &Path) -> io::Result<Checked> {
 }
 
 pub(super) fn review(path: &Path) -> io::Result<Review> {
-    Ok(checked(path, &home_trash()?)?.review)
+    review_in(path, &home_trash()?)
+}
+
+pub(crate) fn review_in(path: &Path, trash: &Path) -> io::Result<Review> {
+    Ok(checked(path, trash)?.review)
 }
 
 fn local_date() -> io::Result<String> {
@@ -280,13 +284,14 @@ pub(super) fn apply(review: &Review, confirmation: &str) -> io::Result<Outcome> 
 }
 
 fn apply_in(review: &Review, confirmation: &str, trash: &Path) -> io::Result<Outcome> {
-    apply_with(review, confirmation, trash, || {})
+    apply_guarded_in(review, confirmation, trash, || Ok(()), || {})
 }
 
-fn apply_with(
+pub(crate) fn apply_guarded_in(
     review: &Review,
     confirmation: &str,
     trash: &Path,
+    guard: impl Fn() -> io::Result<()>,
     before_rename: impl Fn(),
 ) -> io::Result<Outcome> {
     if confirmation != review.confirmation_token() {
@@ -337,6 +342,9 @@ fn apply_with(
             metadata.sync_all()?;
             current.info.fd.sync_all()?;
             let metadata_stamp = Stamp::read(&metadata)?;
+            // For duplicate actions, revalidate live keeper bytes and identity
+            // under the Trash transaction locks, before the final source check.
+            guard()?;
             for dir in [
                 &current.source,
                 &current.trash,
@@ -570,10 +578,16 @@ mod tests {
         let parked = fixture.source.join("parked-original");
         fs::write(&path, b"original").unwrap();
         let review = fixture.review(&path);
-        let result = apply_with(&review, review.confirmation_token(), &fixture.trash, || {
-            fs::rename(&path, &parked).unwrap();
-            fs::write(&path, b"replaced").unwrap();
-        })
+        let result = apply_guarded_in(
+            &review,
+            review.confirmation_token(),
+            &fixture.trash,
+            || Ok(()),
+            || {
+                fs::rename(&path, &parked).unwrap();
+                fs::write(&path, b"replaced").unwrap();
+            },
+        )
         .unwrap();
         let Outcome::NeedsAttention { item, .. } = result else {
             panic!("must flag unverified rename")

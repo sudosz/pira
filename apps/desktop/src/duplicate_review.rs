@@ -96,6 +96,14 @@ impl Selection {
     }
 }
 
+pub(crate) struct DuplicateTrashRequest {
+    pub root: PathBuf,
+    pub keeper: PathBuf,
+    pub candidate: PathBuf,
+    pub hash: String,
+    pub bytes: u64,
+}
+
 struct Request {
     root: PathBuf,
     keeper: PathBuf,
@@ -253,6 +261,47 @@ impl Workspace {
             return None;
         }
         data.groups.get(group)
+    }
+
+    /// A single explicitly clicked, non-keeper candidate; never derive a
+    /// removal list from the byte-check selection or a previous receipt.
+    pub(crate) fn duplicate_trash_request(
+        &self,
+        group: usize,
+        index: usize,
+    ) -> Option<DuplicateTrashRequest> {
+        if self.duplicate_review.working()
+            || self.overview_trash.duplicate_review_pending()
+            || self.cancel.is_some()
+            || self.picker_open
+            || self.modal_open()
+        {
+            return None;
+        }
+        let selection = self
+            .duplicate_review
+            .selection
+            .as_ref()
+            .filter(|s| s.group == group)?;
+        let data = self
+            .duplicate_group(group)
+            .filter(|group| eligible(group))?;
+        let keeper = selection.keeper?;
+        if keeper == index {
+            return None;
+        }
+        let root = &self.scan.as_ref()?.root;
+        let source = data.paths.get(index)?;
+        if duplicate::protected_trash_candidate(source) {
+            return None;
+        }
+        Some(DuplicateTrashRequest {
+            root: root.clone(),
+            keeper: relative_path(root, data.paths.get(keeper)?)?.to_owned(),
+            candidate: relative_path(root, source)?.to_owned(),
+            hash: data.hash.clone(),
+            bytes: data.bytes_per_file,
+        })
     }
 
     pub fn open_duplicate_group(&mut self, group: usize, cx: &mut Context<Self>) -> bool {
