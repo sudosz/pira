@@ -402,11 +402,10 @@ impl Icons {
                 OsStr::new(&name),
                 MAX_ICON_BYTES,
                 Some(&mut self.reads),
-            ) {
-                if bounded_png(&data) {
-                    result = Some(Arc::from(data));
-                    break;
-                }
+            ) && bounded_png(&data)
+            {
+                result = Some(Arc::from(data));
+                break;
             }
         }
         self.cache.insert(name, result.clone());
