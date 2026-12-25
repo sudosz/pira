@@ -370,7 +370,18 @@ pub(super) fn dialog(
         } else {
             heading(visible_title, p).into_any_element()
         })
-        .child(label(description, p.muted));
+        .child(label(description, p.muted))
+        .when(
+            matches!(flow.state, State::Reviewing(_) | State::Committing(_)),
+            |card| {
+                card.child(super::operation_progress::unknown(
+                    "trash-operation-progress",
+                    title,
+                    p,
+                    this.motion && !cx.reduce_motion(),
+                ))
+            },
+        );
     if let Some(path) = path {
         let value = typography::path_label(path);
         body = body.child(

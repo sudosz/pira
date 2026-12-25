@@ -637,7 +637,18 @@ fn active_group(
                     .on_click(cx.listener(|this, _, _, cx| this.clear_duplicate_candidates(cx))),
                 )
             });
-        card = card.child(actions).child(selects).child(summary);
+        card = card
+            .child(actions)
+            .when(state.working(), |card| {
+                card.child(super::operation_progress::unknown(
+                    "duplicate-byte-check-progress",
+                    "Checking selected duplicate bytes",
+                    p,
+                    this.motion && !cx.reduce_motion() && !state.cancelling(),
+                ))
+            })
+            .child(selects)
+            .child(summary);
     }
     let page = selection.file_page;
     card = card.child(pager(page, group.paths.len(), FILES_PER_PAGE, true, p, cx));
