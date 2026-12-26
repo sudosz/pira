@@ -890,15 +890,38 @@ mod tests {
     #[test]
     fn directory_stamp_survives_staging_but_rejects_replacement() {
         let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("destination");
+        // The system temp location can itself be a symlink (e.g. /var
+        // on macOS). Exercise identity on a real, explicitly selected path
+        // without changing the production rejection of linked ancestors.
+        let root = temp.path().canonicalize().unwrap();
+        let path = root.join("destination");
         fs::create_dir(&path).unwrap();
         let stamp = DirectoryStamp::read(&path).unwrap();
         let stage = tempfile::NamedTempFile::new_in(&path).unwrap();
         stamp.validate(&path).unwrap();
         drop(stage);
-        fs::rename(&path, temp.path().join("original")).unwrap();
+        fs::rename(&path, root.join("original")).unwrap();
         fs::create_dir(&path).unwrap();
         assert!(stamp.validate(&path).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_stamp_rejects_linked_ancestors() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let original = root.join("original");
+        let alias = root.join("alias");
+        fs::create_dir_all(original.join("destination")).unwrap();
+        std::os::unix::fs::symlink(&original, &alias).unwrap();
+
+        assert!(DirectoryStamp::read(&original.join("destination")).is_ok());
+        let error = DirectoryStamp::read(&alias.join("destination")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "a selected path contains a link or reparse point"
+        );
     }
 
     #[test]
