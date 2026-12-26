@@ -344,6 +344,17 @@ fn rename_review(
     })
 }
 
+fn hold_review_problem(error: &io::Error, indexed: bool) -> &'static str {
+    if indexed && error.kind() == io::ErrorKind::InvalidData {
+        // The selected Entry intentionally retains its original identity.
+        // A rescan alone cannot update that selection: the user must select
+        // the fresh indexed file again.
+        "The indexed file changed or its identity is unavailable. Rescan and select the file again from Files or Overview."
+    } else {
+        "Hold review unavailable. Use one eligible regular file up to 16 MiB in an owner-only private folder. Hidden folders, target directories and Python bytecode are excluded."
+    }
+}
+
 fn hold_review(
     folder: &Path,
     source: &str,
@@ -530,15 +541,16 @@ impl Workspace {
                 if this.page == Page::Cleanup && flow.generation == generation {
                     match result {
                         Ok(review) => flow.review = Some(review),
-                        Err(error) if error.kind() == io::ErrorKind::InvalidData && flow.indexed_hold.is_some() => {
-                            flow.problem = Some("The indexed file changed or its identity is unavailable. Rescan before reviewing this action.");
+                        Err(error) => {
+                            flow.problem =
+                                Some(hold_review_problem(&error, flow.indexed_hold.is_some()))
                         }
-                        Err(_) => flow.problem = Some("Hold review unavailable. Use one eligible regular file up to 16 MiB in an owner-only private folder. Hidden folders, target directories and Python bytecode are excluded."),
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -927,6 +939,18 @@ mod tests {
             "folder":names.folder, "original":names.original, "proposed":names.proposed,
             "receipt":names.id, "state":state, "undo_approval":approval,
         })
+    }
+
+    #[test]
+    fn stale_indexed_hold_requires_reselecting_the_fresh_entry() {
+        let changed = io::Error::new(io::ErrorKind::InvalidData, "indexed identity changed");
+        assert!(
+            hold_review_problem(&changed, true)
+                .contains("Rescan and select the file again from Files or Overview.")
+        );
+        assert!(!hold_review_problem(&changed, false).contains("Rescan"));
+        let unavailable = io::Error::new(io::ErrorKind::PermissionDenied, "permission denied");
+        assert!(!hold_review_problem(&unavailable, true).contains("Rescan"));
     }
 
     #[test]
