@@ -78,6 +78,17 @@ impl Stamp {
             ctime: (m.ctime(), m.ctime_nsec()),
         })
     }
+    fn indexed_identity(&self) -> crate::scan::IndexedIdentity {
+        crate::scan::IndexedIdentity {
+            dev: self.dev,
+            ino: self.ino,
+            size: self.len,
+            mode: self.mode,
+            mtime: self.mtime,
+            ctime: self.ctime,
+        }
+    }
+
     fn after_move(&self, mut moved: Self) -> bool {
         // Linux updates ctime on rename. All other reviewed fields must match.
         moved.ctime = self.ctime;
@@ -241,6 +252,16 @@ pub(super) fn review(path: &Path) -> io::Result<Review> {
 
 pub(crate) fn review_in(path: &Path, trash: &Path) -> io::Result<Review> {
     Ok(checked(path, trash)?.review)
+}
+
+pub(super) fn review_indexed(entry: &crate::scan::Entry) -> io::Result<Review> {
+    review_indexed_in(entry, &home_trash()?)
+}
+
+fn review_indexed_in(entry: &crate::scan::Entry, trash: &Path) -> io::Result<Review> {
+    let checked = checked(&entry.path, trash)?;
+    entry.require_indexed_identity(checked.stamp.indexed_identity())?;
+    Ok(checked.review)
 }
 
 fn local_date() -> io::Result<String> {
@@ -474,6 +495,20 @@ mod tests {
         fn apply(&self, review: &Review) -> io::Result<Outcome> {
             apply_in(review, review.confirmation_token(), &self.trash)
         }
+    }
+
+    #[test]
+    fn indexed_trash_refuses_replaced_or_rewritten_file_before_review() {
+        let fixture = Fixture::new();
+        let path = fixture.source.join("file");
+        crate::scan::assert_indexed_review_guard(&path, |entry| {
+            review_indexed_in(entry, &fixture.trash)
+        });
+        assert_eq!(
+            fs::read_dir(fixture.trash.join("files")).unwrap().count(),
+            0
+        );
+        assert_eq!(fs::read_dir(fixture.trash.join("info")).unwrap().count(), 0);
     }
 
     #[test]

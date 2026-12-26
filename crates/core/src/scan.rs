@@ -19,6 +19,116 @@ pub struct Entry {
     #[cfg(target_os = "linux")]
     #[serde(skip)]
     pub preview_stamp: Option<std::num::NonZeroU64>,
+    /// Exact, transient identity used only by the Linux indexed file actions.
+    /// Saved inventories cannot grant authority to move or erase any file.
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    pub indexed_identity: Option<IndexedIdentity>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexedIdentity {
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) size: u64,
+    pub(crate) mode: u32,
+    pub(crate) mtime: (i64, i64),
+    pub(crate) ctime: (i64, i64),
+}
+
+#[cfg(target_os = "linux")]
+impl IndexedIdentity {
+    fn from_metadata(info: &fs::Metadata) -> Option<Self> {
+        use std::os::unix::fs::MetadataExt;
+        (info.is_file() && info.ino() != 0).then(|| Self {
+            dev: info.dev(),
+            ino: info.ino(),
+            size: info.len(),
+            mode: info.mode(),
+            mtime: (info.mtime(), info.mtime_nsec()),
+            ctime: (info.ctime(), info.ctime_nsec()),
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Entry {
+    pub(crate) fn require_indexed_identity(&self, current: IndexedIdentity) -> io::Result<()> {
+        if self.path.is_absolute()
+            && self.bytes == current.size
+            && self.indexed_identity == Some(current)
+        {
+            return Ok(());
+        }
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The indexed file changed or its identity is unavailable. Rescan before reviewing this action.",
+        ))
+    }
+}
+
+/// Exercise the same live scan-to-review boundary used by all three Linux
+/// actions, including a deserialized inventory that has no live provenance.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn assert_indexed_review_guard<T: std::fmt::Debug>(
+    path: &Path,
+    review: impl Fn(&Entry) -> io::Result<T>,
+) {
+    use std::{fs::FileTimes, time::Duration};
+
+    let read_entry = || {
+        let path = path.canonicalize().unwrap();
+        scan(
+            path.parent().unwrap(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|entry| entry.path == path)
+        .unwrap()
+    };
+    fs::write(path, b"old").unwrap();
+    let indexed = read_entry();
+    assert!(review(&indexed).is_ok());
+    let saved: Entry = serde_json::from_slice(&serde_json::to_vec(&indexed).unwrap()).unwrap();
+    assert!(saved.indexed_identity.is_none());
+    assert_eq!(
+        review(&saved).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+
+    // Keep length and mtime identical, but change bytes of the same inode.
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(path, b"new").unwrap();
+    fs::File::open(path)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(modified))
+        .unwrap();
+    assert_eq!(
+        review(&indexed).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(path).unwrap(), b"new");
+
+    // Same-size replacement with a different inode, even with mtime restored.
+    let indexed = read_entry();
+    assert!(review(&indexed).is_ok());
+    let replacement = path.with_file_name("same-size-replacement");
+    fs::write(&replacement, b"alt").unwrap();
+    fs::File::open(&replacement)
+        .unwrap()
+        .set_times(FileTimes::new().set_modified(modified))
+        .unwrap();
+    fs::rename(&replacement, path).unwrap();
+    assert_eq!(
+        review(&indexed).unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(fs::read(path).unwrap(), b"alt");
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -479,6 +589,8 @@ fn walk_bounded(
         result.files.push(Entry {
             #[cfg(target_os = "linux")]
             preview_stamp: crate::file_preview::scan_stamp(entry.path(), &meta),
+            #[cfg(target_os = "linux")]
+            indexed_identity: IndexedIdentity::from_metadata(&meta),
             path: entry.into_path(),
             bytes,
             allocated,

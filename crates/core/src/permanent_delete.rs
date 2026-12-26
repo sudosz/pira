@@ -94,6 +94,12 @@ pub fn review(path: &Path) -> io::Result<Review> {
     }
 }
 
+/// Bind the new permanent-deletion review to the original live indexed file.
+#[cfg(target_os = "linux")]
+pub fn review_indexed(entry: &crate::scan::Entry) -> io::Result<Review> {
+    crate::home_trash::linux::permanent::review_indexed(entry)
+}
+
 pub fn stage(
     review: &Review,
     typed_filename: &str,
