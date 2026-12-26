@@ -191,7 +191,10 @@ pub(super) struct CreatedDestination {
 
 impl CreatedDestination {
     pub(super) fn process_path(&self) -> PathBuf {
-        proc_path(&self.directory)
+        // Restic's directory check uses Lstat, including in v0.17.3.
+        // The bare procfs FD path is a symlink; the terminal "/." resolves
+        // the pinned directory without dereferencing to a mutable pathname.
+        proc_path(&self.directory).join(".")
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -256,6 +259,22 @@ mod tests {
 
         fs::remove_file(&target).unwrap();
         let created = Destination::review(&target).unwrap().create().unwrap();
+        let process_path = created.process_path();
+        // Preserve the actual terminal component: pathname equality alone
+        // normalizes "." away and would miss the Restic Lstat regression.
+        use std::os::unix::ffi::OsStrExt;
+        assert!(process_path.as_os_str().as_bytes().ends_with(b"/."));
+        assert!(
+            fs::symlink_metadata(proc_path(&created.directory))
+                .unwrap()
+                .is_symlink()
+        );
+        let provider_metadata = fs::symlink_metadata(&process_path).unwrap();
+        assert!(provider_metadata.is_dir());
+        assert_eq!(
+            identity(&provider_metadata),
+            identity(&created.directory.metadata().unwrap())
+        );
         let displaced = root.join("displaced");
         fs::rename(&target, &displaced).unwrap();
         fs::create_dir(&target).unwrap();
