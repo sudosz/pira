@@ -376,12 +376,18 @@ mod tests {
         assert!(review.shown_path.is_none());
         assert_eq!(review.groups[0].count, expected.len());
         for (path, reason) in expected {
+            // The scanner canonicalizes its root, including the verbatim
+            // prefix on Windows. Build the expected path from that same root
+            // and native components rather than comparing lexical roots.
+            let expected_path = path
+                .split('/')
+                .fold(scan.root.clone(), |base, component| base.join(component));
             let candidate = review
                 .plan
                 .candidates
                 .iter()
-                .find(|item| item.path == root.path().join(path))
-                .unwrap();
+                .find(|item| item.path == expected_path)
+                .unwrap_or_else(|| panic!("missing cleanup candidate: {expected_path:?}"));
             assert_eq!(candidate_evidence(candidate), reason);
             assert_eq!(candidate.risk, "unverified");
             assert!(!candidate.selected);
