@@ -1513,18 +1513,38 @@ fn cli_direct_scan_json_matches_typed_inventory_and_reports_partial_scan() {
     assert_eq!(partial["files"].as_array().unwrap().len(), 1);
 }
 
+// A Unix OsString can contain bytes that a particular filesystem cannot store.
+// APFS rejects invalid UTF-8 filenames with EILSEQ; other I/O errors remain
+// fixture failures, not an excuse to omit the CLI assertions.
+#[cfg(unix)]
+fn write_non_utf8_fixture(root: &Path, name: &[u8], data: &[u8]) -> bool {
+    use std::os::unix::ffi::OsStringExt;
+    let path = root.join(std::ffi::OsString::from_vec(name.to_vec()));
+    match fs::write(&path, data) {
+        Ok(()) => true,
+        Err(error) => {
+            #[cfg(target_os = "macos")]
+            if error.raw_os_error() == Some(92) {
+                // Darwin EILSEQ
+                eprintln!(
+                    "Filesystem rejected the non-UTF-8 fixture (EILSEQ); the in-memory inventory test still exercises the JSON guard."
+                );
+                return false;
+            }
+            panic!("could not write non-UTF-8 fixture: {error}");
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_scan_does_not_publish_partial_json_for_non_utf8_names() {
-    use std::os::unix::ffi::OsStringExt;
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join("normal.txt"), b"one").unwrap();
-    fs::write(
-        root.path()
-            .join(std::ffi::OsString::from_vec(b"raw-\xff.txt".to_vec())),
-        b"two",
-    )
-    .unwrap();
+    if !write_non_utf8_fixture(root.path(), b"raw-\xff.txt", b"two") {
+        assert_eq!(json(run(&["scan", path(root.path())]))["logical_bytes"], 3);
+        return;
+    }
     let result = run(&["scan", path(root.path())]);
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
@@ -1592,14 +1612,9 @@ fn cli_share_scan_summary_omits_paths_and_retains_coverage() {
     assert!(conflict.stdout.is_empty());
     #[cfg(unix)]
     {
-        use std::os::unix::ffi::OsStringExt;
-        fs::write(
-            root.path().join(std::ffi::OsString::from_vec(
-                b"private-raw-\xff.txt".to_vec(),
-            )),
-            b"xyz",
-        )
-        .unwrap();
+        if !write_non_utf8_fixture(root.path(), b"private-raw-\xff.txt", b"xyz") {
+            return;
+        }
         let result = run(&args);
         assert!(result.status.success());
         let text = String::from_utf8(result.stdout).unwrap();

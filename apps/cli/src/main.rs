@@ -721,6 +721,16 @@ fn run_scan(
         return Ok(());
     }
     let scan = scan::scan(&root, &options, &AtomicBool::new(false))?;
+    let mut output = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
+    write_inventory_json(&scan, &mut output)
+}
+
+// Validate the entire inventory before touching the destination, including
+// filesystems that cannot create an invalid UTF-8 name for an integration test.
+fn write_inventory_json(
+    scan: &scan::Scan,
+    mut output: impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
     if scan.root.to_str().is_none() || scan.files.iter().any(|entry| entry.path.to_str().is_none())
     {
         return Err(std::io::Error::new(
@@ -729,11 +739,46 @@ fn run_scan(
         )
         .into());
     }
-    let mut output = std::io::BufWriter::with_capacity(64 * 1024, std::io::stdout().lock());
-    serde_json::to_writer_pretty(&mut output, &scan)?;
+    serde_json::to_writer_pretty(&mut output, scan)?;
     output.write_all(b"\n")?;
     output.flush()?;
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+mod inventory_json_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStringExt;
+
+    #[test]
+    fn rejects_non_utf8_inventory_before_writing_any_json() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("normal.txt"), b"one").unwrap();
+        let valid = scan::scan(
+            root.path(),
+            &ScanOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let mut output = Vec::new();
+        write_inventory_json(&valid, &mut output).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&output).unwrap()["logical_bytes"],
+            3
+        );
+
+        let invalid = std::ffi::OsString::from_vec(b"raw-\xff.txt".to_vec());
+        let mut invalid_root = valid.clone();
+        invalid_root.root.push(&invalid);
+        let mut invalid_file = valid;
+        invalid_file.files[0].path.set_file_name(invalid);
+        for inventory in [invalid_root, invalid_file] {
+            let mut output = Vec::new();
+            let error = write_inventory_json(&inventory, &mut output).unwrap_err();
+            assert!(error.to_string().contains("exact UTF-8 JSON"));
+            assert!(output.is_empty());
+        }
+    }
 }
 
 // Keep the transfer and general dispatch frames separate. Unoptimized
