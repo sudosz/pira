@@ -1,7 +1,7 @@
 name: Security Analysis
 on:
   push:
-    branches: [main, feat/pira-alpha-compare]
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:

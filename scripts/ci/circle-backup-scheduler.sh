@@ -6,7 +6,7 @@ export LC_ALL=C TZ=UTC
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
 [[ ${CIRCLECI:-} == true && ${CIRCLE_JOB:-} == verify-unsigned-debian &&
-   ${CIRCLE_BRANCH:-} == feat/pira-alpha-compare && $EUID != 0 &&
+   ${CIRCLE_BRANCH:-} == main && $EUID != 0 &&
    ${CIRCLE_SHA1:-} =~ ^[0-9a-f]{40}$ && ${CIRCLE_WORKFLOW_ID:-} =~ ^[0-9a-f-]{36}$ &&
    ! -e /.dockerenv && ! -e /run/.containerenv &&
    $(cat /proc/1/comm) == systemd ]] || fail 'Requires the disposable Debian verifier VM.'

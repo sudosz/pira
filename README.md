@@ -28,12 +28,12 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## Try the alpha
 
-Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have build and CLI evidence from earlier revisions, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have native build and CLI test evidence, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
 
-There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the current experimental branch as your regular user:
+There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
-git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
+git clone https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```

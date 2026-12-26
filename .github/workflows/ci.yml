@@ -1,7 +1,7 @@
 name: Pira CI
 on:
   push:
-    branches: [main, feat/pira-alpha-compare]
+    branches: [main]
   pull_request:
   merge_group:
   workflow_dispatch:
@@ -24,25 +24,11 @@ jobs:
     name: Source and workflow policy
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    outputs:
-      docs_only: ${{ steps.scope.outputs.docs_only }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Detect documentation-only alpha push
-        id: scope
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
-        env:
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.sha }}
-        run: |
-          docs_only="$(python3 scripts/ci/classify-push.py "$PUSH_BEFORE" "$PUSH_AFTER")"
-          echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
-          if [[ "$docs_only" == true ]]; then
-            echo 'Documentation-only alpha push: native builds and package rehearsals omitted.' >> "$GITHUB_STEP_SUMMARY"
-          fi
       - name: Check pinned toolchain and Rust formatting
         run: |
           rustup show
@@ -82,7 +68,6 @@ jobs:
   linux-checks:
     name: Linux x86_64
     needs: quality
-    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: ubuntu-24.04
@@ -91,25 +76,23 @@ jobs:
     name: Windows x64
     # The producer can upload a public artifact on trusted runs.
     needs: [quality, dependency-policy]
-    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: windows-2025
       arch: x86_64
-      stage_windows_portable: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')) }}
+      stage_windows_portable: ${{ (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
   macos-intel-checks:
     name: macOS Intel
     # The producer can upload a public artifact on trusted runs.
     needs: [quality, dependency-policy]
-    if: needs.quality.outputs.docs_only != 'true'
     uses: ./.github/workflows/platform.yml
     with:
       runner_label: macos-15-intel
       arch: x86_64
-      stage_macos_portable: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')) }}
+      stage_macos_portable: ${{ (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
   macos-arm64-preview:
     name: Manual Apple Silicon test and build
-    if: github.event_name == 'workflow_dispatch' && inputs.verify_macos_arm64
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && inputs.verify_macos_arm64
     needs: [quality, dependency-policy]
     uses: ./.github/workflows/platform.yml
     with:
@@ -129,7 +112,6 @@ jobs:
     steps:
       - name: Require every platform and policy check
         env:
-          DOCS_ONLY: ${{ needs.quality.outputs.docs_only }}
           QUALITY: ${{ needs.quality.result }}
           LINUX: ${{ needs.linux-checks.result }}
           WINDOWS: ${{ needs.windows-checks.result }}
@@ -137,29 +119,24 @@ jobs:
           DEPENDENCIES: ${{ needs.dependency-policy.result }}
         run: |
           printf '## Required checks\n\n| Check | Result |\n|---|---|\n| Source policy | %s |\n| Linux core, CLI and desktop | %s |\n| Windows x64 | %s |\n| macOS Intel | %s |\n| Dependency and secret policy | %s |\n' "$QUALITY" "$LINUX" "$WINDOWS" "$MACOS" "$DEPENDENCIES" >> "$GITHUB_STEP_SUMMARY"
-          [[ "$QUALITY" == success && "$DEPENDENCIES" == success ]] || exit 1
-          if [[ "$DOCS_ONLY" == true ]]; then
-            echo 'This experimental branch push changed documentation only. No new native-test evidence.' >> "$GITHUB_STEP_SUMMARY"
-            [[ "$LINUX" == skipped && "$WINDOWS" == skipped && "$MACOS" == skipped ]]
-          else
-            [[ "$LINUX" == success && "$WINDOWS" == success && "$MACOS" == success ]]
-          fi
+          [[ "$QUALITY" == success && "$DEPENDENCIES" == success &&
+             "$LINUX" == success && "$WINDOWS" == success && "$MACOS" == success ]]
   linux-artifacts:
     name: Alpha package dry-run
     needs: [quality, linux-checks, dependency-policy]
-    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
+    if: (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     uses: ./.github/workflows/alpha-linux.yml
   windows-artifacts:
     name: Windows portable package dry-run
     needs: [quality, windows-checks, dependency-policy]
-    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
+    if: (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     uses: ./.github/workflows/alpha-windows.yml
     with:
       producer_artifact_id: ${{ needs.windows-checks.outputs.windows_portable_artifact_id }}
   macos-intel-artifacts:
     name: macOS Intel portable app dry-run
     needs: [quality, macos-intel-checks, dependency-policy]
-    if: needs.quality.outputs.docs_only != 'true' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/pira-alpha-compare')))
+    if: (github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')
     uses: ./.github/workflows/alpha-macos.yml
     with:
       runner_label: macos-15-intel
@@ -168,9 +145,34 @@ jobs:
   macos-arm64-artifacts:
     name: Manual Apple Silicon portable app dry-run
     needs: [macos-arm64-preview, dependency-policy]
-    if: github.event_name == 'workflow_dispatch' && inputs.verify_macos_arm64
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/') && inputs.verify_macos_arm64
     uses: ./.github/workflows/alpha-macos.yml
     with:
       runner_label: macos-15
       arch: arm64
       producer_artifact_id: ${{ needs.macos-arm64-preview.outputs.macos_portable_artifact_id }}
+
+  package-gate:
+    name: Required package rehearsal checks
+    if: ${{ always() && ((github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
+    needs: [core-gate, linux-artifacts, windows-artifacts, macos-intel-artifacts, macos-arm64-preview, macos-arm64-artifacts]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require each applicable unsigned package rehearsal
+        env:
+          CORE: ${{ needs.core-gate.result }}
+          LINUX: ${{ needs.linux-artifacts.result }}
+          WINDOWS: ${{ needs.windows-artifacts.result }}
+          MACOS: ${{ needs.macos-intel-artifacts.result }}
+          ARM_REQUESTED: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_macos_arm64 }}
+          ARM_BUILD: ${{ needs.macos-arm64-preview.result }}
+          ARM_ARTIFACT: ${{ needs.macos-arm64-artifacts.result }}
+        run: |
+          [[ "$CORE" == success && "$LINUX" == success &&
+             "$WINDOWS" == success && "$MACOS" == success ]] || exit 1
+          if [[ "$ARM_REQUESTED" == true ]]; then
+            [[ "$ARM_BUILD" == success && "$ARM_ARTIFACT" == success ]]
+          else
+            [[ "$ARM_BUILD" == skipped && "$ARM_ARTIFACT" == skipped ]]
+          fi

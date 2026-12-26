@@ -6,10 +6,10 @@ Use the desktop or CLI on a small sample folder before working with real files.
 
 ## Try the alpha
 
-There are no public installer releases yet. To try the latest experimental desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run:
+There are no public installer releases yet. To try the supported default-branch desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
-git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
+git clone https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```
@@ -382,15 +382,15 @@ looks for a regular repository config file without reading it. It does not
 open the password file, walk the source, verify the repository, or authorize
 a future backup.
 
-Before restoring from the CLI, review the destination:
+On Linux, before restoring from the CLI, review the destination:
 `pira backup --repository REPO --password-file FILE preview-restore SNAPSHOT_ID NEW_FOLDER`.
-Use the full ID from `backup … list` and a new folder under an existing directory.
+Use the full ID from `backup … list` and a new folder under an existing owned parent without links or shared-write permissions.
 The preview resolves the destination and rejects existing folders, files, and
 links. It only checks metadata: no folder is created, restic is not started,
 and it does not verify that the snapshot exists or that your account can write
 to the parent. It does not reserve the destination. Use the separate
 `restore SNAPSHOT_ID NEW_FOLDER` command when ready. Use a trusted local parent
-directory; restore creates a new folder and refuses if that name is already in use.
+directory; restore creates a new folder and refuses if that name is already in use. Restore is unavailable on Windows and macOS; snapshot browsing remains available.
 
 For a manual Linux backup, read the selected repository’s fingerprint first:
 

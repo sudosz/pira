@@ -119,7 +119,7 @@ def expect_circle_preflight():
             **guards,
             "PATH": str(work) + os.pathsep + os.environ["PATH"],
             "PIRA_TEST_DISPATCH": str(capture),
-            "CIRCLECI": "true", "CIRCLE_BRANCH": "feat/pira-alpha-compare",
+            "CIRCLECI": "true", "CIRCLE_BRANCH": "main",
             "CIRCLE_SHA1": commit, "DOCKER_CONTEXT": "not-local",
             "DOCKER_HOST": "tcp://not-local.invalid",
         }
@@ -130,8 +130,11 @@ def expect_circle_preflight():
                 capture_output=True, text=True, timeout=20,
             )
 
+        result = run(CIRCLE_BRANCH="review-branch")
+        assert result.returncode != 0 and "exact main" in result.stderr, result
+        assert not capture.exists()
         result = run(CIRCLE_SHA1="0" * 40)
-        assert result.returncode != 0 and "exact experimental" in result.stderr, result
+        assert result.returncode != 0 and "exact main" in result.stderr, result
         assert not capture.exists()
         result = run()
         assert result.returncode == 0, result
