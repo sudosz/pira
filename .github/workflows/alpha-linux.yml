@@ -160,13 +160,7 @@ jobs:
     name: Test APT install, launch and purge on clean Ubuntu
     needs: consumer
     runs-on: ubuntu-24.04
-    container:
-      # Docker Official Image via its public ECR mirror, same Ubuntu 24.04 amd64 manifest.
-      image: public.ecr.aws/docker/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
     timeout-minutes: 20
-    env:
-      DEBIAN_FRONTEND: noninteractive
-      PIRA_TEST_DISPOSABLE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -175,14 +169,29 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pira-linux-amd64-unsigned-${{ github.sha }}
-          path: pira-lifecycle-download
+          path: ${{ runner.temp }}/pira-lifecycle-download
       - name: Test installation, launcher and preservation of synthetic preferences
         shell: bash
         run: |
           set -euo pipefail
-          # The pinned minimal Ubuntu image does not include Python.
-          # Install the verification harness dependency, not GUI/runtime extras.
-          apt-get update
-          apt-get -y --no-install-recommends install python3
-          bash "$GITHUB_WORKSPACE/scripts/ci/verify-linux-install.sh" accept "$GITHUB_WORKSPACE/pira-lifecycle-download" "$GITHUB_SHA"
+          # Both official registries serve the identical pinned amd64 manifest.
+          # Fall back only if acquiring the image fails, never if testing fails.
+          digest=sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
+          image="docker.io/library/ubuntu@$digest"
+          if ! timeout 120s docker pull --platform linux/amd64 "$image"; then
+            echo '::warning::Docker Hub pull failed; trying the identical digest in the public ECR mirror.'
+            image="public.ecr.aws/docker/library/ubuntu@$digest"
+            timeout 120s docker pull --platform linux/amd64 "$image"
+          fi
+          # Run in a fresh container, with only read-only source and artifacts.
+          # Do not retry the actual acceptance test or allow an implicit pull.
+          docker run --rm --pull never --platform linux/amd64 \
+            --env PIRA_TEST_DISPOSABLE=1 --env DEBIAN_FRONTEND=noninteractive \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,target=/pira-source,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/pira-lifecycle-download,target=/candidate,readonly" \
+            "$image" bash -euc '
+              apt-get update
+              apt-get -y --no-install-recommends install python3
+              bash /pira-source/scripts/ci/verify-linux-install.sh accept /candidate "$1"
+            ' -- "$GITHUB_SHA"
           printf '%s\n' 'Unsigned .deb installed with APT, launched through its installed desktop entry, and was purged without changing synthetic preferences.' >> "$GITHUB_STEP_SUMMARY"
