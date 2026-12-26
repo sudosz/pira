@@ -295,12 +295,7 @@ pub enum Location {
     Source,
 }
 
-struct Review {
-    repository: PathBuf,
-    password: PathBuf,
-    snapshot: String,
-    target: PathBuf,
-}
+type Review = backup::RestoreReview;
 
 struct CreateReview {
     repository: PathBuf,
@@ -383,7 +378,10 @@ impl SavedBackup {
         }
     }
     pub fn review_target(&self) -> Option<&Path> {
-        self.review.as_ref().map(|review| review.target.as_path())
+        self.review.as_ref().map(Review::destination)
+    }
+    pub fn review_snapshot(&self) -> Option<&str> {
+        self.review.as_ref().map(Review::snapshot)
     }
     pub fn create_details(&self) -> Option<(&Path, &Path)> {
         self.create_review
@@ -411,7 +409,7 @@ impl SavedBackup {
         source_folder(self.source.read(cx).query()).is_some()
     }
     pub fn possible_target(&self, cx: &Context<Workspace>) -> bool {
-        destination(self.target.read(cx).query()).is_some()
+        backup::supports_pinned_restore() && destination(self.target.read(cx).query()).is_some()
     }
 }
 
@@ -426,6 +424,9 @@ fn hint(error: &io::Error, restore: bool) -> &'static str {
         }
         (true, io::ErrorKind::AlreadyExists) => {
             "The destination already exists. Choose a new folder; the existing folder was not overwritten."
+        }
+        (true, io::ErrorKind::InvalidInput) => {
+            "A reviewed path changed or is unsafe. Review a new destination before restoring."
         }
         (true, _) => {
             "Restore was not verified. It may have left files in the reviewed destination. Inspect that folder and choose a different new folder before retrying."
@@ -935,6 +936,9 @@ impl Workspace {
     }
 
     pub fn review_backup_restore(&mut self, cx: &mut Context<Self>) {
+        if !backup::supports_pinned_restore() {
+            return;
+        }
         let model = &mut self.saved_backup;
         if self.page != Page::Backups
             || self.picker_open
@@ -958,12 +962,29 @@ impl Workspace {
         };
         model.verified = None;
         model.notice = None;
-        model.review = Some(Review {
-            repository,
-            password,
-            snapshot,
-            target,
+        model.busy = Some("Checking the reviewed destination…");
+        let work = cx.background_spawn(async move {
+            backup::review_restore(&repository, &password, &snapshot, &target)
         });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |this, cx| {
+                let model = &mut this.saved_backup;
+                model.busy = None;
+                if this.page == Page::Backups {
+                    match result {
+                        Ok(review) => model.review = Some(review),
+                        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                            model.notice = Some("Choose a new folder; the destination already exists.");
+                        }
+                        Err(_) => {
+                            model.notice = Some("Restore review unavailable. Choose a new folder inside an existing owned parent without links or shared-write permissions.");
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }).detach();
         cx.notify();
     }
 
@@ -972,34 +993,21 @@ impl Workspace {
         if self.page != Page::Backups || self.picker_open || model.busy.is_some() {
             return;
         }
-        let Some(Review {
-            repository,
-            password,
-            snapshot,
-            target,
-        }) = model.review.take()
-        else {
+        let Some(review) = model.review.take() else {
             return;
         };
         model.busy = Some("Restoring and verifying stored data…");
         let work = cx.background_spawn(async move {
-            let result = backup::run(
-                &repository,
-                &password,
-                Operation::Restore {
-                    snapshot: &snapshot,
-                    destination: &target,
-                },
-            );
-            result.and_then(|value| {
-                if value["verified"] == true {
-                    Ok(target)
-                } else {
-                    Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "Restore not verified",
-                    ))
+            backup::restore_reviewed(review).and_then(|value| {
+                if value["verified"] == true
+                    && let Some(target) = value["restored_to"].as_str()
+                {
+                    return Ok(PathBuf::from(target));
                 }
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Restore not verified",
+                ))
             })
         });
         cx.spawn(async move |weak, cx| {

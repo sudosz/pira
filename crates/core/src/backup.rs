@@ -13,6 +13,8 @@ use std::{
 
 #[cfg(target_os = "linux")]
 mod pinned;
+#[cfg(target_os = "linux")]
+mod restore_linux;
 mod schedule;
 mod snapshot_browser;
 pub mod timer_status;
@@ -117,18 +119,6 @@ impl fmt::Display for BackupFailure {
 }
 
 impl std::error::Error for BackupFailure {}
-
-#[cfg(unix)]
-fn create_restore_directory(path: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    fs::DirBuilder::new().mode(0o700).create(path)
-}
-
-#[cfg(not(unix))]
-fn create_restore_directory(path: &Path) -> io::Result<()> {
-    fs::create_dir(path)
-}
 
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -528,12 +518,18 @@ fn preview_create(repository: &Path, password_file: &Path, source: &Path) -> io:
     }))
 }
 
-fn restore_target(repo: &Path, snapshot: &str, destination: &Path) -> io::Result<PathBuf> {
+fn validate_snapshot(snapshot: &str) -> io::Result<()> {
     if snapshot.len() != 64 || !snapshot.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(invalid(
             "restore requires an explicit full 64-character snapshot ID",
         ));
     }
+    Ok(())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restore_target(repo: &Path, snapshot: &str, destination: &Path) -> io::Result<PathBuf> {
+    validate_snapshot(snapshot)?;
     let parent = existing(
         destination
             .parent()
@@ -554,20 +550,142 @@ fn restore_target(repo: &Path, snapshot: &str, destination: &Path) -> io::Result
     Ok(target)
 }
 
+/// A read-only review retains exact local directory identity until confirmation.
+/// On other platforms actual restore is disabled until equivalent safe pinning
+/// is supported. Metadata-only preview does not authorize an operation.
+pub struct RestoreReview {
+    target: PathBuf,
+    #[cfg(target_os = "linux")]
+    repository: pinned::Repository,
+    #[cfg(target_os = "linux")]
+    repository_path: PathBuf,
+    #[cfg(target_os = "linux")]
+    repository_fingerprint: String,
+    #[cfg(target_os = "linux")]
+    password: PathBuf,
+    snapshot: String,
+    #[cfg(target_os = "linux")]
+    destination: restore_linux::Destination,
+}
+
+impl RestoreReview {
+    pub fn destination(&self) -> &Path {
+        &self.target
+    }
+    pub fn snapshot(&self) -> &str {
+        &self.snapshot
+    }
+}
+
+pub const fn supports_pinned_restore() -> bool {
+    cfg!(target_os = "linux")
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restore_unsupported<T>() -> io::Result<T> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "Safe pinned restore currently requires Linux",
+    ))
+}
+
+pub fn review_restore(
+    repository: &Path,
+    password_file: &Path,
+    snapshot: &str,
+    destination: &Path,
+) -> io::Result<RestoreReview> {
+    #[cfg(target_os = "linux")]
+    {
+        validate_snapshot(snapshot)?;
+        let (repo, pass) = local_paths(repository, password_file)?;
+        check_repository_config(&repo)?;
+        let destination = restore_linux::Destination::review(destination)?;
+        let target = destination.path().to_owned();
+        if target.starts_with(&repo) || repo.starts_with(&target) {
+            return Err(invalid("restore target overlaps repository"));
+        }
+        display_path(&target)?;
+        display_path(&repo)?;
+        let repository = pinned::Repository::open(&repo)?;
+        let repository_fingerprint = repository.fingerprint()?;
+        Ok(RestoreReview {
+            target,
+            repository,
+            repository_path: repo,
+            repository_fingerprint,
+            password: pass,
+            snapshot: snapshot.to_owned(),
+            destination,
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (repository, password_file, snapshot, destination);
+        restore_unsupported()
+    }
+}
+
+pub fn restore_reviewed(review: RestoreReview) -> io::Result<Value> {
+    #[cfg(target_os = "linux")]
+    {
+        // Refuse a changed repository before creating a destination, and keep
+        // the reviewed repository's descriptor open throughout Restic as well.
+        let (repo, pass) = local_paths(&review.repository_path, &review.password)?;
+        if repo != review.repository_path
+            || pass != review.password
+            || pinned::Repository::open(&repo)?.fingerprint()? != review.repository_fingerprint
+            || review.repository.fingerprint()? != review.repository_fingerprint
+        {
+            return Err(invalid(
+                "reviewed repository or password path changed; review again",
+            ));
+        }
+        let target = review.destination.create()?;
+        let mut command = restic_command(&review.repository.process_path(), &pass);
+        command
+            .args(["restore", "--verify", "--sparse", "--target"])
+            .arg(target.process_path())
+            .arg(&review.snapshot);
+        let result = command
+            .output()
+            .and_then(report)
+            .map_err(|_| io::Error::other(BackupFailure::UnverifiedRestore))?;
+        target
+            .verify()
+            .map_err(|_| io::Error::other(BackupFailure::UnverifiedRestore))?;
+        Ok(json!({"restored_to":target.path(),"verified":true,"restic":result}))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = review;
+        restore_unsupported()
+    }
+}
+
 fn preview_restore(
     repository: &Path,
     password_file: &Path,
     snapshot: &str,
     destination: &Path,
 ) -> io::Result<Value> {
-    let (repo, _) = local_paths(repository, password_file)?;
-    check_repository_config(&repo)?;
-    let target = restore_target(&repo, snapshot, destination)?;
-    match fs::symlink_metadata(&target) {
-        Ok(_) => return Err(invalid("restore destination must not already exist")),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
+    #[cfg(target_os = "linux")]
+    let (repo, target) = {
+        let review = review_restore(repository, password_file, snapshot, destination)?;
+        (review.repository_path, review.target)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let (repo, target) = {
+        let (repo, _) = local_paths(repository, password_file)?;
+        check_repository_config(&repo)?;
+        let target = restore_target(&repo, snapshot, destination)?;
+        match fs::symlink_metadata(&target) {
+            Ok(_) => return Err(invalid("restore destination must not already exist")),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+        (repo, target)
+    };
     Ok(json!({
         "mode": "backup-restore-preview",
         "repository": display_path(&repo)?,
@@ -578,6 +696,7 @@ fn preview_restore(
         "provider_started": false,
         "snapshot_verified": false,
         "execution_authorized": false,
+        "pinned_restore_supported": supports_pinned_restore(),
     }))
 }
 
@@ -591,6 +710,18 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
     } = operation
     {
         return preview_restore(repository, password_file, snapshot, destination);
+    }
+    if let Operation::Restore {
+        snapshot,
+        destination,
+    } = operation
+    {
+        return restore_reviewed(review_restore(
+            repository,
+            password_file,
+            snapshot,
+            destination,
+        )?);
     }
     if let Operation::BrowseSnapshot { snapshot, folder } = operation {
         return serde_json::to_value(snapshot_browser::browse(
@@ -610,7 +741,6 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
     }
     let (mut command, repo, pass) = local_command(repository, password_file)?;
     let creating = matches!(operation, Operation::Create(_));
-    let mut created_restore_target = None;
     match operation {
         Operation::Init => {
             if fs::read_dir(&repo)?.next().is_some() {
@@ -649,40 +779,54 @@ pub fn run(repository: &Path, password_file: &Path, operation: Operation<'_>) ->
         Operation::PreviewRestore { .. } => {
             unreachable!("handled without creating a provider command")
         }
-        Operation::Restore {
-            snapshot,
-            destination,
-        } => {
-            let target = restore_target(&repo, snapshot, destination)?;
-            check_repository_config(&repo)?;
-            create_restore_directory(&target)?;
-            command
-                .args(["restore", "--verify", "--sparse", "--target"])
-                .arg(&target)
-                .arg(snapshot);
-            created_restore_target = Some(target);
-        }
+        Operation::Restore { .. } => unreachable!("restore handled through pinned review"),
     }
-    let result = match command.output() {
+    match command.output() {
         Ok(output) if creating && output.status.code() == Some(3) => {
-            return Err(io::Error::other(BackupFailure::IncompleteSnapshot));
+            Err(io::Error::other(BackupFailure::IncompleteSnapshot))
         }
-        output if created_restore_target.is_some() => output.and_then(report).map_err(|_| {
-            // The directory was created successfully. Do not delete or retry into it.
-            io::Error::other(BackupFailure::UnverifiedRestore)
-        })?,
-        output => output.and_then(report)?,
-    };
-    Ok(if let Some(target) = created_restore_target {
-        json!({"restored_to":target,"verified":true,"restic":result})
-    } else {
-        result
-    })
+        output => output.and_then(report),
+    }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn reviewed_restore_rejects_changed_parent_or_repository_before_provider() {
+        use std::os::unix::fs::PermissionsExt;
+        let area = tempfile::tempdir().unwrap();
+        let root = area.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        let parent = root.join("parent");
+        let password = root.join("password");
+        let target = parent.join("restored");
+        fs::create_dir(&repo).unwrap();
+        fs::create_dir(&parent).unwrap();
+        fs::write(repo.join("config"), b"synthetic config").unwrap();
+        fs::write(&password, b"synthetic password").unwrap();
+        fs::set_permissions(&password, fs::Permissions::from_mode(0o600)).unwrap();
+        let snapshot = "b".repeat(64);
+
+        let reviewed = review_restore(&repo, &password, &snapshot, &target).unwrap();
+        assert_eq!(reviewed.destination(), target);
+        assert_eq!(reviewed.snapshot(), snapshot);
+        assert!(!target.exists());
+        fs::rename(&parent, root.join("old-parent")).unwrap();
+        fs::create_dir(&parent).unwrap();
+        assert!(restore_reviewed(reviewed).is_err());
+        assert!(!target.exists());
+        assert!(!root.join("old-parent/restored").exists());
+
+        let reviewed = review_restore(&repo, &password, &snapshot, &target).unwrap();
+        fs::rename(&repo, root.join("old-repo")).unwrap();
+        fs::create_dir(&repo).unwrap();
+        fs::write(repo.join("config"), b"synthetic config").unwrap();
+        assert!(restore_reviewed(reviewed).is_err());
+        assert!(!target.exists());
+    }
 
     #[test]
     fn desktop_check_requires_success_and_enforces_deadline() {

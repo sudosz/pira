@@ -295,10 +295,14 @@ Keep the journal and original folders in place.
 ### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password
-file, then select **List snapshots**. Select a snapshot, enter the full path to a new
-folder, and review the full snapshot ID and destination before restoring. Pira needs
-a trusted restic executable on your PATH. It does not save the password-file path in
-settings or start background backups.
+file, then select **List snapshots**. On Linux, select a snapshot, enter the full
+path to a new folder inside an existing owned parent without links or shared-write
+permissions, and review the exact snapshot ID and destination before restoring.
+Pira pins the reviewed repository and destination parent, creates the target
+exclusively, and holds it open while restic restores and verifies. On Windows and
+macOS, restore execution is unavailable until equivalent safe pinning is supported;
+snapshot browsing remains available. Pira needs a trusted restic executable on your
+PATH. It does not save the password-file path in settings or start background backups.
 
 Choose **Browse snapshot** on an existing snapshot row to read the metadata of
 its root directory. Open only listed folders, go back or up, or refresh a folder.
@@ -316,7 +320,9 @@ relying on it as a full copy.
 Listing a snapshot does not verify its contents. **Restore verified** means restic
 checked the restored files against that snapshot; it does not mean the original
 backup included unreadable source files. If a restore fails after writing begins,
-inspect the unverified folder and use a new destination for a retry. Repository
+inspect the unverified folder and use a new destination for a retry. If a folder
+changes during preparation, an empty private `.pira-restore-*` staging directory
+may remain; Pira does not remove a changed path automatically. Repository
 initialization remains a CLI operation. Choose **Check repository** to review
 the current selection and explicitly verify the stored repository data. Restic
 may create a temporary lock. Larger checks may hit the two-minute desktop
