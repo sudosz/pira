@@ -37,6 +37,14 @@ allow = ["GPL-3.0-only"]
 name = "pira-desktop"
 allow = ["GPL-3.0-only"]
 
+[[licenses.exceptions]]
+name = "pira-windows-apps"
+allow = ["GPL-3.0-only"]
+
+[[licenses.exceptions]]
+name = "pira-windows-directory"
+allow = ["GPL-3.0-only"]
+
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
