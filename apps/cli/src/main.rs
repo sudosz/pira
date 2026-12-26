@@ -3,8 +3,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use pira_core::{
     backup, cargo_cleanup, catalog,
     classify::Category,
-    compare, duplicate, health_status, history, integrity_manifest, organize, packages,
-    permanent_delete, plan, providers, python_cache, remote,
+    compare, duplicate, health_status, history, integrity_manifest, name_similarity, organize,
+    packages, permanent_delete, plan, providers, python_cache, remote,
     scan::{self, ScanOptions},
     smart,
     snapshot::{self, Snapshot},
@@ -159,6 +159,16 @@ enum Command {
         receipt: String,
         #[arg(long)]
         restore: Option<String>,
+    },
+    /// Identify common copy-name variants next to an exact plain-name sibling; metadata only.
+    SimilarNames {
+        root: PathBuf,
+        /// Limit the number of scanned files (1–50,000).
+        #[arg(long, default_value_t = name_similarity::MAX_FILES)]
+        max_entries: usize,
+        /// Exclude an exact directory relative to ROOT; repeat for more directories.
+        #[arg(long = "exclude-dir")]
+        exclude_directories: Vec<PathBuf>,
     },
     /// Identify hash-equal file candidates; never delete.
     Duplicates { root: PathBuf },
@@ -877,6 +887,88 @@ fn finish_report(
     Ok(())
 }
 
+/// Keep the opt-in filename review separate from exact duplicate verification.
+fn run_similar_names(
+    root: PathBuf,
+    max_entries: usize,
+    exclude_directories: Vec<PathBuf>,
+    cancel: &AtomicBool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !(1..=name_similarity::MAX_FILES).contains(&max_entries) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "similar-names requires --max-entries between 1 and 50,000",
+        )
+        .into());
+    }
+    let inventory = scan::scan(
+        &root,
+        &ScanOptions {
+            max_entries,
+            exclude_directories,
+            ..ScanOptions::default()
+        },
+        cancel,
+    )?;
+    let root = inventory.root.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "review root cannot be represented as exact UTF-8 JSON",
+        )
+    })?;
+    let entries = inventory
+        .files
+        .iter()
+        .map(|entry| Ok((entry.path.strip_prefix(&inventory.root)?, entry.bytes)))
+        .collect::<Result<Vec<_>, std::path::StripPrefixError>>()?;
+    let review = name_similarity::review(entries, cancel)?;
+    let scan_complete = !inventory.cancelled && !inventory.truncated && inventory.error_count == 0;
+    let complete =
+        scan_complete && review.skipped_non_utf8_paths == 0 && review.omitted_pairs() == 0;
+    let pairs = review
+        .pairs
+        .iter()
+        .map(|pair| {
+            serde_json::json!({
+                "plain_name": pair.plain_name,
+                "copy_name": pair.copy_name,
+                "plain_name_bytes": pair.plain_name_bytes,
+                "copy_name_bytes": pair.copy_name_bytes,
+                "same_logical_size": pair.plain_name_bytes == pair.copy_name_bytes,
+                "pattern": pair.pattern,
+            })
+        })
+        .collect::<Vec<_>>();
+    finish_report(
+        serde_json::json!({
+            "schema_version": 1,
+            "mode": "similar_names",
+            "root": root,
+            "paths_relative_to_root": true,
+            "content_verified": false,
+            "removal_authorized": false,
+            "scope": {
+                "files_scanned": inventory.files.len(),
+                "max_entries": max_entries,
+                "skipped_links": inventory.skipped_links,
+                "excluded_directories": inventory.excluded_directories,
+                "error_count": inventory.error_count,
+                "cancelled": inventory.cancelled,
+                "truncated": inventory.truncated,
+                "skipped_dotfiles": review.skipped_dotfiles,
+                "skipped_non_utf8_paths": review.skipped_non_utf8_paths,
+            },
+            "scan_complete": scan_complete,
+            "complete": complete,
+            "matched_pairs": review.matched_pairs,
+            "omitted_pairs": review.omitted_pairs(),
+            "max_reported_pairs": name_similarity::MAX_PAIRS,
+            "pairs": pairs,
+        }),
+        complete,
+    )
+}
+
 #[inline(never)]
 fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     let cancel = AtomicBool::new(false);
@@ -1027,6 +1119,11 @@ fn run_other(command: Command) -> Result<(), Box<dyn std::error::Error>> {
             &hash,
             &cancel,
         )?)?,
+        Command::SimilarNames {
+            root,
+            max_entries,
+            exclude_directories,
+        } => return run_similar_names(root, max_entries, exclude_directories, &cancel),
         Command::Duplicates { root } => serde_json::to_value(duplicate::find_duplicates(
             &scan::scan(&root, &ScanOptions::default(), &cancel)?,
             &cancel,

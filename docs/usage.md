@@ -602,6 +602,38 @@ be usable. There is no permanent-deletion fallback or automatic selection.
 Moving a file to Trash does not free disk space. Rescan afterwards to update
 the indexed totals. macOS and Windows show candidate groups only.
 
+### Review possible copy-name variants (CLI)
+
+Use a separate, metadata-only review to find common English copy-name
+patterns without hashing file contents:
+
+~~~sh
+pira similar-names /path/to/folder
+pira similar-names /path/to/folder --max-entries 10000 --exclude-dir private
+~~~
+
+For example, `report (1).pdf`, `report copy.pdf`, `report - Copy (2).pdf`
+and `report copy 3.pdf` are possible matches only if the exact plain-name
+sibling `report.pdf` exists in the same folder. Exact case and extension must
+match; four-digit numbers, leading zeros and ambiguous repeated suffixes
+are not interpreted as copies. These are limited naming hints, not a
+general fuzzy filename, image, audio or document similarity detector.
+
+The report includes the relative paths, the observed logical sizes and the
+matched naming pattern. A plain name is not necessarily the original.
+Equal size, or even a familiar copy suffix, is **not** evidence of equal
+contents. This review never authorizes removal, estimates reclaimable
+bytes or writes to the filesystem. Use the separate byte verification
+workflow before making any decision.
+
+The ordinary scan scope applies: no link traversal or crossing into other
+filesystems by default; exact directory exclusions are optional. The
+review considers at most 50,000 scanned files and reports at most 1,000
+pairs, with exact matched/omitted counts. Dot-prefixed file names are
+outside the heuristic; non-UTF-8 paths are omitted with a count. An
+incomplete scan or review is reported explicitly with a nonzero exit
+status. Keep the report private: it contains local filenames.
+
 ### Preview numbered filenames
 
 ```sh

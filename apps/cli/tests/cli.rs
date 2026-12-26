@@ -25,6 +25,73 @@ fn path(p: &Path) -> &str {
 }
 
 #[test]
+fn cli_similar_names_reports_only_exact_siblings_and_preserves_files() {
+    let area = tempfile::tempdir().unwrap();
+    let root = area.path();
+    let fixture = [
+        ("report.pdf", "plain"),
+        ("report (1).pdf", "different file"),
+        ("report copy.pdf", "plain"),
+        ("report (2024).pdf", "a year, not a copy suffix"),
+        ("nested/report (2).pdf", "different folder"),
+        ("excluded/note.pdf", "base"),
+        ("excluded/note - Copy.pdf", "copy"),
+    ];
+    for (name, bytes) in fixture {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, bytes).unwrap();
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("report.pdf"), root.join("report (3).pdf")).unwrap();
+
+    let report = json(run(&[
+        "similar-names",
+        path(root),
+        "--exclude-dir",
+        "excluded",
+    ]));
+    assert_eq!(report["schema_version"], 1);
+    assert_eq!(report["mode"], "similar_names");
+    assert_eq!(report["complete"], true);
+    assert_eq!(report["content_verified"], false);
+    assert_eq!(report["removal_authorized"], false);
+    assert_eq!(report["paths_relative_to_root"], true);
+    assert_eq!(report["scope"]["files_scanned"], 5);
+    assert_eq!(report["scope"]["excluded_directories"], 1);
+    #[cfg(unix)]
+    assert_eq!(report["scope"]["skipped_links"], 1);
+    assert_eq!(report["matched_pairs"], 2);
+    assert_eq!(report["omitted_pairs"], 0);
+    let pairs = report["pairs"].as_array().unwrap();
+    assert_eq!(pairs[0]["plain_name"], "report.pdf");
+    assert_eq!(pairs[0]["copy_name"], "report (1).pdf");
+    assert_eq!(pairs[0]["plain_name_bytes"], 5);
+    assert_eq!(pairs[0]["copy_name_bytes"], 14);
+    assert_eq!(pairs[0]["same_logical_size"], false);
+    assert_eq!(pairs[1]["copy_name"], "report copy.pdf");
+    assert_eq!(pairs[1]["same_logical_size"], true);
+    for (name, bytes) in fixture {
+        assert_eq!(fs::read(root.join(name)).unwrap(), bytes.as_bytes());
+    }
+
+    let partial = run(&["similar-names", path(root), "--max-entries", "1"]);
+    assert!(!partial.status.success());
+    let partial: serde_json::Value = serde_json::from_slice(&partial.stdout).unwrap();
+    assert_eq!(partial["complete"], false);
+    assert_eq!(partial["scan_complete"], false);
+    assert_eq!(partial["scope"]["truncated"], true);
+    assert_eq!(partial["scope"]["files_scanned"], 1);
+    assert_eq!(partial["removal_authorized"], false);
+
+    for invalid in ["0", "50001"] {
+        let rejected = run(&["similar-names", path(root), "--max-entries", invalid]);
+        assert!(!rejected.status.success());
+        assert!(rejected.stdout.is_empty());
+    }
+}
+
+#[test]
 fn cli_clean_category_narrows_hints_without_suggesting_loose_temporary_files() {
     let area = tempfile::tempdir().unwrap();
     let root = area.path();

@@ -27,6 +27,7 @@ pub mod local_account_home;
 pub mod macos_apps;
 #[cfg(any(target_os = "macos", test))]
 pub mod macos_health;
+pub mod name_similarity;
 pub mod organize;
 pub mod packages;
 pub mod permanent_delete;
