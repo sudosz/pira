@@ -2,9 +2,11 @@
 //! their final geometry, focus and accessibility state throughout the effect.
 use crate::workspace::Workspace;
 use gpui::{
-    Animation, AnimationExt, AnyElement, Context, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Styled, canvas, div, ease_in_out, point, px, rgb,
+    Animation, AnimationExt, AnyElement, Context, IntoElement, Styled, div, ease_in_out, px, rgb,
 };
+// The verified removal dialogs currently exist only on Linux.
+#[cfg(target_os = "linux")]
+use gpui::{InteractiveElement, ParentElement, PathBuilder, canvas, point};
 use std::time::Duration;
 
 mod curve;
@@ -106,6 +108,7 @@ pub(super) fn active_marker(
 /// A spoiler-inspired, one-shot acknowledgement after a verified backend
 /// result. The check remains static and the particles are decorative; no file
 /// row vanishes, no index is modified, and no success is inferred from motion.
+#[cfg(target_os = "linux")]
 pub(super) fn removal_receipt(
     name: &'static str,
     generation: u64,

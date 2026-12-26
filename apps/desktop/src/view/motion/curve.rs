@@ -16,8 +16,11 @@ pub(super) fn marker_opacity(progress: f32) -> f32 {
 
 // Six tiny particles dissolve around a fixed acknowledgement glyph. They never
 // represent a file's bytes, obscure text, or extend outside the 36px badge.
+#[cfg(any(target_os = "linux", test))]
 pub(super) const RECEIPT_MS: u64 = 260;
+#[cfg(any(target_os = "linux", test))]
 pub(super) const RECEIPT_PARTICLES: usize = 6;
+#[cfg(any(target_os = "linux", test))]
 const FRAGMENT_VECTORS: [(f32, f32); RECEIPT_PARTICLES] = [
     (-1.0, -0.35),
     (-0.55, -0.85),
@@ -27,6 +30,7 @@ const FRAGMENT_VECTORS: [(f32, f32); RECEIPT_PARTICLES] = [
     (-0.6, 0.8),
 ];
 
+#[cfg(any(target_os = "linux", test))]
 pub(super) fn receipt_fragment(index: usize, progress: f32) -> (f32, f32, f32) {
     let t = progress.clamp(0.0, 1.0);
     let (dx, dy) = FRAGMENT_VECTORS[index];
