@@ -151,7 +151,7 @@ It does not install Pira, run timers on user machines, simulate a real
 suspend, or verify backup support on other platforms.
 
 
-## Branch and release cutover checklist
+## Branch cutover checklist
 
 These are the intended policies for the cutover of an experimental branch
 into main. They describe the coordinated configuration in this checkout, not
