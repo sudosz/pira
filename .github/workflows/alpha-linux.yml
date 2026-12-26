@@ -180,16 +180,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          script="$GITHUB_WORKSPACE/scripts/ci/verify-linux-install.sh"
-          fixture="$(mktemp -d)"
-          trap 'rm -rf -- "$fixture"' EXIT
-          chown nobody:nogroup "$fixture"
-          runuser -u nobody -- bash "$script" prepare "$fixture"
-          bash "$script" install "$GITHUB_WORKSPACE/pira-lifecycle-download" "$GITHUB_SHA"
-          runuser -u nobody -- bash "$script" cli "$fixture"
-          apt-get install -y --no-install-recommends xvfb xauth xdotool desktop-file-utils libglib2.0-bin
-          bash "$script" prepare-x11
-          runuser -u nobody -- bash "$script" desktop "$fixture"
-          bash "$script" purge
-          runuser -u nobody -- bash "$script" retained "$fixture"
+          # The pinned minimal Ubuntu image does not include Python.
+          # Install the verification harness dependency, not GUI/runtime extras.
+          apt-get update
+          apt-get -y --no-install-recommends install python3
+          bash "$GITHUB_WORKSPACE/scripts/ci/verify-linux-install.sh" accept "$GITHUB_WORKSPACE/pira-lifecycle-download" "$GITHUB_SHA"
           printf '%s\n' 'Unsigned .deb installed with APT, launched through its installed desktop entry, and was purged without changing synthetic preferences.' >> "$GITHUB_STEP_SUMMARY"
