@@ -9,8 +9,6 @@ use gpui::{
     ScrollHandle, Window, anchored, canvas, div, point, prelude::*, px, rgb,
 };
 use pira_core::scan::{Entry, IssueKind, Scan};
-#[cfg(target_os = "linux")]
-use std::path::PathBuf;
 use std::path::{Component, Path};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -161,8 +159,9 @@ pub(super) fn options(
         ));
     #[cfg(target_os = "linux")]
     let menu = {
-        let selected = entry.path.clone();
-        let eligible = can_review_file_action(this) && can_offer_hold(&selected, entry.bytes);
+        let selected = entry.clone();
+        let eligible =
+            can_review_file_action(this) && can_offer_hold(&selected.path, selected.bytes);
         menu.when(eligible, |menu| {
             menu.child(action(
                 "largest-file-hold-review",
@@ -177,9 +176,8 @@ pub(super) fn options(
     };
     #[cfg(target_os = "linux")]
     let menu = {
-        let selected = entry.path.clone();
+        let selected = entry.clone();
         let permanent = selected.clone();
-        let size = entry.bytes;
         menu.when(can_review_file_action(this), |menu| {
             menu.child(action(
                 "largest-file-trash-review",
@@ -189,15 +187,9 @@ pub(super) fn options(
                 move |this, event, window, cx| {
                     let modifiers = event.modifiers();
                     if modifiers.shift && modifiers.number_of_modifiers() == 1 {
-                        super::overview_delete::stage_review(
-                            this,
-                            selected.clone(),
-                            size,
-                            window,
-                            cx,
-                        );
+                        super::overview_delete::stage_review(this, selected.clone(), window, cx);
                     } else {
-                        super::overview_trash::stage(this, selected.clone(), size, window, cx);
+                        super::overview_trash::stage(this, selected.clone(), window, cx);
                     }
                 },
                 cx,
@@ -208,7 +200,7 @@ pub(super) fn options(
                 p,
                 false,
                 move |this, _, window, cx| {
-                    super::overview_delete::stage_review(this, permanent.clone(), size, window, cx)
+                    super::overview_delete::stage_review(this, permanent.clone(), window, cx)
                 },
                 cx,
             ))
@@ -278,10 +270,11 @@ fn can_offer_hold(path: &Path, bytes: u64) -> bool {
 #[cfg(target_os = "linux")]
 fn stage_hold(
     this: &mut Workspace,
-    path: PathBuf,
+    entry: Entry,
     window: &mut gpui::Window,
     cx: &mut Context<Workspace>,
 ) {
+    let path = entry.path.clone();
     if !can_review_file_action(this)
         || this
             .largest_file_menu
@@ -294,6 +287,7 @@ fn stage_hold(
     this.file_inspection = None;
     this.manual_hold.leave();
     this.manual_hold.hold_selection = Some(path);
+    this.manual_hold.indexed_hold = Some(entry);
     this.file_selection = Default::default();
     this.page = Page::Cleanup;
     this.motion_epoch = this.motion_epoch.wrapping_add(1);

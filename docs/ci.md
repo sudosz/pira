@@ -2,7 +2,7 @@
 
 Pira separates CI orchestration, platform workloads, supply-chain checks and release rehearsals. One stable merge gate stays in the orchestrator:
 
-- `ci.yml`: entry point for PRs, merge queues, main and the current alpha branch. It owns the required check and invokes local reusable workflows; no cross-run trusted handoffs.
+- `ci.yml`: entry point for PRs, merge queues, main and explicit manual dispatch. It owns the required cross-platform and package rehearsal checks and invokes local reusable workflows; no cross-run trusted handoffs.
 - `platform.yml`: reusable core, CLI and native workload, called once per platform with separate job results.
 - `supply-chain.yml`: advisory/license/source policy and redacted history checks. A manually triggered or weekly default-branch audit scans the full reachable history; CI scans the proven change range.
 - `alpha-linux.yml`: locked release build, immutable upload and independent consumption of the unsigned Linux packages.
@@ -15,28 +15,37 @@ Reference points: [Hydra](https://github.com/ja7ad/hydra/tree/73bfb796daf9599bea
 | --- | --- |
 | Source and workflow policy | Locked Rust toolchain, one workspace formatting check, shell syntax, Actionlint, immutable action commits, tracked public Markdown links, and no current tracked internal plans |
 | Cross-platform core and CLI | Tests and warnings-as-errors Clippy on Linux amd64, macOS Intel (x86-64) and Windows x64; real restic and loopback SFTP on Linux |
-| Native desktop | Desktop test, build and lint on the three platforms above; actual Xvfb window launch on Linux |
+| Native desktop | Desktop test, build and lint on the three platforms above; actual Xvfb window launch and required Explorer, Transfer Verify and Cut/undo interaction fixtures on Linux |
 | Supply chain | Cargo advisory, license and source checks, plus redacted secret scanning of new commits; the explicitly documented RustSec exceptions are maintenance-only notices from GPUI dependencies |
-| Required cross-platform checks | A stable merge-check name; main, PR and merge-queue runs fail unless all required jobs succeed |
+| Required cross-platform checks | A stable merge-check name; main, PR, merge-queue and manual runs fail unless source, dependency and all three native platform jobs succeed |
+| Required package rehearsal checks | A separate release-candidate check on main pushes and explicit branch dispatch; requires the cross-platform gate and all three unsigned package consumers (plus Apple Silicon if requested) |
 | Linux delivery rehearsal | An optimized build produces an unsigned Debian package and tar archive with SHA-256, build metadata, and the exact corresponding source with vendored Cargo dependencies. An independent consumer job downloads them by commit, verifies both formats, and launches the packaged desktop. A subsequent clean Ubuntu 24.04 amd64 container checks APT install, the installed CLI and launcher, and purge with preservation of a disposable user's preferences. |
 | Windows delivery rehearsal | The existing Windows x64 build stages a debug portable ZIP and checksum-bound exact source with vendored dependencies. A second native runner checks notices, metadata, Windows executable headers, an extracted CLI scan and the desktop executable's pre-GUI argument path. An additional independent CircleCI portable verifier launches the packaged Transfer window and checks Verify-only activation and distinct file pickers using native UI Automation when the runner is interactive; otherwise it reports the GUI check as not tested. [Job 217, #65](https://app.circleci.com/pipelines/circleci/M1sPbQXusraSSUT38BQX9F/535e96f9-e3ba-4e83-a8ce-df217d11b203/65?useNewPipelines=false) passed this narrow GUI check at `081ce30`. [Job 233, #68](https://app.circleci.com/pipelines/circleci/M1sPbQXusraSSUT38BQX9F/535e96f9-e3ba-4e83-a8ce-df217d11b203/68?useNewPipelines=false) at `b31c208` passed both that check and the explicit Apps inventory request (889 observed records) with reset on leave/reopen. Program names were not logged. |
 | macOS delivery rehearsal | A portable tarball contains a standard `Pira.app` and a companion CLI. The checksum also binds exact vendored source and build metadata. A second macOS runner validates the bundle plist, thin executable architecture, the extracted CLI scan and desktop argument handling before graphics. This neither opens a window nor verifies Finder or Gatekeeper. |
 
-Pull requests and merge-queue checks never use paths or commit-message filters for the required run. Push runs are restricted to main and the current alpha branch; remove the alpha exception once it is covered by an open PR to avoid duplicate runners. The core/CLI and desktop checks share one runner per platform to avoid duplicate checkout, setup and scheduling. The required macOS check uses the [standard GitHub-hosted macOS 15 Intel runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) to avoid the ARM64 pool that cancelled the prior jobs before startup. This required gate checks Intel macOS only. The unsigned portable rehearsal runs on Intel by default. When available in GitHub's manual-dispatch interface, dispatch Pira CI with `verify_macos_arm64` enabled to add a separate Apple Silicon test and build on a `macos-15` ARM64 runner. That opt-in also runs a separate native Apple Silicon package consumer, checking the architecture of both the runner and the built binaries. It never uses an Intel artifact. It is not part of the normal required check, and a queued or cancelled run does not validate Apple Silicon.
+The required runs never use documentation-only, path, or commit-message shortcuts. Push runs are restricted to main; open a PR for review-branch changes. This avoids duplicate full runners for each PR update. The core/CLI and desktop checks share one runner per platform to avoid duplicate checkout, setup and scheduling. The required macOS check uses the [standard GitHub-hosted macOS 15 Intel runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) to avoid the ARM64 pool that cancelled the prior jobs before startup. This required gate checks Intel macOS only. The unsigned portable rehearsal runs on Intel by default. When available in GitHub's manual-dispatch interface, dispatch Pira CI with `verify_macos_arm64` enabled to add a separate Apple Silicon test and build on a `macos-15` ARM64 runner. That opt-in also runs a separate native Apple Silicon package consumer, checking the architecture of both the runner and the built binaries. It never uses an Intel artifact. It is not part of the normal required check, and a queued or cancelled run does not validate Apple Silicon.
 
-On GitHub-hosted Ubuntu 24.04 VMs, native tests, optional Explorer tools and Linux package build/verification use only the runner’s signed Ubuntu archive for both APT update and install. The helper keeps Ubuntu mirror failover, excludes unrelated vendor feeds without editing system sources, and fails on unexpected archive configuration or download errors. Local and self-hosted runs keep their normal APT sources. The package builder installs compilation dependencies only. The independent consumer resolves the verified package’s declared dependencies and recommendations plus its headless window-test tools without installing Pira or a compiler. The clean install/purge container uses its own stock Ubuntu sources.
+On GitHub-hosted Ubuntu 24.04 VMs, native tests, Explorer tools and Linux package build/verification use only the runner’s signed Ubuntu archive for both APT update and install. The helper keeps Ubuntu mirror failover, excludes unrelated vendor feeds without editing system sources, and fails on unexpected archive configuration or download errors. Local and self-hosted runs keep their normal APT sources. The package builder installs compilation dependencies only. The independent consumer resolves the verified package’s declared dependencies and recommendations plus its headless window-test tools without installing Pira or a compiler. The clean install/purge container uses its own stock Ubuntu sources. GitHub Actions acquires the same immutable Ubuntu amd64 manifest from Docker Hub or its public ECR mirror, with one bounded pull attempt per registry. The acceptance test runs exactly once in a fresh container with read-only mounts for source and artifacts; a failed test or failure to acquire the image from both registries fails the job.
 
-Pushing code on the alpha branch, pushing main, or manually dispatching Pira CI also runs the **unsigned Linux packaging rehearsal** after source policy, dependency policy and Linux checks pass. It can finish while macOS or Windows is queued. A Linux artifact does not satisfy **Required cross-platform checks**, which still fails if macOS or Windows fails, is skipped or is cancelled. Windows and macOS producers wait for source and dependency policy before any upload. The separate consumers run after their corresponding producer, reuse the platform debug builds, and are not required cross-platform checks. Artifacts are retained for seven days.
+Main pushes or explicit maintainer dispatches of a branch also run the
+**unsigned Linux packaging rehearsal** after source policy, dependency policy
+and Linux checks pass. Windows and macOS producers wait for source and
+dependency policy before any upload, and separate consumers use the current
+run's artifacts. PR and merge-queue events do not publish package
+rehearsal or screenshot artifacts. A **Required package rehearsal checks**
+result is separate from the cross-platform merge gate; it requires all
+applicable artifact consumers and the cross-platform gate. A skipped package
+gate on a PR or merge-group run is not package evidence. For an exact
+pre-merge candidate, dispatch its reviewed branch explicitly and check the
+run's commit. Artifacts are retained for seven days.
 
-The Linux alpha-branch run also exercises Explorer and Transfer Verify-only on an
-isolated X11 display with synthetic files. These experimental steps are separate
-from the required checks; read their individual outcomes rather than inferring
-an interaction pass from a green workflow. A fixture-only screenshot artifact
-can be retained for seven days for diagnosis or visual QA.
+All Linux native runs exercise Explorer, Transfer Verify-only and receipt-backed
+Cut/undo on isolated X11 displays with synthetic files. Individual results are
+recorded before a fail-closed gate requires success for all three. On trusted
+main pushes and explicit branch dispatches, fixture-only screenshots may be
+kept for seven days for visual QA.
 
-A push to the experimental alpha branch uses the quick lane only when the complete before/after diff changes exclusively public README/docs Markdown or explicitly classified docs images. The workflow still runs source, Markdown-link, dependency and secret checks and reports the aggregate; native Linux, Windows and macOS checks and all package rehearsals are skipped. An unknown base, empty diff, or any uncovered path runs the full pipeline. Main, PRs, merge queues and manual dispatch always keep their existing checks. A green quick lane is not a fresh native test or package.
-
-On the GitHub repository, maintainers can configure **Required cross-platform checks** as a required check for main. The workflow does not configure branch protection. Verify the live rule before relying on it to block merges; workflow status alone cannot establish protection. Keep release access separate: these workflows do not create tags, releases, or publish to a registry. For a future approved release, require a green candidate for the exact commit, review third-party notices and platform coverage, then sign and upload through the separate release process. Native Windows/macOS build and loader checks are distinct from GUI smoke, installers, signing and notarization. Narrow Windows Transfer and Apps UI smokes have passed; full Windows GUI usage, macOS GUI, installers, signing and notarization remain unverified. The macOS rehearsal does not distribution-sign or modify the linked binaries; ARM executables may carry the toolchain’s ad-hoc signature, which is not Developer ID or notarization.
+On the GitHub repository, maintainers can configure **Required cross-platform checks** and the separately reviewed security analysis checks as required checks for main. Do not require the trusted-event-only package gate on PR/merge-group events; instead require a successful exact-commit package gate for release review. The workflow does not configure branch protection. Verify the live rule before relying on it to block merges; workflow status alone cannot establish protection. Keep release access separate: these workflows do not create tags, releases, or publish to a registry. For a future approved release, require a green candidate for the exact commit, review third-party notices and platform coverage, then sign and upload through the separate release process. Native Windows/macOS build and loader checks are distinct from GUI smoke, installers, signing and notarization. Narrow Windows Transfer and Apps UI smokes have passed; full Windows GUI usage, macOS GUI, installers, signing and notarization remain unverified. The macOS rehearsal does not distribution-sign or modify the linked binaries; ARM executables may carry the toolchain’s ad-hoc signature, which is not Developer ID or notarization.
 
 Locally run `cargo fmt --all -- --check`, `cargo test --locked --workspace`, `cargo clippy --locked --workspace --all-targets -- -D warnings` and `python3 scripts/ci/verify-tree.py`. On Linux use `scripts/smoke-linux-desktop.sh` for a window smoke test. The Linux consumer checks the exact unsigned bundle inventory, hashes, commit and lockfile before dependency installation or use of artifacts. Before extraction or launch, it also checks that the Debian and portable archives contain the same expected regular files and permissions, and that launcher, icon and notices match the checkout. Run `bash scripts/ci/verify-linux-package.sh ARTIFACT_DIRECTORY FULL_COMMIT_SHA` from a matching checkout to verify the artifact and run the native smoke test without installing Pira. The consumer also exercises the reviewed-copy and Verify commands from each extracted CLI, with Unicode and literal-percent paths, stale approval rejection, and no overwrite. The separate lifecycle check uses the digest-pinned official Ubuntu image, resolves package dependencies before installing test tools, and exercises the installed desktop entry and the same CLI transfer contract as an unprivileged user. Transfer fixtures are disposable and never target user files. The standard install/purge rehearsal is not the separate opt-in upgrade test. Both are unsigned checks on Ubuntu 24.04 amd64, not evidence for other distributions or permission to publish an installer.
 
@@ -46,7 +55,7 @@ See [offline signed release verification](release-verification.md) for the relea
 ### Optional CircleCI native copy validation
 
 To validate Core and CLI on Linux and Windows without requesting a macOS
-runner, trigger the experimental branch with
+runner, trigger main with
 `run_native_copy_linux_windows_only=true` and all other manual parameters
 false. The workflow has no macOS job or dependency. Run macOS separately with
 `run_native_copy_macos_only=true` when a runner is available. Both lanes are
@@ -59,7 +68,7 @@ The two-platform workflow does not satisfy any required macOS check.
 
 ### Optional CircleCI Windows portable acceptance
 
-On the experimental branch, enable only `run_windows_portable_validation`.
+On main, enable only `run_windows_portable_validation`.
 An x64 Windows runner builds the locked unsigned debug ZIP and corresponding
 vendored source. A second x64 Windows runner verifies the exact revision, package
 inventory and extracted executable headers before exercising the extracted CLI
@@ -73,10 +82,10 @@ and it does not schedule a macOS job.
 
 ### Optional CircleCI desktop smoke
 
-When GitHub-hosted tests aren't being used, run the experimental branch's
+When GitHub-hosted tests aren't being used, run the main
 CircleCI pipeline with `run_desktop_smoke_linux=true` and the other manual
 workflow parameters false. Check that the configuration and checkout branches
-both point to the intended experimental revision. The Linux job builds that
+both point to the intended main revision. The Linux job builds that
 revision and runs separate Explorer, Properties, treemap, Transfer Verify,
 Cut/undo and private transfer report fixtures. It also exercises accessible
 navigation, Cleanup, live folder browsing, backup retention preview, scan
@@ -106,11 +115,11 @@ The standard alpha rehearsal does not test upgrades. A separate CircleCI rehears
 - For read-only validation of the staged archive bytes, replace `review` with `preflight`. It does not run APT.
 - Run the same command with `accept` only as root in a fresh disposable Ubuntu 24.04 amd64 container, with `PIRA_TEST_DISPOSABLE=1`. This uses APT to install the baseline and replace it in place, verifies the exact installed files and launches each version as an unprivileged test user. It launches both versions with separate legacy Light/reduced-motion and explicit System/reduced-motion fixtures, verifying both preference files stay byte-for-byte unchanged through upgrade and purge.
 
-The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing. On CircleCI, set both `run_debian_payload_validation` and `run_apt_upgrade_rehearsal` for a newer experimental build. This rebuilds the pinned alpha.1 source as the test baseline and runs APT inside a separate digest-pinned Ubuntu container. The rebuilt baseline is not asserted to be byte-identical to an earlier artifact.
+The upgrade run requires two distinct Debian versions. Review fixtures only check rejection and ordering; they do not supply an upgrade baseline, exercise real user data, or verify signing. On CircleCI, set both `run_debian_payload_validation` and `run_apt_upgrade_rehearsal` for a newer main build. This rebuilds the pinned alpha.1 source as the test baseline and runs APT inside a separate digest-pinned Ubuntu container. The rebuilt baseline is not asserted to be byte-identical to an earlier artifact.
 
 ### Optional CircleCI Debian package check
 
-On the experimental branch, enable only `run_debian_payload_validation` to
+On main, enable only `run_debian_payload_validation` to
 build the locked release binaries on Ubuntu 24.04 and hand the unsigned
 Debian package, portable archive and corresponding source to a separate
 machine. The consumer accepts a single producer for the current workflow
@@ -131,7 +140,7 @@ does not install on the runner, test upgrades, or create a public release.
 
 For the Linux backup scheduler smoke, set both
 `run_debian_payload_validation=true` and `run_backup_scheduler_smoke=true`
-on the experimental branch. This is off by default. After package
+on main. This is off by default. After package
 verification, a disposable Ubuntu VM runs the exact extracted CLI as a
 new unprivileged user. The check waits for a real calendar firing, restores
 the one fixture snapshot, and compares its bytes. It then disables and
@@ -144,36 +153,28 @@ suspend, or verify backup support on other platforms.
 
 ## Branch cutover checklist
 
-Use this checklist when retiring the experimental branch in favor of main. It
-describes coordinated changes to review, not proof that a cutover or release
-has happened.
+These are the intended policies for the cutover of an experimental branch
+into main. They describe the coordinated configuration in this checkout, not
+proof that the branch has been merged or repository protection is enabled.
 
-1. Decide the intended CI branch policy. Search the tracked source, CI and
-   public documentation for `feat/pira-alpha-compare`; change references
-   together rather than deleting branch guards independently.
-2. In [the GitHub orchestrator](../.github/workflows/ci.yml), update the push
-   trigger, documentation-only experimental lane, portable staging and
-   artifact job conditions. In [the platform workflow](../.github/workflows/platform.yml),
-   decide which experimental Linux interaction tests become part of the
-   supported main/PR policy. Keep PRs and merge queues on the full required
-   gate; do not grant untrusted PRs artifact-publishing privileges.
-3. In [CircleCI](../.circleci/config.yml), update the explicit branch filters
-   for the manual lanes intended to survive the cutover. Keep release-related
-   jobs opt-in and tag filters conservative. Align the branch checks and test
-   fixture in [the disposable APT install](../scripts/ci/circle-debian-install.sh),
-   [upgrade](../scripts/ci/circle-debian-upgrade.sh),
-   [scheduler](../scripts/ci/circle-backup-scheduler.sh) and
-   [lifecycle policy tests](../scripts/ci/test-verify-linux-install.py).
-   **Retain** the exact-checkout, platform and disposable-runner constraints;
-   changing a branch name must not make these scripts runnable on workstations.
-   Benchmark-only lanes may remain isolated.
-4. Verify the required check's name and actual protection rule on main. Review
-   the branch's full job graph and final commit with the source-policy, native
-   platform, accessibility and package acceptance checks. Older branch
-   artifacts and documentation-only success are not evidence of the resulting
-   commit or platform coverage.
-5. Update the [README quick start](../README.md#try-the-alpha) and
-   [user guide](usage.md#try-the-alpha) to match the actual supported source
-   branch. Keep unpublished installation paths out of visitor instructions.
-   Sign and publish only after satisfying the
-   [release trust contract](release-verification.md).
+1. Confirm push triggers for the native and [security analysis](security-analysis.md)
+   workflows are main-only. PRs and merge queues run the full cross-platform
+   gate, including Linux interaction checks, with no documentation-only fast
+   lane. Keep artifact producers and consumers on trusted main pushes and
+   explicit branch dispatches.
+2. Keep the opt-in [CircleCI](../.circleci/config.yml) lanes aligned with main.
+   Retain the exact-checkout, platform and disposable-runner constraints in
+   [the APT install](../scripts/ci/circle-debian-install.sh),
+   [upgrade](../scripts/ci/circle-debian-upgrade.sh) and
+   [scheduler](../scripts/ci/circle-backup-scheduler.sh) scripts, and their
+   [policy tests](../scripts/ci/test-verify-linux-install.py). Keep tags ignored.
+3. Before merging, verify the live branch protection and required check names,
+   and review the exact PR checks and security alerts. The workflow does not
+   configure protection. An explicitly dispatched candidate must also pass the
+   package rehearsal gate for the selected commit. After merging, check the
+   exact new main commit; older branch artifacts are not its evidence.
+4. Only use the [README quick start](../README.md#try-the-alpha) and
+   [user guide](usage.md#try-the-alpha) as default-branch instructions once
+   the intended revision is actually merged. If reviewing an unmerged change,
+   build that reviewed checkout instead. Sign and publish only after satisfying
+   the [release trust contract](release-verification.md).

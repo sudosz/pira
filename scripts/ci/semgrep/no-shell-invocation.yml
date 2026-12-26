@@ -1,0 +1,10 @@
+rules:
+  - id: no-shell-invocation
+    languages: [python]
+    severity: ERROR
+    message: >-
+      Do not execute shell strings in packaging or verification tools.
+      Pass an explicit argument vector to subprocess instead.
+    pattern-either:
+      - pattern: subprocess.$FN(..., shell=True, ...)
+      - pattern: os.system(...)

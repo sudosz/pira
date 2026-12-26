@@ -9,9 +9,9 @@ baseline_commit=18d494e94383f20da79896a98be2db9a0db83887
 baseline_version=0.1.0-alpha.1
 candidate_commit=$(git rev-parse HEAD)
 candidate=$(realpath -- "${1:?expected independently verified candidate bundle}")
-[[ ${CIRCLECI:-} == true && ${CIRCLE_BRANCH:-} == feat/pira-alpha-compare &&
+[[ ${CIRCLECI:-} == true && ${CIRCLE_BRANCH:-} == main &&
    ${CIRCLE_SHA1:-} == "$candidate_commit" && $(dpkg --print-architecture) == amd64 ]] ||
-  { echo 'Expected the exact experimental CircleCI Ubuntu amd64 checkout.' >&2; exit 1; }
+  { echo 'Expected the exact main CircleCI Ubuntu amd64 checkout.' >&2; exit 1; }
 image=public.ecr.aws/docker/library/ubuntu@sha256:b7521181b30c566b297c6b60a0a59124213353c05552c67c76285ffef2866486
 work=$(mktemp -d -- /tmp/pira-ci-upgrade.XXXXXX)
 trap 'rm -rf -- "$work"' EXIT

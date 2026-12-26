@@ -51,6 +51,12 @@ pub fn review(path: &Path) -> io::Result<Review> {
     }
 }
 
+/// Bind the new Trash review to the original live indexed file.
+#[cfg(target_os = "linux")]
+pub fn review_indexed(entry: &crate::scan::Entry) -> io::Result<Review> {
+    linux::review_indexed(entry)
+}
+
 pub fn apply(review: &Review, confirmation: &str) -> io::Result<Outcome> {
     #[cfg(target_os = "linux")]
     return linux::apply(review, confirmation);

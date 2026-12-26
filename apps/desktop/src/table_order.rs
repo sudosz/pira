@@ -231,6 +231,8 @@ mod tests {
         let row = |path: &str, bytes, category| scan::Entry {
             #[cfg(target_os = "linux")]
             preview_stamp: None,
+            #[cfg(target_os = "linux")]
+            indexed_identity: None,
             path: path.into(),
             bytes,
             allocated: None,
@@ -308,6 +310,8 @@ mod tests {
         let rows = ["z.TXT", "a.png", "b.txt", "README"].map(|path| scan::Entry {
             #[cfg(target_os = "linux")]
             preview_stamp: None,
+            #[cfg(target_os = "linux")]
+            indexed_identity: None,
             path: path.into(),
             bytes: 1,
             allocated: None,

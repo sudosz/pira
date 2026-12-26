@@ -522,6 +522,8 @@ mod tests {
                     category,
                     #[cfg(target_os = "linux")]
                     preview_stamp: None,
+                    #[cfg(target_os = "linux")]
+                    indexed_identity: None,
                 }
             })
             .collect();

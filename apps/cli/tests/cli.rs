@@ -942,6 +942,7 @@ fn cli_restic_round_trip_layered_retention_is_read_only() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires a restic executable on PATH"]
 fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
@@ -1146,6 +1147,7 @@ fn cli_restic_round_trip_requires_explicit_id_and_does_not_overwrite() {
     assert_eq!(fs::read(&pack).unwrap(), damaged);
 }
 
+#[cfg(target_os = "linux")]
 fn find_fixture(folder: &Path, name: &str) -> Option<std::path::PathBuf> {
     for entry in fs::read_dir(folder).ok()? {
         let entry = entry.ok()?;
@@ -3019,6 +3021,21 @@ fn cli_backup_restore_preview_refuses_occupied_targets_without_starting_restic()
         "execution_authorized",
     ] {
         assert_eq!(report[flag], false);
+    }
+    assert_eq!(
+        report["pinned_restore_supported"],
+        cfg!(target_os = "linux")
+    );
+    #[cfg(not(target_os = "linux"))]
+    {
+        let result = run_restore("restore", &id, &target);
+        assert!(!result.status.success());
+        assert!(result.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&result.stderr)
+                .contains("Safe pinned restore currently requires Linux")
+        );
+        assert!(!target.exists());
     }
     assert!(!report.to_string().contains("private password file"));
     for (id, target) in [

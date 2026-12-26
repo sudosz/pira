@@ -429,6 +429,8 @@ mod tests {
                 allocated: None,
                 modified_secs: None,
                 preview_stamp: None,
+                #[cfg(target_os = "linux")]
+                indexed_identity: None,
             }
         })
         .collect();

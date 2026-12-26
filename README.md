@@ -23,17 +23,17 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 - **Copy and verify.** Review a mix of files and folders, copy without overwriting, or compare two existing files by content. On Linux, explicitly move and undo one eligible file on the same filesystem. [Transfers](docs/usage.md#copy-selected-files-without-overwriting)
 - **Inspect and verify files.** On Linux, inspect ZIP member metadata in Properties and separately review and verify one supported member’s CRC without extracting data, calculate a selected indexed file’s SHA-256 or BLAKE3 checksum, and generate or verify bounded checksum manifests through the CLI. [Checksum manifests](docs/usage.md#check-a-set-of-files-against-a-manifest-linux)
 - **Check before acting.** Inspect cleanup suggestions and why they matched, including Vite, Ruff and pytest cache candidates backed by indexed project markers. Cleanup groups show indexed logical bytes, not a promise of space reclaimed. Linux has separately reviewed actions for supported individual files. Read a selected folder’s filesystem capacity without rescanning the workspace, and check disk health where telemetry is available; missing readings aren't a health verdict. [Safety and permissions](docs/permission-model.md)
-- **Organize and back up.** Preview names and category rules, browse pinned SFTP connections and summarize loaded folders without reconnecting, or use an existing local restic repository to back up, browse snapshot metadata from the desktop or CLI, and restore. Preview Linux scheduling details and inspect existing Pira timer status without activating a scheduler. [Organizer](docs/usage.md#preview-numbered-filenames) · [Backups](docs/usage.md#back-up-and-restore-locally)
+- **Organize and back up.** Preview names and category rules, browse pinned SFTP connections and summarize loaded folders without reconnecting, or use an existing local restic repository to back up, browse snapshot metadata from the desktop or CLI, and restore on Linux. Preview Linux scheduling details and inspect existing Pira timer status without activating a scheduler. [Organizer](docs/usage.md#preview-numbered-filenames) · [Backups](docs/usage.md#back-up-and-restore-locally)
 - **Inspect installed software.** Tools can list and search Linux desktop application descriptors with bounded local icons, and search installed package metadata in a separate aligned list. Windows has an experimental, read-only program inventory validated through native UI Automation on a disposable Windows runner. Neither inventory launches or uninstalls apps. Optional PATH tools are checked only on request. [User guide](docs/usage.md)
 
 ## Try the alpha
 
-Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have build and CLI evidence from earlier revisions, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have native build and CLI test evidence, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
 
-There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the current experimental branch as your regular user:
+There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
-git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
+git clone https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```

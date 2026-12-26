@@ -71,7 +71,18 @@ fn selected(path: &Path) -> io::Result<(&str, Dir, Stamp)> {
 }
 
 pub(crate) fn review(path: &Path) -> io::Result<Review> {
+    review_selected(path, None)
+}
+
+pub(crate) fn review_indexed(entry: &crate::scan::Entry) -> io::Result<Review> {
+    review_selected(&entry.path, Some(entry))
+}
+
+fn review_selected(path: &Path, indexed: Option<&crate::scan::Entry>) -> io::Result<Review> {
     let (leaf, parent, stamp) = selected(path)?;
+    if let Some(entry) = indexed {
+        entry.require_indexed_identity(stamp.indexed_identity())?;
+    }
     Ok(Review {
         path: path.to_owned(),
         typed_filename: leaf.to_owned(),
@@ -411,6 +422,19 @@ mod tests {
     }
     fn payload(staged: &Staged) -> std::path::PathBuf {
         staged.journal().parent().unwrap().join(PAYLOAD)
+    }
+
+    #[test]
+    fn indexed_delete_refuses_replaced_or_rewritten_file_before_review() {
+        let (_area, path) = fixture();
+        crate::scan::assert_indexed_review_guard(&path, review_indexed);
+        assert!(
+            !path
+                .parent()
+                .unwrap()
+                .join(crate::organize::RECOVERY_DIR)
+                .exists()
+        );
     }
 
     #[test]

@@ -5,9 +5,9 @@ export LC_ALL=C
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 commit=$(git rev-parse HEAD)
-[[ ${CIRCLECI:-} == true && ${CIRCLE_BRANCH:-} == feat/pira-alpha-compare &&
+[[ ${CIRCLECI:-} == true && ${CIRCLE_BRANCH:-} == main &&
    ${CIRCLE_SHA1:-} == "$commit" && $(dpkg --print-architecture) == amd64 ]] ||
-  { echo 'Expected the exact experimental CircleCI Ubuntu amd64 checkout.' >&2; exit 1; }
+  { echo 'Expected the exact main CircleCI Ubuntu amd64 checkout.' >&2; exit 1; }
 [[ $# == 1 ]] || { echo 'Supply the independently verified candidate bundle.' >&2; exit 1; }
 candidate=$(realpath -- "$1")
 bash scripts/ci/verify-linux-install.sh review "$candidate" "$commit"

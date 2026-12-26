@@ -1,0 +1,11 @@
+rules:
+  - id: no-recursive-delete
+    languages: [rust]
+    severity: ERROR
+    message: >-
+      Recursive directory deletion bypasses Pira's reviewed, identity-bound
+      file operations. Use a reviewed backend operation instead.
+    pattern-either:
+      - pattern: std::fs::remove_dir_all(...)
+      - pattern: fs::remove_dir_all(...)
+      - pattern: remove_dir_all(...)

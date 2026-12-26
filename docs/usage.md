@@ -6,10 +6,10 @@ Use the desktop or CLI on a small sample folder before working with real files.
 
 ## Try the alpha
 
-There are no public installer releases yet. To try the latest experimental desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run:
+There are no public installer releases yet. To try the supported default-branch desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
-git clone --branch feat/pira-alpha-compare https://github.com/sudosz/pira.git
+git clone https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```
@@ -295,10 +295,14 @@ Keep the journal and original folders in place.
 ### Back up and restore locally
 
 Open **Backups**, choose an existing local restic repository and its private password
-file, then select **List snapshots**. Select a snapshot, enter the full path to a new
-folder, and review the full snapshot ID and destination before restoring. Pira needs
-a trusted restic executable on your PATH. It does not save the password-file path in
-settings or start background backups.
+file, then select **List snapshots**. On Linux, select a snapshot, enter the full
+path to a new folder inside an existing owned parent without links or shared-write
+permissions, and review the exact snapshot ID and destination before restoring.
+Pira pins the reviewed repository and destination parent, creates the target
+exclusively, and holds it open while restic restores and verifies. On Windows and
+macOS, restore execution is unavailable until equivalent safe pinning is supported;
+snapshot browsing remains available. Pira needs a trusted restic executable on your
+PATH. It does not save the password-file path in settings or start background backups.
 
 Choose **Browse snapshot** on an existing snapshot row to read the metadata of
 its root directory. Open only listed folders, go back or up, or refresh a folder.
@@ -316,7 +320,9 @@ relying on it as a full copy.
 Listing a snapshot does not verify its contents. **Restore verified** means restic
 checked the restored files against that snapshot; it does not mean the original
 backup included unreadable source files. If a restore fails after writing begins,
-inspect the unverified folder and use a new destination for a retry. Repository
+inspect the unverified folder and use a new destination for a retry. If a folder
+changes during preparation, an empty private `.pira-restore-*` staging directory
+may remain; Pira does not remove a changed path automatically. Repository
 initialization remains a CLI operation. Choose **Check repository** to review
 the current selection and explicitly verify the stored repository data. Restic
 may create a temporary lock. Larger checks may hit the two-minute desktop
@@ -376,15 +382,15 @@ looks for a regular repository config file without reading it. It does not
 open the password file, walk the source, verify the repository, or authorize
 a future backup.
 
-Before restoring from the CLI, review the destination:
+On Linux, before restoring from the CLI, review the destination:
 `pira backup --repository REPO --password-file FILE preview-restore SNAPSHOT_ID NEW_FOLDER`.
-Use the full ID from `backup … list` and a new folder under an existing directory.
+Use the full ID from `backup … list` and a new folder under an existing owned parent without links or shared-write permissions.
 The preview resolves the destination and rejects existing folders, files, and
 links. It only checks metadata: no folder is created, restic is not started,
 and it does not verify that the snapshot exists or that your account can write
 to the parent. It does not reserve the destination. Use the separate
 `restore SNAPSHOT_ID NEW_FOLDER` command when ready. Use a trusted local parent
-directory; restore creates a new folder and refuses if that name is already in use.
+directory; restore creates a new folder and refuses if that name is already in use. Restore is unavailable on Windows and macOS; snapshot browsing remains available.
 
 For a manual Linux backup, read the selected repository’s fingerprint first:
 

@@ -89,9 +89,9 @@ jobs:
       - name: Launch native Linux window
         if: runner.os == 'Linux'
         run: bash scripts/smoke-linux-desktop.sh target/debug/pira-desktop
-      - name: Exercise interactive Explorer on Linux (experimental)
+      - name: Exercise interactive Explorer on Linux
         id: explorer_smoke
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        if: runner.os == 'Linux'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -113,7 +113,7 @@ jobs:
           if [[ "$OUTCOME" == success ]]; then
             printf '::notice title=Explorer interaction::Verified overview drill-down, folder scope, search, category, and unchanged fixture.\n'
           else
-            printf '::warning title=Explorer interaction::The native interaction smoke did not pass (outcome: %s). See the experimental step.\n' "$OUTCOME"
+            printf '::warning title=Explorer interaction::The native interaction smoke did not pass (outcome: %s). See the named step.\n' "$OUTCOME"
             result="$RUNNER_TEMP/pira-explorer-smoke.log"
             if [[ -s "$result" ]]; then
               detail=$(grep -E 'RuntimeError:|CalledProcessError:|ModuleNotFoundError:|not found|timed out' "$result" | tail -1 || true)
@@ -123,9 +123,9 @@ jobs:
               fi
             fi
           fi
-      - name: Exercise interactive Transfer Verify-only on Linux (experimental)
+      - name: Exercise interactive Transfer Verify-only on Linux
         id: transfer_verify_smoke
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        if: runner.os == 'Linux'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -145,12 +145,12 @@ jobs:
           if [[ "$OUTCOME" == success ]]; then
             echo 'Interactive Transfer Verify-only smoke: passed (match, same-size difference, unchanged fixture)' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'Interactive Transfer Verify-only smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Interactive Transfer Verify-only smoke: failed (see the named step)' >> "$GITHUB_STEP_SUMMARY"
             printf '::warning title=Transfer Verify-only smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
           fi
-      - name: Exercise interactive receipt-backed Cut and undo on Linux (experimental)
+      - name: Exercise interactive receipt-backed Cut and undo on Linux
         id: transfer_cut_smoke
-        if: runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare'
+        if: runner.os == 'Linux'
         continue-on-error: true
         timeout-minutes: 4
         run: |
@@ -165,11 +165,11 @@ jobs:
           if [[ "$OUTCOME" == success ]]; then
             echo 'Interactive Transfer Cut smoke: passed (explicit move and undo, same inode and bytes)' >> "$GITHUB_STEP_SUMMARY"
           else
-            echo 'Interactive Transfer Cut smoke: failed (see the named experimental step)' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Interactive Transfer Cut smoke: failed (see the named step)' >> "$GITHUB_STEP_SUMMARY"
             printf '::warning title=Transfer Cut smoke::Native smoke did not pass (%s). Do not infer GUI verification from the required job result.\n' "$OUTCOME"
           fi
       - name: Keep synthetic GUI fixture screenshots
-        if: ${{ always() && runner.os == 'Linux' && github.event_name == 'push' && github.ref == 'refs/heads/feat/pira-alpha-compare' }}
+        if: ${{ always() && runner.os == 'Linux' && ((github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/')) || (github.event_name == 'push' && github.ref == 'refs/heads/main')) }}
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -180,6 +180,16 @@ jobs:
             ${{ runner.temp }}/pira-gui-evidence/cut/*.png
           if-no-files-found: ignore
           retention-days: 7
+      - name: Require every Linux interactive smoke
+        if: ${{ always() && runner.os == 'Linux' }}
+        env:
+          EXPLORER: ${{ steps.explorer_smoke.outcome }}
+          VERIFY: ${{ steps.transfer_verify_smoke.outcome }}
+          CUT: ${{ steps.transfer_cut_smoke.outcome }}
+        run: |
+          printf 'Explorer: %s\nTransfer Verify: %s\nTransfer Cut/undo: %s\n' \
+            "$EXPLORER" "$VERIFY" "$CUT"
+          [[ "$EXPLORER" == success && "$VERIFY" == success && "$CUT" == success ]]
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'
         env:

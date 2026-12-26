@@ -484,6 +484,12 @@ pub fn manual_quarantine(
     }
 }
 
+/// Review an Explorer hold without allowing the selected scan identity to change.
+#[cfg(target_os = "linux")]
+pub fn manual_quarantine_indexed(entry: &crate::scan::Entry) -> io::Result<serde_json::Value> {
+    rename_linux::quarantine_indexed(entry)
+}
+
 /// Review or explicitly apply an ordered, non-atomic batch of manual holds.
 pub fn quarantine_batch(
     folder: &Path,

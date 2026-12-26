@@ -374,7 +374,7 @@ workflows:
       - build-unsigned-debian:
           filters: &debian_filter
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/
       - verify-unsigned-debian:
@@ -387,7 +387,7 @@ workflows:
       - build-unsigned-windows-portable:
           filters: &windows_portable_filter
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/
       - verify-unsigned-windows-portable:
@@ -400,7 +400,7 @@ workflows:
       - windows-native-benchmark:
           filters:
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/
   manual-desktop-smoke-linux:
@@ -409,7 +409,7 @@ workflows:
       - desktop-smoke-linux:
           filters:
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/
   manual-native-copy-validation:
@@ -418,7 +418,7 @@ workflows:
       - native-copy-linux:
           filters: &copy_test_filter
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/
       - native-copy-macos:
@@ -449,6 +449,6 @@ workflows:
       - portable-copy-probe:
           filters:
             branches:
-              only: feat/pira-alpha-compare
+              only: main
             tags:
               ignore: /.*/

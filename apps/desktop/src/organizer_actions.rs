@@ -200,6 +200,7 @@ pub struct Notice {
 pub struct Flow {
     pub receipt_folder: Option<PathBuf>,
     pub hold_selection: Option<PathBuf>,
+    pub indexed_hold: Option<pira_core::scan::Entry>,
     pub receipt_input: Entity<SearchInput>,
     pub open: bool,
     pub inspected: Option<Receipt>,
@@ -232,6 +233,7 @@ impl Flow {
         Self {
             receipt_folder: None,
             hold_selection: None,
+            indexed_hold: None,
             receipt_input,
             open: false,
             inspected: None,
@@ -342,8 +344,29 @@ fn rename_review(
     })
 }
 
-fn hold_review(folder: &Path, source: &str) -> io::Result<Review> {
-    let reply = organize::manual_quarantine(folder, source, None)?;
+fn hold_review_problem(error: &io::Error, indexed: bool) -> &'static str {
+    if indexed && error.kind() == io::ErrorKind::InvalidData {
+        // The selected Entry intentionally retains its original identity.
+        // A rescan alone cannot update that selection: the user must select
+        // the fresh indexed file again.
+        "The indexed file changed or its identity is unavailable. Rescan and select the file again from Files or Overview."
+    } else {
+        "Hold review unavailable. Use one eligible regular file up to 16 MiB in an owner-only private folder. Hidden folders, target directories and Python bytecode are excluded."
+    }
+}
+
+fn hold_review(
+    folder: &Path,
+    source: &str,
+    indexed: Option<&pira_core::scan::Entry>,
+) -> io::Result<Review> {
+    let reply = match indexed {
+        Some(entry) if entry.path == folder.join(source) => {
+            organize::manual_quarantine_indexed(entry)?
+        }
+        Some(_) => return Err(response_error()),
+        None => organize::manual_quarantine(folder, source, None)?,
+    };
     let proof: RenameProof = serde_json::from_value(reply.clone())?;
     if proof.state != "review_only"
         || !valid_id(&proof.receipt)
@@ -474,6 +497,7 @@ impl Workspace {
                         Ok(Ok(Some(mut paths))) if paths.len() == 1 => {
                             flow.clear_inspection();
                             flow.hold_selection = paths.pop();
+                            flow.indexed_hold = None;
                         }
                         Ok(Ok(None)) => {}
                         _ => flow.problem = Some("Could not choose one file. Try again or launch with --hold-file PATH."),
@@ -503,10 +527,12 @@ impl Workspace {
         };
         let folder = folder.to_owned();
         let source = source.to_owned();
+        let indexed = flow.indexed_hold.clone();
         flow.clear_inspection();
         flow.busy = Some("Checking the private folder and the selected file…");
         let generation = flow.generation;
-        let work = cx.background_spawn(async move { hold_review(&folder, &source) });
+        let work =
+            cx.background_spawn(async move { hold_review(&folder, &source, indexed.as_ref()) });
         cx.spawn(async move |weak, cx| {
             let result = work.await;
             let _ = weak.update(cx, |this, cx| {
@@ -515,12 +541,16 @@ impl Workspace {
                 if this.page == Page::Cleanup && flow.generation == generation {
                     match result {
                         Ok(review) => flow.review = Some(review),
-                        Err(_) => flow.problem = Some("Hold review unavailable. Use one eligible regular file up to 16 MiB in an owner-only private folder. Hidden folders, target directories and Python bytecode are excluded."),
+                        Err(error) => {
+                            flow.problem =
+                                Some(hold_review_problem(&error, flow.indexed_hold.is_some()))
+                        }
                     }
                 }
                 cx.notify();
             });
-        }).detach();
+        })
+        .detach();
         cx.notify();
     }
 
@@ -872,6 +902,7 @@ impl Workspace {
                 this.organizer.selection = None;
                 let flow = this.file_flow_mut(purpose);
                 flow.hold_selection = None;
+                flow.indexed_hold = None;
                 flow.busy = None;
                 flow.committing = false;
                 flow.notice = Some(Notice {
@@ -908,6 +939,18 @@ mod tests {
             "folder":names.folder, "original":names.original, "proposed":names.proposed,
             "receipt":names.id, "state":state, "undo_approval":approval,
         })
+    }
+
+    #[test]
+    fn stale_indexed_hold_requires_reselecting_the_fresh_entry() {
+        let changed = io::Error::new(io::ErrorKind::InvalidData, "indexed identity changed");
+        assert!(
+            hold_review_problem(&changed, true)
+                .contains("Rescan and select the file again from Files or Overview.")
+        );
+        assert!(!hold_review_problem(&changed, false).contains("Rescan"));
+        let unavailable = io::Error::new(io::ErrorKind::PermissionDenied, "permission denied");
+        assert!(!hold_review_problem(&unavailable, true).contains("Rescan"));
     }
 
     #[test]

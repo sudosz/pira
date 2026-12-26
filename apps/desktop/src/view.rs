@@ -3043,10 +3043,10 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         return body.child(panel(p)
             .child(heading("Review restore", p))
             .child(label("EXACT SNAPSHOT ID", p.dim))
-            .child(label(model.selected.clone().unwrap_or_default(), p.text))
+            .child(label(model.review_snapshot().unwrap_or_default().to_owned(), p.text))
             .child(label("NEW DESTINATION", p.dim))
             .child(label(typography::path_label(target), p.text))
-            .child(label("Pira creates a new folder and verifies restored files. Existing destinations are refused.", p.muted))
+            .child(label("Pira holds the reviewed destination open and verifies restored files. Existing destinations and changed folders are refused.", p.muted))
             .child(div().flex().flex_wrap().gap_2()
                 .child(action("backup-confirm", "Restore and verify", p, true, |this, _, _, cx| this.run_backup_restore(cx), cx))
                 .child(action("backup-dismiss", "Back to snapshots", p, false, |this, _, _, cx| { this.saved_backup.dismiss_review(); cx.notify(); }, cx))));
@@ -3058,11 +3058,15 @@ fn saved_backup_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         body = body.child(panel(p)
             .child(heading("Restore to a separate folder", p))
             .child(label(format!("SELECTED SNAPSHOT · {}", &id[..12]), p.dim))
-            .child(label("Enter the full path to a folder that does not exist yet. Its parent must already exist.", p.muted))
-            .child(model.target.clone())
-            .when(editable && model.possible_target(cx), |section| section.child(
-                action("backup-review", "Review restore", p, true, |this, _, _, cx| this.review_backup_restore(cx), cx)
-            )));
+            .when(!pira_core::backup::supports_pinned_restore(), |section| section.child(
+                label("Safe verified restore currently requires Linux. You can still browse snapshots here.", p.muted)
+            ))
+            .when(pira_core::backup::supports_pinned_restore(), |section| section
+                .child(label("Enter a new folder path inside an existing owned parent without links or shared-write permissions.", p.muted))
+                .child(model.target.clone())
+                .when(editable && model.possible_target(cx), |section| section.child(
+                    action("backup-review", "Review restore", p, true, |this, _, _, cx| this.review_backup_restore(cx), cx)
+                ))));
     }
     if let Some(snapshots) = &model.results {
         let pages = snapshots.len().div_ceil(PAGE_SIZE);

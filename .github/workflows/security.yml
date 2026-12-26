@@ -1,0 +1,128 @@
+name: Security Analysis
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 10 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: pira-security-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || startsWith(github.ref, 'refs/heads/feat/') }}
+
+jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [rust, python, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          # The dedicated Semgrep rule tests contain intentionally unsafe,
+          # never-executed examples. Do not exclude any product or test code.
+          config: |
+            paths-ignore:
+              - scripts/ci/semgrep
+      - name: Analyze and report code-scanning results
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: '/language:${{ matrix.language }}'
+
+  semgrep:
+    name: Semgrep Local Safety Rules
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pull the pinned Community Edition image
+        run: docker pull 'semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40'
+      - name: Test rules and scan source without network access
+        shell: bash
+        run: |
+          set -euo pipefail
+          image='semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40'
+          scan() {
+            docker run --rm --network none --mount "type=bind,source=$GITHUB_WORKSPACE,target=/src,readonly" \
+              --workdir /src --entrypoint semgrep "$image" scan --metrics=off --disable-version-check "$@"
+          }
+          scan --test --config scripts/ci/semgrep/no-recursive-delete.yml scripts/ci/semgrep/no-recursive-delete.rs
+          scan --test --config scripts/ci/semgrep/no-shell-invocation.yml scripts/ci/semgrep/no-shell-invocation.py
+          scan --strict --error --disable-nosem --no-git-ignore --exclude 'scripts/ci/semgrep/**' \
+            --config scripts/ci/semgrep/no-recursive-delete.yml \
+            --config scripts/ci/semgrep/no-shell-invocation.yml \
+            apps crates scripts packaging
+
+  trivy:
+    name: Trivy Dependency Vulnerabilities
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check Cargo dependencies against Trivy advisories
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/pira-trivy"
+          mkdir "$tmp"
+          archive='trivy_0.77.0_Linux-64bit.tar.gz'
+          curl -fsSL --retry 3 -o "$tmp/$archive" "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive"
+          printf '%s  %s\n' c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 "$tmp/$archive" | sha256sum --check
+          tar -xzf "$tmp/$archive" -C "$tmp" trivy
+          # Library-only vulnerability scan; Gitleaks handles secrets.
+          "$tmp/trivy" fs --scanners vuln --pkg-types library --severity HIGH,CRITICAL \
+            --exit-code 1 --no-progress --skip-dirs .git .
+
+  script-lints:
+    name: ShellCheck and Ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check shell scripts with ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/pira-shellcheck"
+          mkdir "$tmp"
+          archive='shellcheck-v0.12.0.linux.x86_64.tar.xz'
+          curl -fsSL --retry 3 -o "$tmp/$archive" "https://github.com/koalaman/shellcheck/releases/download/v0.12.0/$archive"
+          printf '%s  %s\n' 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754 "$tmp/$archive" | sha256sum --check
+          tar -xJf "$tmp/$archive" -C "$tmp" --strip-components=1 shellcheck-v0.12.0/shellcheck
+          find scripts -name '*.sh' -print0 | xargs -0 -r "$tmp/shellcheck" --severity=warning --format=gcc
+          "$tmp/shellcheck" --severity=warning --format=gcc packaging/linux/file-managers/nautilus-copy-with-pira
+      - name: Check Python scripts with Ruff
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$RUNNER_TEMP/pira-ruff"
+          mkdir "$tmp"
+          archive='ruff-x86_64-unknown-linux-musl.tar.gz'
+          curl -fsSL --retry 3 -o "$tmp/$archive" "https://github.com/astral-sh/ruff/releases/download/0.17.8/$archive"
+          printf '%s  %s\n' fdd7fac9ac7658db5c045c6683438e08e3f524f9bad68ed7e898b96e3915b96e "$tmp/$archive" | sha256sum --check
+          tar -xzf "$tmp/$archive" -C "$tmp" --strip-components=1 ruff-x86_64-unknown-linux-musl/ruff
+          # Start with high-signal syntax and correctness checks. Style
+          # cleanup is separate from the security gate.
+          "$tmp/ruff" check --isolated --no-cache --select E9,F63,F7,F82 scripts packaging

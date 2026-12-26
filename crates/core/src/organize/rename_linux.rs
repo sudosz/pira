@@ -758,6 +758,31 @@ pub(super) fn quarantine(path: &Path, source: &str, approval: Option<&str>) -> i
     apply(path, approval, |folder| manual_plan(folder, source))
 }
 
+pub(super) fn quarantine_indexed(entry: &crate::scan::Entry) -> io::Result<Value> {
+    let folder = entry
+        .path
+        .parent()
+        .ok_or_else(|| invalid("choose one indexed file"))?;
+    let source = entry
+        .path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid("choose one indexed file with a supported name"))?;
+    apply(folder, None, |folder| {
+        let plan = manual_plan(folder, source)?;
+        let stamp = &plan.payload.stamp;
+        entry.require_indexed_identity(crate::scan::IndexedIdentity {
+            dev: stamp.dev,
+            ino: stamp.ino,
+            size: stamp.size,
+            mode: stamp.mode,
+            mtime: stamp.mtime,
+            ctime: stamp.ctime,
+        })?;
+        Ok(plan)
+    })
+}
+
 fn apply(
     path: &Path,
     approval: Option<&str>,
@@ -1000,6 +1025,13 @@ mod tests {
     fn assert_restored(root: &Path) {
         assert_eq!(contents(root, SOURCE), b"example bytes");
         assert!(!root.join(TARGET).exists());
+    }
+
+    #[test]
+    fn indexed_hold_refuses_replaced_or_rewritten_file_before_review() {
+        let root = fixture();
+        crate::scan::assert_indexed_review_guard(&root.path().join(SOURCE), quarantine_indexed);
+        assert!(!root.path().join(JOURNAL).exists());
     }
 
     #[test]

@@ -113,18 +113,18 @@ impl OverviewTrash {
 
 pub(super) fn stage(
     this: &mut Workspace,
-    path: PathBuf,
-    indexed_size: u64,
+    entry: pira_core::scan::Entry,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let path = &entry.path;
     if !super::overview_files::can_review_file_action(this)
         || this.overview_trash.open()
         || this.overview_delete.open()
         || !this
             .largest_file_menu
             .as_ref()
-            .is_some_and(|(selected, _)| selected == &path)
+            .is_some_and(|(selected, _)| selected == path)
     {
         return;
     }
@@ -135,7 +135,7 @@ pub(super) fn stage(
     let generation = flow.generation;
     flow.state = State::Reviewing(path.clone());
     window.focus(&this.overview_trash_cancel_focus, cx);
-    let work = cx.background_spawn(async move { home_trash::review(&path) });
+    let work = cx.background_spawn(async move { home_trash::review_indexed(&entry) });
     cx.spawn(async move |weak, cx| {
         let result = work.await;
         let _ = weak.update(cx, |this, cx| {
@@ -144,13 +144,7 @@ pub(super) fn stage(
                 return;
             }
             flow.state = match result {
-                Ok(review) if review.logical_bytes() == indexed_size => {
-                    State::Ready(TrashReview::File(review))
-                }
-                Ok(_) => State::Rejected(
-                    "No file moved: its size changed since the scan. Close this review and rescan."
-                        .into(),
-                ),
+                Ok(review) => State::Ready(TrashReview::File(review)),
                 Err(error) => State::Rejected(super::overview_files::file_review_error(&error)),
             };
             cx.notify();
