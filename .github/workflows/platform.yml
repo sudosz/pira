@@ -204,8 +204,8 @@ jobs:
           CUT: ${{ steps.transfer_cut_smoke.outcome }}
           UX: ${{ steps.ux_smoke.outcome }}
         run: |
-          printf 'Explorer: %s\nTransfer Verify: %s\nTransfer Cut/undo: %s\n' \
-            "$EXPLORER" "$VERIFY" "$CUT"
+          printf 'Explorer: %s\nTransfer Verify: %s\nTransfer Cut/undo: %s\nFirst-run and mixed-script UX: %s\n' \
+            "$EXPLORER" "$VERIFY" "$CUT" "$UX"
           [[ "$EXPLORER" == success && "$VERIFY" == success && "$CUT" == success && "$UX" == success ]]
       - name: Verify native macOS executable architecture
         if: runner.os == 'macOS'

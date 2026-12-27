@@ -246,7 +246,7 @@ def drive(binary, stage):
                               and n.get_state_set().contains(Atspi.StateType.SELECTED)], title)
                 run("xdotool", "key", "Return")
 
-            observed = "3 observed app descriptors · 2 skipped · 1 nested folders not opened"
+            observed = "3 app shortcuts found · 2 skipped · 1 nested folders not opened"
             user_root = str(stage / "data/applications")
             shared_root = str(stage / "shared/applications")
             expected = [
