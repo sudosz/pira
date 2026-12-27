@@ -1,9 +1,7 @@
 //! Short, one-shot native visual feedback. Modal and navigation controls keep
 //! their final geometry, focus and accessibility state throughout the effect.
 use crate::workspace::Workspace;
-use gpui::{
-    Animation, AnimationExt, AnyElement, Context, IntoElement, Styled, div, ease_in_out, px, rgb,
-};
+use gpui::{Animation, AnimationExt, AnyElement, Context, IntoElement, Styled, div, px, rgb};
 // The verified removal dialogs currently exist only on Linux.
 #[cfg(target_os = "linux")]
 use gpui::{InteractiveElement, ParentElement, PathBuilder, canvas, point};
@@ -21,7 +19,7 @@ pub(super) fn transition() -> Animation {
 /// the same easing and frame cap.
 pub(super) fn transition_for(duration_ms: u64) -> Animation {
     Animation::new(Duration::from_millis(duration_ms.clamp(80, 180)))
-        .with_easing(ease_in_out)
+        .with_easing(curve::settle)
         .with_max_fps(curve::MAX_FPS)
 }
 
@@ -177,7 +175,7 @@ pub(super) fn removal_receipt(
                 .with_animation(
                     (id, generation),
                     Animation::new(Duration::from_millis(curve::RECEIPT_MS))
-                        .with_easing(ease_in_out)
+                        .with_easing(curve::settle)
                         .with_max_fps(30.0),
                     move |fragment, progress| {
                         let (x, y, opacity) = curve::receipt_fragment(index, progress);

@@ -79,10 +79,48 @@ pub fn path_label(path: &std::path::Path) -> String {
     label
 }
 
+/// Preserve short, conventional extensions when a long or mixed-script
+/// path is clipped. This is display-only; callers keep the original Path.
+pub fn split_extension(path: &std::path::Path) -> Option<(String, String)> {
+    let name = path.file_name()?.to_str()?;
+    let extension = path.extension()?.to_str()?;
+    if (path.to_str()?.is_ascii() && name.chars().count() < 40)
+        || extension.is_empty()
+        || extension.len() > 12
+        || !extension.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let prefix = path.with_extension("");
+    Some((
+        path_label(&prefix),
+        path_label(std::path::Path::new(&format!(".{extension}"))),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+    #[test]
+    fn long_and_mixed_paths_keep_a_display_only_extension() {
+        let mixed = Path::new("گزارش‌ها/Backup-۱۴۰۵ (v2).zip");
+        assert_eq!(
+            split_extension(mixed),
+            Some((
+                "\u{2066}گزارش‌ها/Backup-۱۴۰۵ (v2)\u{2069}".into(),
+                "\u{2066}.zip\u{2069}".into()
+            ))
+        );
+        let mixed = Path::new("چک‌لیست ۱۲۳.txt");
+        assert_eq!(split_extension(mixed).unwrap().1, "\u{2066}.txt\u{2069}");
+        let long = Path::new("a-very-long-filename-with-repeated-report-sections-and-data.sqlite");
+        assert_eq!(split_extension(long).unwrap().1, "\u{2066}.sqlite\u{2069}");
+        assert_eq!(split_extension(Path::new("ordinary.txt")), None);
+        assert_eq!(split_extension(Path::new(".bashrc")), None);
+        assert_eq!(path_label(mixed), "\u{2066}چک‌لیست ۱۲۳.txt\u{2069}");
+    }
+
     #[test]
     fn display_preserves_mixed_name_but_makes_bidi_controls_visible() {
         assert_eq!(

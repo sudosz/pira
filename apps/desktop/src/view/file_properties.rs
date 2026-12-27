@@ -384,10 +384,8 @@ fn bytes_label(bytes: u64) -> String {
 fn named_path(path: &Path, p: Palette) -> impl IntoElement {
     let full = typography::path_label(path);
     let tip = full.clone();
-    label(full, p.text)
-        .font(typography::mono())
+    super::path_text(path, false, p)
         .id("inspected-path")
-        .truncate()
         .min_w_0()
         .flex_1()
         .tooltip(move |_, cx| {

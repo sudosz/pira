@@ -2,6 +2,18 @@
 pub(super) const DURATION_MS: u64 = 160;
 pub(super) const MAX_FPS: f32 = 45.0;
 
+/// Finite critically damped spring envelope. It settles exactly at 1 without
+/// bounce or moving controls; the normalized endpoint avoids a late snap.
+pub(super) fn settle(progress: f32) -> f32 {
+    let t = progress.clamp(0.0, 1.0);
+    if t == 1.0 {
+        return 1.0;
+    }
+    let k = 6.0_f32;
+    let x = k * t;
+    ((1.0 - (1.0 + x) * (-x).exp()) / (1.0 - (1.0 + k) * (-k).exp())).clamp(0.0, 1.0)
+}
+
 pub(super) fn modal_opacity(progress: f32) -> f32 {
     0.76 + 0.24 * progress.clamp(0.0, 1.0)
 }
@@ -41,6 +53,19 @@ pub(super) fn receipt_fragment(index: usize, progress: f32) -> (f32, f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spring_settles_without_overshoot_or_reversal() {
+        assert_eq!(settle(0.0), 0.0);
+        assert_eq!(settle(1.0), 1.0);
+        let mut previous = 0.0;
+        for frame in 0..=1000 {
+            let value = settle(frame as f32 / 1000.0);
+            assert!((previous..=1.0).contains(&value));
+            previous = value;
+        }
+        assert!(settle(0.5) > 0.7);
+    }
 
     #[test]
     fn transition_is_short_and_bounded() {

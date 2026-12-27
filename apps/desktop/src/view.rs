@@ -359,6 +359,26 @@ impl Render for FullPathTip {
     }
 }
 
+// Keep a familiar extension visible when long or mixed-script names need
+// ellipsis. The original path still drives all actions/accessibility labels.
+fn path_text(path: &Path, folder: bool, p: Palette) -> Div {
+    let full = typography::path_label(path);
+    let text = div()
+        .font(typography::mono())
+        .text_color(rgb(p.text))
+        .min_w_0();
+    if !folder && let Some((prefix, extension)) = typography::split_extension(path) {
+        text.flex()
+            .items_baseline()
+            .overflow_hidden()
+            .aria_label(full)
+            .child(div().min_w_0().flex_shrink_1().truncate().child(prefix))
+            .child(div().flex_none().child(extension))
+    } else {
+        text.truncate().child(full)
+    }
+}
+
 fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
     let mut hash = DefaultHasher::new();
     path.hash(&mut hash);
@@ -393,7 +413,7 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
     path.hash(&mut hash);
     let item = hash.finish() as usize;
     let full = typography::path_label(path);
-    let name = typography::path_label(path.file_name().map(Path::new).unwrap_or(path));
+    let name = path.file_name().map(Path::new).unwrap_or(path);
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty());
@@ -428,13 +448,11 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
                 .items_center()
                 .gap_2()
                 .child(
-                    label(name, p.text)
-                        .font(typography::mono())
+                    path_text(name, folder, p)
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .flex_none()
-                        .max_w_full()
-                        .truncate(),
+                        .max_w_full(),
                 )
                 .when_some(parent, |cell, path| {
                     cell.child(
