@@ -218,8 +218,8 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let skipped: usize = result.sources.iter().map(|s| s.skipped).sum();
     let nested: usize = result.sources.iter().map(|s| s.subdirectories).sum();
     let card = card
-        .child(status(format!("{} observed app descriptors · {skipped} skipped · {nested} nested folders not opened", result.applications.len()), p))
-        .child(label("Snapshot from the last refresh, not verified installations or menu entries. Identical IDs in different sources remain separate. App sizes are unknown.", p.muted))
+        .child(status(format!("{} app shortcuts found · {skipped} skipped · {nested} nested folders not opened", result.applications.len()), p))
+        .child(label("These desktop shortcuts are not proof of installed apps. Duplicate IDs from different folders remain separate. Storage sizes are unknown.", p.muted))
         .when(result.limited, |card| card.child(label("Inventory reached its read limit. Results are partial.", p.text)))
         .when(result.invalid_sources > 0, |card| card.child(label(format!("{} invalid XDG roots ignored.", result.invalid_sources), p.muted)));
     let query = state
@@ -272,9 +272,9 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
     let card = if visible.is_empty() {
         card.child(label(
             if result.applications.is_empty() {
-                "No valid application descriptors observed. Check metadata sources."
+                "No app shortcuts found. Refresh the list or check app sources."
             } else {
-                "No matching apps. Try another search or show all descriptors."
+                "No matching apps. Try another search or show all shortcuts."
             },
             p.text,
         ))

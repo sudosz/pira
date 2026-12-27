@@ -130,7 +130,7 @@ def drive(binary, stage):
             # Path-bearing accessible names deliberately isolate bidirectional
             # text. A keeper is a toggled Button in AccessKit, hence a native
             # AT-SPI toggle button, not a push button.
-            click("Set keeper: \u2066keep.txt\u2069", role=Atspi.Role.TOGGLE_BUTTON)
+            click("Keep file: \u2066keep.txt\u2069", role=Atspi.Role.TOGGLE_BUTTON)
             click("Move to Trash: \u2066remove.txt\u2069")
             confirm = wait(dialog, "explicit candidate Trash dialog")
             assert "remove.txt" in confirm.get_name()

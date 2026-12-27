@@ -97,7 +97,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
     };
     let mut rows = div().flex().flex_col().gap_1();
     let subtitle = label(
-        "Location and artifact hints, not file formats or verified ownership.",
+        "Grouped by location and file-use hints, not file formats or verified ownership.",
         p.dim,
     );
     for (index, row) in summary.rows.iter().enumerate() {
@@ -179,7 +179,9 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                             .child(
                                 label(
                                     if opens_cleanup {
-                                        format!("Review {suggestions} · {} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
+                                        format!("Review {suggestions} suggestions · {} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
+                                    } else if opens_files {
+                                        format!("Browse {} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
                                     } else {
                                         format!("{} {}", row.total.files, if row.total.files == 1 { "file" } else { "files" })
                                     },
@@ -264,12 +266,12 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                 .child(div().min_w_0().flex_1().flex().flex_col().gap_1().child(title()).child(subtitle))
                 .child(div().flex_none().text_right().font(typography::mono()).font_features(typography::tabular())
                     .child(label(total, p.text).font_weight(FontWeight::SEMIBOLD).text_size(px(17.)).line_height(px(23.)))
-                    .child(label("Indexed logical size", p.dim).text_size(px(11.)).line_height(px(14.)))),
+                    .child(label("File sizes found", p.dim).text_size(px(11.)).line_height(px(14.)))),
         )
         .child(div().h(px(1.)).bg(rgb(p.border)))
         .child(rows)
         .child(label(
-            "Review opens cleanup suggestions. Other opens indexed files. Sizes are logical, not reclaimable.",
+            "Review opens cleanup suggestions; Browse shows the files found. File sizes are logical, not space you can free.",
             p.dim,
         ));
     match summary.origin {

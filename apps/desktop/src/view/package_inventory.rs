@@ -131,7 +131,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &mut Context<Workspace>) 
                         |row| {
                             row.child(action(
                                 "packages-orphans",
-                                "Review orphan candidates",
+                                "Review orphan packages",
                                 p,
                                 false,
                                 |this, _, _, cx| this.query_packages(true, cx),

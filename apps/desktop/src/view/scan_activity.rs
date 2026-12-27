@@ -198,7 +198,12 @@ pub(super) fn render_content(
     let progress = snapshot.progress;
     let files = metric_value(0, "Files found", progress.files.to_string(), p);
     let folders = metric_value(1, "Folders visited", progress.directories.to_string(), p);
-    let size = metric_value(2, "Logical size", human_bytes(progress.logical_bytes), p);
+    let size = metric_value(
+        2,
+        "File sizes found",
+        human_bytes(progress.logical_bytes),
+        p,
+    );
     let issues = metric_value(3, "Read issues", progress.errors.to_string(), p);
     let metrics = if compact {
         div()
@@ -246,7 +251,13 @@ pub(super) fn render_content(
         .child(label(detail(snapshot, stopping), p.muted).whitespace_normal())
         .child(activity_track(this, stopping, p, 4., cx))
         .child(metrics)
-        .child(label("Scanned metadata only · not reclaimable space.", p.dim).whitespace_normal())
+        .child(
+            label(
+                "File names and sizes only. Files are unchanged; this is not space you can free.",
+                p.dim,
+            )
+            .whitespace_normal(),
+        )
 }
 
 pub(super) fn render(

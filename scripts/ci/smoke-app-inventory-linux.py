@@ -321,7 +321,7 @@ def drive(binary, stage):
             assert not sentinel.exists(), "Pira executed the optional tool"
             assert reads.drain() == set(), "Tool metadata check opened app descriptors"
             navigate("Overview", "Overview")
-            wait(lambda: find("Scan a folder", Atspi.Role.PUSH_BUTTON), "Overview without a scan")
+            wait(lambda: find("Scan folder", Atspi.Role.PUSH_BUTTON), "Overview without a scan")
             navigate("Apps", "Tools")
             wait(idle, "leaving Tools clears inventory; package action preserved")
             wait(lambda: find("Check optional tools", Atspi.Role.PUSH_BUTTON), "optional tool results cleared on leave")
@@ -332,7 +332,7 @@ def drive(binary, stage):
             # Accessibility activation must not depend on a pointer at the
             # sidebar's clipped row center (e.g. a compact desktop session).
             navigate("Overview", "Overview")
-            wait(lambda: find("Scan a folder", Atspi.Role.PUSH_BUTTON), "Overview before compact navigation")
+            wait(lambda: find("Scan folder", Atspi.Role.PUSH_BUTTON), "Overview before compact navigation")
             run("xdotool", "windowsize", "--sync", window, "880", "550")
             def tools_node():
                 nodes = find("Tools", Atspi.Role.PUSH_BUTTON)

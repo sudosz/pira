@@ -126,7 +126,7 @@ pub(super) fn trigger(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
     let title = if this.compare_exclusions.is_empty() {
         "Exclude paths".to_owned()
     } else {
-        format!("Excluded paths · {}", this.compare_exclusions.len())
+        format!("Skip paths · {}", this.compare_exclusions.len())
     };
     control(
         "compare-scope-trigger",
@@ -318,7 +318,7 @@ pub(super) fn dialog(
             .child(heading("Exclude paths", p))
             .child(label("Skip exact files or folders relative to both comparison roots. Matching is case-sensitive; no wildcards.", p.muted).whitespace_normal())
             .child(div().flex().gap_2().items_center().child(div().flex_1().min_w_0().child(state.input.clone()))
-                .child(control("compare-exclusion-add", &state.add, "Add", false, p, add, cx)))
+                .child(control("compare-exclusion-add", &state.add, "Add path", false, p, add, cx)))
             .when_some(state.message, |card, message| card.child(label(message,p.text).whitespace_normal().id("compare-exclusion-error").role(Role::Status).aria_label(message)))
             .child(label(count.clone(),p.dim).id("compare-exclusion-count").role(Role::Status).aria_label(count))
             .when(!state.draft.is_empty(), |card| card.child(div().flex().min_h_0().child(rows)

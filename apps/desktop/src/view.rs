@@ -1408,10 +1408,10 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
         ),
         (
             "history-store",
-            "2 · History storage",
+            "2 · Save history",
             "An existing private folder for saved totals. Use one outside the tracked folder when saving a completed scan.",
             model.store.as_deref(),
-            "Choose history store",
+            "Choose history folder",
             Location::Store,
         ),
     ] {
@@ -1503,7 +1503,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .child(label(typography::path_label(review.store()), p.text))
             .child(label("Write one aggregate from the existing completed scan, at its original capture time. No files are rescanned.", p.muted))
             .child(div().flex().flex_wrap().gap_2()
-                .child(action("history-record-confirm", "Save sample", p, true, |this, _, _, cx| this.record_reviewed_history(cx), cx))
+                .child(action("history-record-confirm", "Save storage totals", p, true, |this, _, _, cx| this.record_reviewed_history(cx), cx))
                 .child(action("history-record-dismiss", "Cancel", p, false, |this, _, _, cx| this.dismiss_history_record(cx), cx))));
     }
     if model.pending {
@@ -1530,7 +1530,7 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
                 .when(ready, |section| {
                     section.child(action(
                         "history-read",
-                        "Read saved history",
+                        "View history",
                         p,
                         true,
                         |this, _, _, cx| this.load_space_history(cx),
@@ -1547,11 +1547,11 @@ fn space_history_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) ->
             .child(label("Choose a private store outside the scanned folder. Saving requires a reviewed, complete scan.", p.muted))
             .when_some(this.history_capture.as_ref(), |row, capture| {
                 row.child(label(format!("Last completed scan: {}", typography::path_label(capture.root())), p.text))
-                    .child(action("history-record-review", "Review completed scan", p, false,
+                    .child(action("history-record-review", "Review last scan", p, false,
                         |this, _, _, cx| this.prepare_history_record(cx), cx))
             })
             .when(this.history_capture.is_none(), |row| row.child(label("No eligible completed scan yet.", p.text)))
-            .when(this.cancel.is_none(), |row| row.child(action("history-open-overview", "Scan scope in Overview", p, false,
+            .when(this.cancel.is_none(), |row| row.child(action("history-open-overview", "Scan folder", p, false,
                 |this, _, _, cx| this.scan_history_scope_in_overview(cx), cx))));
     }
     if let Some(result) = &model.result {
@@ -2622,9 +2622,9 @@ fn organizer_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div
                 }
             })
             .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
-                .when(one_proposal, |row| row.child(action("organizer-native-review", "Check one-file rename", p, false,
+                .when(one_proposal, |row| row.child(action("organizer-native-review", "Review file rename", p, false,
                     |this, _, _, cx| this.prepare_native_rename(cx), cx)))
-                .when(model.can_review_group() && !matches!(&model.batch_review, Some(Ok(_))), |row| row.child(action("organizer-group-review", "Check group rename", p, false,
+                .when(model.can_review_group() && !matches!(&model.batch_review, Some(Ok(_))), |row| row.child(action("organizer-group-review", "Review group rename", p, false,
                     |this, _, _, cx| this.review_organizer_group(cx), cx)))
                 .child(action("organizer-native-receipt", "Inspect a rename or batch receipt", p, false,
                     |this, _, _, cx| this.open_native_receipt(crate::organizer_actions::Purpose::Rename, false, cx), cx)))));
@@ -2690,7 +2690,7 @@ fn systemd_unit_panel(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> 
         .child(label("First preview the next seven runs. Review units then reads only the selected repository's bounded config to capture its fingerprint. It does not run restic, open the source or password file, or install a timer.", p.muted))
         .when(draft.unit_pending, |section| section.child(label("Checking repository fingerprint…", p.text)))
         .when(ready && draft.unit_inputs(model.repository.as_deref(), model.password.as_deref(), cx).is_some(), |section| {
-            section.child(action("review-systemd-schedule", "Review Linux units", p, true,
+            section.child(action("review-systemd-schedule", "Review timer files", p, true,
                 |this, _, _, cx| this.review_systemd_schedule(cx), cx))
         })
         .when_some(draft.unit_feedback, |section, text| section.child(label(text, p.text)));
@@ -5184,15 +5184,12 @@ impl Render for Workspace {
                             && !live_files
                             && !inline_scan
                             && scan_idle
-                            && !(files_page && self.scan.is_some()),
+                            && !(files_page && self.scan.is_some())
+                            && self.scan.is_some(),
                         |header| {
                             header.child(action(
                                 "choose",
-                                if self.page == Page::Overview && self.scan.is_none() {
-                                    "Scan a folder"
-                                } else {
-                                    "Choose folder"
-                                },
+                                "Choose folder",
                                 p,
                                 true,
                                 |this, _, _, cx| this.choose(cx),
@@ -6168,7 +6165,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &NextControl, window, cx| {
                 if this.quick_start.is_some() {
                     cx.stop_propagation();
-                    quick_start::cycle_focus(this, window, cx);
+                    quick_start::cycle_focus(this, false, window, cx);
                 } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
                 } else if this.file_location_menu_open {
@@ -6188,7 +6185,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &PreviousControl, window, cx| {
                 if this.quick_start.is_some() {
                     cx.stop_propagation();
-                    quick_start::cycle_focus(this, window, cx);
+                    quick_start::cycle_focus(this, true, window, cx);
                 } else if this.navigation_palette.is_some() {
                     cx.stop_propagation();
                 } else if this.file_location_menu_open {

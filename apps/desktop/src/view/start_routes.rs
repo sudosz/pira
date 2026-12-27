@@ -10,8 +10,8 @@ pub(super) fn scan_card(page: Page, ready: bool, p: Palette, cx: &Context<Worksp
             "Scan one folder to search by name and sort by size or category. Pira reads file metadata and leaves contents unchanged.",
         ),
         Page::Cleanup => (
-            "Find cleanup candidates",
-            "Scan a folder to see what you could clean up. Nothing is selected or removed automatically.",
+            "Find cleanup suggestions",
+            "Scan a folder to find files to review. Nothing is selected or removed automatically.",
         ),
         Page::Duplicates => (
             "Find matching files",
@@ -44,7 +44,7 @@ pub(super) fn scan_card(page: Page, ready: bool, p: Palette, cx: &Context<Worksp
                     .gap_2()
                     .child(action(
                         "start-scan-folder",
-                        "Scan a folder",
+                        "Scan folder",
                         p,
                         true,
                         |this, _, _, cx| this.choose(cx),
@@ -53,7 +53,7 @@ pub(super) fn scan_card(page: Page, ready: bool, p: Palette, cx: &Context<Worksp
                     .when(page == Page::Overview, |row| {
                         row.child(action(
                             "start-try-sample",
-                            "Open sample",
+                            "Try sample",
                             p,
                             false,
                             |this, _, window, cx| {

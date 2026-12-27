@@ -374,7 +374,7 @@ def drive(binary, root, status_only=False, cli=None):
             fill("Installed Pira CLI path", str(root / "bin/pira-cli-stub"))
             fill("Scheduled backup source", str(root / "source space"))
             wait(no_copy, "read-only inputs with no exports before review")
-            click("Review Linux units")
+            click("Review timer files")
             wait(lambda: all(find(name) for name in COPY_BUTTONS), "all three explicit draft exports")
             payload = copy("Copy plan JSON")
             expected_service, expected_timer = assert_report(payload, root / "source space")
@@ -382,7 +382,7 @@ def drive(binary, root, status_only=False, cli=None):
             assert copy("Copy timer draft", expected_service) == expected_timer
             fill("Scheduled backup source", str(root / "second source"))
             wait(no_copy, "stale export controls cleared after source edit")
-            click("Review Linux units")
+            click("Review timer files")
             revised = copy("Copy plan JSON", expected_timer)
             assert revised != payload
             assert_report(revised, root / "second source")

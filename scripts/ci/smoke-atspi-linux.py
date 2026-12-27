@@ -149,6 +149,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             assert not marker.exists(), "Intro preference was written before explicit Skip"
             click(wait(lambda: find("Try sample"), "the Try sample button"))
             dialog = wait(lambda: find("Sample storage report"), "sample report dialog")
+            wait(lambda: find("Scan folder", under=dialog), "sample next-step scan action")
+            assert not find("Scan activity"), "Opening sample must not start a scan"
             frame("sample")
             click(wait(lambda: find("Open guide", under=dialog), "Open guide inside sample"))
             wait(lambda: find("Using Pira"), "offline guide dialog")
@@ -162,16 +164,16 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
             click(wait(lambda: find("Skip intro") if not find("Using Pira") else None,
                        "Skip intro after closing Help"))
             wait(lambda: marker.is_file() and marker.stat().st_size == 0
-                         and not find("Try sample"),
+                         and not find("Skip intro"),
                  "persisted Skip and hidden welcome")
-            sample_entry = wait(lambda: find("Open sample"), "sample after dismissing intro")
+            sample_entry = wait(lambda: find("Try sample"), "sample after dismissing intro")
             click(sample_entry)
             wait(lambda: find("Sample storage report"), "reopening the sample without scanning")
             send_key("Escape")
-            wait(lambda: find("Open sample") if not find("Sample storage report") else None,
+            wait(lambda: find("Try sample") if not find("Sample storage report") else None,
                  "returning to post-intro Overview")
             assert_sidebar_is_the_only_route()
-            wait(lambda: find("Scan a folder"), "primary Overview scan action")
+            wait(lambda: find("Scan folder"), "primary Overview scan action")
             frame("no-scan-overview")
             for section in ("Health", "Catalog", "Backups"):
                 click(wait(lambda: find(section), f"{section} sidebar button"))
@@ -180,15 +182,15 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 assert not find("Scan activity"), f"Opening {section} started a folder scan"
             click(wait(lambda: find("Files"), "Files sidebar button"))
             wait(lambda: find("Browse without scanning"), "live folder choice on unscanned Files")
-            wait(lambda: find("Scan a folder"), "indexed folder choice on unscanned Files")
+            wait(lambda: find("Scan folder"), "indexed folder choice on unscanned Files")
             assert not find("Scan activity"), "Opening unscanned Files started a folder scan"
             frame("no-scan-files")
             click(wait(lambda: find("Cleanup"), "Cleanup link"))
-            wait(lambda: find("Find cleanup candidates"), "pre-scan cleanup explanation")
-            wait(lambda: find("Scan a folder"), "cleanup folder choice")
+            wait(lambda: find("Find cleanup suggestions"), "pre-scan cleanup explanation")
+            wait(lambda: find("Scan folder"), "cleanup folder choice")
             click(wait(lambda: find("Duplicates"), "Duplicates link"))
             wait(lambda: find("Find matching files"), "pre-scan duplicate explanation")
-            wait(lambda: find("Scan a folder"), "duplicate folder choice")
+            wait(lambda: find("Scan folder"), "duplicate folder choice")
             print("Overview avoids duplicate navigation; no-scan sidebar routes and local actions work.")
             # The sidebar is its own scroll viewport. At the ordinary 800px
             # window height all navigation rows should fit, including Tools.
@@ -886,7 +888,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         wait(lambda: find("Live folder"), "explicit live folder")
 
         def assert_live_controls():
-            leaked = [name for name in ("Choose folder", "Scan a folder", "Rescan") if find(name)]
+            leaked = [name for name in ("Choose folder", "Scan folder", "Rescan") if find(name)]
             assert not leaked, f"Recursive scan actions leaked into Live Files: {leaked}"
             assert not find("Scan activity"), "Live Files started a recursive scan"
 
@@ -1345,7 +1347,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             wait(lambda: clipboard_is(canary), "fresh synthetic clipboard value")
             click(wait(row_button, f"the distinct cleanup row for {folder}"))
-            wait(lambda: find("Inspect space used"), "named allocation inspection button")
+            wait(lambda: find("Check disk space"), "named allocation inspection button")
             copy = wait(lambda: find("Copy path"), "named Cleanup Copy path button")
             assert folder in (copy.get_description() or ""), "wrong file described by Copy path"
             click(copy)
@@ -1954,7 +1956,7 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 def check_package_review(provider, find, click, status_labels):
     import re
 
-    orphan_button = "Review orphan candidates"
+    orphan_button = "Review orphan packages"
     orphan_result = "Orphan candidates · pacman"
     empty_orphans = "No orphan candidates reported by pacman."
 

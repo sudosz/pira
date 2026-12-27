@@ -383,7 +383,7 @@ pub(super) fn dialog(
     let recoverable = matches!(this.overview_delete.state, State::Recoverable { .. });
     if !this.overview_delete.busy() {
         let dismiss = if recoverable {
-            "Leave in recovery"
+            "Keep in recovery"
         } else if matches!(
             this.overview_delete.state,
             State::Reviewing(_) | State::Ready(_)

@@ -1,5 +1,5 @@
 //! Optional, offline first-run guidance. The sample has no path or file handles.
-use super::{Palette, caption, heading, label, panel};
+use super::{Palette, action, caption, heading, label, panel};
 use crate::workspace::Workspace;
 use gpui::{
     Context, FocusHandle, FontWeight, Role, ScrollHandle, Window, div, point, prelude::*, px,
@@ -38,7 +38,7 @@ const GUIDE: [(&str, &str); 5] = [
         "Choose a folder yourself. The scan reads file names and metadata; skipped items are not included. File contents are only read for features that need them, such as checksums.",
     ),
     (
-        "Review Cleanup",
+        "Review cleanup",
         "Review a suggestion before acting. Logical size is not guaranteed free space: hard links, sparse files and snapshots can change what’s reclaimable.",
     ),
     (
@@ -136,14 +136,27 @@ pub(super) fn close(this: &mut Workspace, window: &mut Window, cx: &mut Context<
     }
 }
 
-pub(super) fn cycle_focus(this: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    // There are exactly two controls, so both directions toggle to the other.
-    let target = if this.quick_start_close_focus.is_focused(window) {
-        &this.quick_start_switch_focus
+pub(super) fn cycle_focus(
+    this: &Workspace,
+    backwards: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let controls = [
+        &this.quick_start_switch_focus,
+        &this.quick_start_close_focus,
+        &this.quick_start_scan_focus,
+    ];
+    let current = controls
+        .iter()
+        .position(|focus| focus.is_focused(window))
+        .unwrap_or(1);
+    let next = if backwards {
+        (current + controls.len() - 1) % controls.len()
     } else {
-        &this.quick_start_close_focus
+        (current + 1) % controls.len()
     };
-    window.focus(target, cx);
+    window.focus(controls[next], cx);
 }
 
 pub(super) fn scroll(this: &Workspace, down: bool, cx: &mut Context<Workspace>) {
@@ -225,7 +238,7 @@ pub(super) fn welcome(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
         .child(caption("GET STARTED", p))
         .child(heading("See what’s taking up space", p))
         .child(label(
-            "Choose a folder to scan its metadata, or try an example without scanning anything.",
+            "Scan a folder to see what uses your storage. Pira reads file names and sizes without changing files. Try an example first if you prefer.",
             p.muted,
         ))
         .child(
@@ -233,6 +246,7 @@ pub(super) fn welcome(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
                 .flex()
                 .flex_wrap()
                 .gap_2()
+                .child(action("intro-scan", "Scan folder", p, true, |this, _, _, cx| this.choose(cx), cx))
                 .child(control(
                     "intro-sample",
                     "Try sample",
@@ -280,7 +294,7 @@ fn sample(p: Palette) -> impl IntoElement {
         .flex_col()
         .gap_3()
         .child(label("Example only. No files were read or changed.", p.muted))
-        .child(label(format!("{total} MiB  ·  Logical size"), p.text)
+        .child(label(format!("{total} MiB  ·  File sizes"), p.text)
             .text_size(px(25.))
             .font_weight(FontWeight::SEMIBOLD))
         .child(
@@ -300,7 +314,7 @@ fn sample(p: Palette) -> impl IntoElement {
                 }),
             ),
         )
-        .child(label("Logical size describes file contents, not how much disk space deleting them would free.", p.dim))
+        .child(label("File sizes (logical size) describe the contents. Actual disk space and the space deletion could free may differ. Scan a folder to see your own report.", p.dim))
 }
 
 pub(super) fn dialog(
@@ -365,7 +379,7 @@ pub(super) fn dialog(
                             if is_sample {
                                 "Open guide"
                             } else {
-                                "See sample"
+                                "Try sample"
                             },
                             Some(&this.quick_start_switch_focus),
                             p,
@@ -378,6 +392,17 @@ pub(super) fn dialog(
                             Some(&this.quick_start_close_focus),
                             p,
                             close,
+                            cx,
+                        ))
+                        .child(control(
+                            "quick-start-scan",
+                            "Scan folder",
+                            Some(&this.quick_start_scan_focus),
+                            p,
+                            |this, window, cx| {
+                                close(this, window, cx);
+                                this.choose(cx);
+                            },
                             cx,
                         )),
                 ),

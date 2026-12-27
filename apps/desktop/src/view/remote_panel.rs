@@ -71,13 +71,13 @@ fn sources(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>, ready: bo
     for (id, title, file, kind) in [
         (
             "remote-config",
-            "Choose config",
+            "Choose rclone config",
             state.config.as_deref(),
             LocalFile::Config,
         ),
         (
             "remote-pins",
-            "Choose known_hosts",
+            "Choose host keys",
             state.pins.as_deref(),
             LocalFile::Pins,
         ),
@@ -148,7 +148,7 @@ fn profiles(state: &RemoteBrowser, p: Palette, cx: &Context<Workspace>) -> Div {
                 .child(div().flex_1().min_w_0().child(full_label(name, p.text)))
                 .child(action(
                     ("remote-review", index),
-                    "Review",
+                    "Review connection",
                     p,
                     false,
                     move |this, _, _, cx| this.review_remote(index, cx),
@@ -492,7 +492,7 @@ fn endpoint(review: &Selection, p: Palette, cx: &Context<Workspace>, ready: bool
         )))
         .child(label("Each request lists one folder using the reviewed configuration and host keys. Go back and review again to load changed settings.", p.muted))
         .when(ready, |section| section.child(div().flex().flex_wrap().gap_2()
-            .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and list" }, p, true,
+            .child(action("remote-list", if listed { "Refresh folder" } else { "Connect and browse" }, p, true,
                 |this, _, _, cx| this.browse_remote(Browse::Current, cx), cx))
             .when(review.can_go_back(), |row| row.child(action("remote-history-back", "Back", p, false,
                 |this, _, _, cx| this.browse_remote(Browse::Back, cx), cx)))
@@ -540,7 +540,7 @@ fn folder_summary(items: &[crate::remote_browser::Item], p: Palette) -> Div {
     );
     let mut card = div().flex().flex_col().gap_2().px_3().py_2()
         .border_1().border_color(rgb(p.border)).rounded(px(8.))
-        .child(heading("Loaded folder summary", p))
+        .child(heading("This folder", p))
         .child(label(description.clone(), p.text).id("remote-summary-count")
             .role(Role::Status).aria_label(description))
         .child(label(size.clone(), p.text).id("remote-summary-size").role(Role::Status).aria_label(size))

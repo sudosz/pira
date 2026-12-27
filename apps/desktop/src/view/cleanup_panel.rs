@@ -102,10 +102,18 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
         ));
     }
     if group.count == 0 {
-        return card.child(label(
-            "No cleanup suggestions. Scan another folder to look for more.",
-            p.muted,
-        ));
+        return card
+            .child(label("No cleanup suggestions in the files found.", p.muted))
+            .when(this.cancel.is_none() && !this.picker_open, |card| {
+                card.child(super::action(
+                    "cleanup-scan-another",
+                    "Scan folder",
+                    p,
+                    false,
+                    |this, _, _, cx| this.choose(cx),
+                    cx,
+                ))
+            });
     }
     // One compact, selectable row per existing group. No filesystem reads,
     // actions or candidate approval are introduced by the summary.
@@ -410,10 +418,10 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
                                     cx,
                                 )
                                 .flex_none()
-                                .aria_label("Inspect space used")
+                                .aria_label("Check disk space")
                                 .aria_description(description)
                                 .hover(move |style| style.bg(rgb(p.active)))
-                                .child(label("Inspect space used", p.text)))
+                                .child(label("Check disk space", p.text)))
                             },
                         );
                     let details = div()

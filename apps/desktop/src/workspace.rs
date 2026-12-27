@@ -387,6 +387,7 @@ pub struct Workspace {
     pub quick_start: Option<crate::view::quick_start::QuickStart>,
     pub quick_start_close_focus: FocusHandle,
     pub quick_start_switch_focus: FocusHandle,
+    pub quick_start_scan_focus: FocusHandle,
     pub navigation_palette: Option<crate::view::navigation_palette::NavigationPalette>,
     pub dark: bool,
     pub theme_mode: ThemeMode,
@@ -625,6 +626,7 @@ impl Workspace {
             quick_start: None,
             quick_start_close_focus: cx.focus_handle(),
             quick_start_switch_focus: cx.focus_handle(),
+            quick_start_scan_focus: cx.focus_handle(),
             navigation_palette: None,
             dark,
             theme_mode: appearance.theme_mode,
@@ -1532,7 +1534,7 @@ impl Workspace {
             files: false,
             directories: true,
             multiple: false,
-            prompt: Some("Select a storage location".into()),
+            prompt: Some("Choose a folder to scan".into()),
         });
         cx.spawn(async move |this, cx| {
             let result = picker.await;

@@ -165,7 +165,7 @@ fn group_list(
     let report = if partial {
         "Partial candidate search"
     } else {
-        "Candidate groups"
+        "Possible duplicates"
     };
     let mut result = panel(p)
         .child(
@@ -261,8 +261,8 @@ fn file_row(
         && !keep
         && (selected || selection.candidates.len() < MAX_CANDIDATES);
     let group_index = selection.group;
-    let keep_name = if keep { "Keeper" } else { "Set keeper" };
-    let candidate_name = if selected { "Added" } else { "Add to check" };
+    let keep_name = if keep { "File to keep" } else { "Keep file" };
+    let candidate_name = if selected { "Selected" } else { "Check copy" };
     let safe = typography::path_label(path);
     let mut controls = inline();
     if let Some(raw) = path.to_str() {
@@ -312,7 +312,7 @@ fn file_row(
                         if selected {
                             "Remove from check"
                         } else {
-                            "Add to check"
+                            "Check copy"
                         }
                     ),
                     p,
@@ -384,7 +384,7 @@ fn file_row(
 fn outcome(result: &Outcome, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
     let (title, detail) = match result {
         Outcome::Verified(_) => (
-            "Selected bytes match",
+            "Selected files match",
             "These files matched the original fingerprint and keeper at check time. Nothing was changed or approved for removal.",
         ),
         Outcome::Changed => (

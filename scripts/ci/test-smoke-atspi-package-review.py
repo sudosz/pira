@@ -23,8 +23,8 @@ class ToolsFixture:
         if self.clicks == ["List installed packages"]:
             labels.add(f"Installed packages · {self.provider}")
             if self.provider == "pacman":
-                labels.add("Review orphan candidates")
-        if self.clicks == ["List installed packages", "Review orphan candidates"]:
+                labels.add("Review orphan packages")
+        if self.clicks == ["List installed packages", "Review orphan packages"]:
             labels.add("Orphan candidates · pacman")
             if self.orphan_count == 0 and self.empty_notice:
                 labels.add("No orphan candidates reported by pacman.")
@@ -60,7 +60,7 @@ class PackageReviewTests(unittest.TestCase):
                 fixture = ToolsFixture("pacman", count)
                 self.drive(fixture)
                 self.assertEqual(fixture.clicks,
-                                 ["List installed packages", "Review orphan candidates"])
+                                 ["List installed packages", "Review orphan packages"])
 
     def test_empty_count_without_empty_message_fails(self):
         with self.assertRaisesRegex(AssertionError, "no-orphans"):

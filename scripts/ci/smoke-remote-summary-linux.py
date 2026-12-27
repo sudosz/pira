@@ -144,9 +144,9 @@ def inside(binary, stage):
             click("List profiles")
             wait(lambda: find("Review",Atspi.Role.PUSH_BUTTON),"local profile review")
             click("Review")
-            wait(lambda: find("Connect and list",Atspi.Role.PUSH_BUTTON),"offline pinned endpoint")
+            wait(lambda: find("Connect and browse",Atspi.Role.PUSH_BUTTON),"offline pinned endpoint")
             assert not calls(), "Review spawned provider"
-            click("Connect and list")
+            click("Connect and browse")
             wait(lambda: find("Entries (3)",Atspi.Role.STATUS_BAR), "exact immediate metadata")
             assert calls()==["request"], "Expected one provider listing"
             click("Folder summary")
