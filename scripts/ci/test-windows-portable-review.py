@@ -66,12 +66,13 @@ class Review(unittest.TestCase):
 
     def fixture(self, *, machine=0x8664, flags=2, crlf=True, change_source=False,
                 extra=False, metadata_mismatch=False, symlink=False, duplicate=False,
-                group_write=False):
-        info = json.dumps({"commit": COMMIT, "architecture": "x64", "profile": "debug",
+                group_write=False, profile="debug"):
+        self.bundle = f"Pira-Windows-x64-{profile}.zip"
+        info = json.dumps({"commit": COMMIT, "architecture": "x64", "profile": profile,
                            "unsigned": True, "source": SOURCE, "rust": "rustc fixture"}).encode()
         (self.candidate / INFO).write_bytes(info)
         source_archive(self.candidate / SOURCE, altered=change_source, group_write=group_write)
-        with zipfile.ZipFile(self.candidate / BUNDLE, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        with zipfile.ZipFile(self.candidate / self.bundle, "w", compression=zipfile.ZIP_DEFLATED) as archive:
             for name in sorted(API["EXECUTABLES"]):
                 item = zipfile.ZipInfo(name)
                 if symlink and name == "pira.exe":
@@ -93,13 +94,13 @@ class Review(unittest.TestCase):
     def repin(self, crlf=True):
         end = "\r\n" if crlf else "\n"
         data = "".join(f"{hashlib.sha256((self.candidate / name).read_bytes()).hexdigest()}  {name}{end}"
-                       for name in (BUNDLE, SOURCE, INFO)).encode("ascii")
+                       for name in (self.bundle, SOURCE, INFO)).encode("ascii")
         (self.candidate / "SHA256SUMS").write_bytes(data)
         return hashlib.sha256(data).hexdigest()
 
-    def review(self, pin, error=None, commit=COMMIT):
+    def review(self, pin, error=None, commit=COMMIT, profile="debug"):
         result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.candidate), commit, "--inventory-sha256", pin],
+            [sys.executable, str(SCRIPT), str(self.candidate), commit, "--inventory-sha256", pin, "--profile", profile],
             capture_output=True, encoding="utf-8", timeout=30,
         )
         if error:
@@ -113,6 +114,11 @@ class Review(unittest.TestCase):
     def test_valid_archive_and_crlf_or_lf(self):
         self.review(self.fixture())
         self.review(self.repin(crlf=False))
+
+    def test_optimized_profile_and_reject_wrong_profile(self):
+        pin = self.fixture(profile="release")
+        self.review(pin, profile="release")
+        self.review(pin, "inventory")
 
     def test_wrong_pin_and_changed_archive(self):
         pin = self.fixture()

@@ -7,9 +7,10 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-if ($env:CIRCLECI -cne 'true' -or $env:CIRCLE_JOB -cne 'verify-unsigned-windows-portable' -or
-    $env:OS -cne 'Windows_NT') {
-    throw 'This probe runs only on the disposable Windows portable CircleCI worker.'
+if ($env:OS -cne 'Windows_NT' -or !(
+    ($env:CIRCLECI -ceq 'true' -and $env:CIRCLE_JOB -ceq 'verify-unsigned-windows-portable') -or
+    ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted'))) {
+    throw 'This probe runs only on a disposable hosted Windows package worker.'
 }
 $session = (Get-Process -Id $PID).SessionId
 if (![Environment]::UserInteractive -or $session -eq 0) {

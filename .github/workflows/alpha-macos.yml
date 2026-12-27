@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   consumer:
-    name: Verify downloaded macOS debug app and CLI
+    name: Verify downloaded macOS optimized app and CLI
     runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 12
     steps:
@@ -46,5 +46,7 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ inputs.arch }}
         run: |
-          python3 scripts/ci/macos-portable.py verify "$RUNNER_TEMP/pira-macos-downloaded" "$GITHUB_SHA" "$EXPECTED_ARCH"
-          echo "Verified the macOS $EXPECTED_ARCH debug portable app, source, extracted CLI and desktop argument handling. No GUI, installer, Developer ID signature, Gatekeeper or notarization tested." >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/ci/macos-portable.py verify "$RUNNER_TEMP/pira-macos-downloaded" "$GITHUB_SHA" "$EXPECTED_ARCH" --profile release
+          inventory="$(shasum -a 256 "$RUNNER_TEMP/pira-macos-downloaded/SHA256SUMS")"
+          printf 'SHA256SUMS digest: %s\n' "${inventory%% *}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified the macOS $EXPECTED_ARCH optimized portable app, source, extracted CLI and desktop argument handling. Native packaged window mapped; no GUI interaction, installer, Developer ID signature, Gatekeeper or notarization tested." >> "$GITHUB_STEP_SUMMARY"

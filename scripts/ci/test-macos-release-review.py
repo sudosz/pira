@@ -69,10 +69,10 @@ class Review(unittest.TestCase):
         self.candidate.mkdir()
 
     def fixture(self, *, arch=ARCH, actual_arch=None, source_kwargs=None,
-                replace_metadata=False, unexpected_item=False, duplicate_key=False):
-        bundle = f"Pira-macOS-{arch}-debug.tar.gz"
+                replace_metadata=False, unexpected_item=False, duplicate_key=False, profile="debug"):
+        bundle = f"Pira-macOS-{arch}-{profile}.tar.gz"
         info = json.dumps({
-            "commit": COMMIT, "arch": arch, "profile": "debug", "version": VERSION,
+            "commit": COMMIT, "arch": arch, "profile": profile, "version": VERSION,
             "source": SOURCE, "distribution_signed": False, "rust": "fixture",
         }).encode()
         if duplicate_key:
@@ -94,10 +94,10 @@ class Review(unittest.TestCase):
     def pin(self):
         return hashlib.sha256((self.candidate / "SHA256SUMS").read_bytes()).hexdigest()
 
-    def review(self, pin, *, arch=ARCH, error=None, candidate=None, commit=COMMIT):
+    def review(self, pin, *, arch=ARCH, error=None, candidate=None, commit=COMMIT, profile="debug"):
         result = subprocess.run(
             [sys.executable, str(SCRIPT), "review", str(candidate or self.candidate),
-             commit, arch, "--inventory-sha256", pin],
+             commit, arch, "--inventory-sha256", pin, "--profile", profile],
             capture_output=True, encoding="utf-8", timeout=20,
         )
         if error:
@@ -113,6 +113,13 @@ class Review(unittest.TestCase):
             with self.subTest(arch=arch):
                 pin = self.fixture(arch=arch)
                 self.review(pin, arch=arch)
+
+    def test_optimized_profiles_and_reject_wrong_profile(self):
+        for arch in ("x86_64", "arm64"):
+            with self.subTest(arch=arch):
+                pin = self.fixture(arch=arch, profile="release")
+                self.review(pin, arch=arch, profile="release")
+                self.review(pin, arch=arch, error="inventory")
 
     def test_real_pack_entry_point_to_review_with_synthetic_toolchain(self):
         tools = self.root / "tools"

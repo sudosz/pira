@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline, pinned review of the Windows x64 debug rehearsal; no extraction or execution."""
+"""Offline, pinned review of the Windows x64 portable rehearsal; no extraction or execution."""
 import argparse
 from pathlib import Path
 import re
@@ -115,24 +115,25 @@ def inspect_zip(path, info_bytes, commit):
                     require(data == expected, f"ZIP contents differ: {name}")
 
 
-def review(directory, commit, pin, work):
+def review(directory, commit, pin, work, profile="debug"):
+    bundle = f"Pira-Windows-x64-{profile}.zip"
     require(re.fullmatch(r"[a-f0-9]{40}", commit), "Expected a full selected commit")
     try:
         kind = git("cat-file", "-t", commit).strip()
     except subprocess.CalledProcessError as error:
         raise ValueError("Expected a locally available Git commit") from error
     require(kind == b"commit", "Expected a locally available Git commit")
-    snapshot = snapshot_pinned(directory, (BUNDLE, SOURCE, INFO), INFO, work, pin, allow_crlf=True)
+    snapshot = snapshot_pinned(directory, (bundle, SOURCE, INFO), INFO, work, pin, allow_crlf=True)
     info_bytes = (snapshot / INFO).read_bytes()
     info = checked_json(info_bytes.decode("utf-8-sig"))
-    expected = {"commit": commit, "architecture": "x64", "profile": "debug", "unsigned": True, "source": SOURCE}
+    expected = {"commit": commit, "architecture": "x64", "profile": profile, "unsigned": True, "source": SOURCE}
     require(isinstance(info, dict) and info.keys() == expected.keys() | {"rust"}
             and all(info[k] == v for k, v in expected.items()) and info["unsigned"] is True
             and isinstance(info["rust"], str) and info["rust"].startswith("rustc "),
             "Unexpected Windows build metadata")
-    inspect_zip(snapshot / BUNDLE, info_bytes, commit)
+    inspect_zip(snapshot / bundle, info_bytes, commit)
     inspect_source(snapshot / SOURCE, commit, exact_checkout=True)
-    print(f"Pinned Windows x64 debug ZIP, exact notices and full tracked source verified for {commit}.")
+    print(f"Pinned Windows x64 {profile} ZIP, exact notices and full tracked source verified for {commit}.")
     print("No application or installer ran; Authenticode and native release trust are not verified.")
 
 
@@ -142,9 +143,10 @@ def main():
     parser.add_argument("commit")
     parser.add_argument("--inventory-sha256", required=True,
                         help="Independently approved SHA-256 of SHA256SUMS itself")
+    parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="pira-win-offline-review-") as temp:
-        review(args.directory, args.commit, args.inventory_sha256, Path(temp))
+        review(args.directory, args.commit, args.inventory_sha256, Path(temp), args.profile)
 
 
 if __name__ == "__main__":

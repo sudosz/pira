@@ -1,18 +1,20 @@
-# Windows x64 unsigned debug artifact rehearsal; never an installer or release.
+# Windows x64 portable artifact rehearsal; no native distribution signature or installer.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('Pack', 'Inspect', 'Verify')][string] $Mode,
     [Parameter(Mandatory)][string] $ArtifactDirectory,
     [Parameter(Mandatory)][ValidatePattern('^[a-f0-9]{40}$')][string] $Commit,
-    [string] $Binaries = 'target/debug'
+    [ValidateSet('debug', 'release')][string] $Profile = 'debug',
+    [string] $Binaries = ""
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path
 $artifact = [IO.Path]::GetFullPath($ArtifactDirectory)
+if (!$Binaries) { $Binaries = "target/$Profile" }
 $binaryDir = [IO.Path]::GetFullPath($Binaries)
-$zipName = 'Pira-Windows-x64-debug.zip'
+$zipName = "Pira-Windows-x64-$Profile.zip"
 $sourceName = 'Pira-Source.tar.gz'
 $sourceHelper = Join-Path $PSScriptRoot 'windows-source.py'
 $infoName = 'BUILD-INFO.json'
@@ -127,7 +129,7 @@ try {
         [ordered]@{
             commit = $Commit
             architecture = 'x64'
-            profile = 'debug'
+            profile = $Profile
             unsigned = $true
             source = $sourceName
             rust = (Invoke-Checked rustc @('--version'))
@@ -152,7 +154,7 @@ try {
     $manifest = Get-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS')
     if (($manifest -join "`n") -cne ((Get-ManifestLines $artifact) -join "`n")) { throw 'Artifact checksums did not match' }
     $info = Get-Content -LiteralPath (Join-Path $artifact $infoName) -Raw | ConvertFrom-Json
-    if ($info.commit -cne $Commit -or $info.architecture -cne 'x64' -or $info.profile -cne 'debug' -or
+    if ($info.commit -cne $Commit -or $info.architecture -cne 'x64' -or $info.profile -cne $Profile -or
         $info.source -cne $sourceName -or $info.unsigned -cne $true) { throw 'Unexpected build metadata' }
 
     # Validate the list before extraction, including duplicates and any unexpected paths.
@@ -194,7 +196,8 @@ try {
         Invoke-Checked python @('-B', (Join-Path $PSScriptRoot 'test-windows-transfer-menu.py'),
             (Join-Path $extract 'pira-desktop.exe'))
         Write-Output 'Packaged CLI ran and packaged desktop reached its argument parser; no installer was tested.'
-        if ($env:CIRCLECI -ceq 'true' -and $env:CIRCLE_JOB -ceq 'verify-unsigned-windows-portable') {
+        if (($env:CIRCLECI -ceq 'true' -and $env:CIRCLE_JOB -ceq 'verify-unsigned-windows-portable') -or
+            ($env:GITHUB_ACTIONS -ceq 'true' -and $env:RUNNER_ENVIRONMENT -ceq 'github-hosted' -and $Profile -ceq 'release')) {
             $profile = (New-Item -ItemType Directory -Path (Join-Path $work 'synthetic desktop profile')).FullName
             $legacy = Join-Path $env:SystemRoot 'System32/WindowsPowerShell/v1.0/powershell.exe'
             $uiProbe = [Diagnostics.ProcessStartInfo]::new($legacy)

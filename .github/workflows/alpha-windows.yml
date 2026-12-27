@@ -33,5 +33,7 @@ jobs:
       - name: Verify exact commit, architecture, vendor source and extracted executables
         shell: pwsh
         run: |
-          ./scripts/ci/windows-portable.ps1 -Mode Verify -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-downloaded') -Commit $env:GITHUB_SHA
-          'Verified Windows x64 unsigned debug ZIP and corresponding source, extracted CLI, and desktop argument handling. No GUI, installer, signing or release was tested.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          ./scripts/ci/windows-portable.ps1 -Mode Verify -Profile release -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-downloaded') -Commit $env:GITHUB_SHA
+          $inventory = (Get-FileHash -LiteralPath (Join-Path $env:RUNNER_TEMP 'pira-windows-downloaded/SHA256SUMS') -Algorithm SHA256).Hash.ToLowerInvariant()
+          "SHA256SUMS digest: $inventory" | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
+          'Verified Windows x64 unsigned optimized ZIP and corresponding source, extracted CLI, and desktop argument handling. See the native GUI probe log for its actual outcome. No installer, OS signing or publication was tested.' | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY

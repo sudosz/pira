@@ -1,6 +1,6 @@
 # Offline signed release verification
 
-There is no public Pira signing identity, signed release, or one-command installer yet. The [CI dry runs](ci.md) produce unsigned artifacts and are not a release channel. This verifier is a prerequisite, not an installer or permission to publish.
+Pira’s Linux alpha.2 prerelease has an Ed25519-signed Debian manifest. Native Windows Authenticode and macOS Developer ID/notarization are separate and are not provided by that signature. The [CI dry runs](ci.md) produce unsigned artifacts and are not themselves a release channel. This verifier is not an installer or permission to publish.
 
 The first supported tuple is `linux-amd64-deb`. On Linux with Python 3.9 or newer, OpenSSL 3 and `dpkg-deb`, `scripts/release/verify-linux-deb.py` verifies a local candidate without network access, elevated privileges, package extraction or execution. Obtain the DER Ed25519 public key and its expected SHA-256 fingerprint through an independently approved trust channel. The expected version and full lowercase commit SHA likewise come from the selected, reviewed release. Do not use a key, fingerprint or expected version supplied only by the download itself.
 
@@ -136,3 +136,30 @@ artifacts. The native Windows consumer also checks the full tracked source,
 not only the license and lockfile. Review does not prove Authenticode,
 reproducibility, runtime compatibility or permission to publish; the native
 CI smoke and future signing workflow remain separate gates.
+
+## Optimized cross-platform prerelease candidates
+
+Trusted main or explicit maintainer branch dispatch now builds optimized Windows
+x64 and native macOS Intel/Apple Silicon portable packages. For the latter,
+request `verify_macos_arm64` in the exact workflow dispatch. Use the same offline
+review commands above with `--profile release`; expected portable payload names
+are `Pira-Windows-x64-release.zip` and
+`Pira-macOS-<arch>-release.tar.gz`. CircleCI's debug rehearsal remains distinct.
+
+Review each exact same-run artifact by its independently reviewed SHA-256
+inventory digest printed by the native consumer. The Windows ZIP contains
+native PE executables and the macOS tar archive contains a thin Mach-O app and
+CLI. A macOS release-profile consumer must actually map the exact packaged
+Transfer window. The Windows consumer attempts native UI Automation on an
+interactive runner and explicitly reports if this is not tested. These are
+portable test packages, not installers, and no platform signing claim follows
+from a successful smoke test.
+
+Keep the per-platform checksum inventory, build metadata and corresponding
+source when publishing. If signing with an independently controlled Pira
+Ed25519 identity, sign the exact reviewed inventory bytes and verify that
+signature with the separately pinned public key before checking payload hashes.
+Do not reformat signed inventories or replace their bytes with a merged list.
+This protects provenance and integrity, but does not confer Authenticode,
+Gatekeeper, Developer ID or notarization. A missing native signature must be
+clearly disclosed; never instruct a user to bypass their OS security policy.

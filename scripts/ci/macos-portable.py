@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rehearse a thin debug macOS app bundle without distribution signing."""
+"""Rehearse a thin macOS app bundle without distribution signing."""
 import argparse
 import gzip
 import hashlib
@@ -76,7 +76,7 @@ def plist(version):
         "CFBundlePackageType": "APPL",
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleShortVersionString": numbers,
-        "CFBundleVersion": "1",  # Exact debug build identity is in BUILD-INFO.json.
+        "CFBundleVersion": "1",  # Exact build identity is in BUILD-INFO.json.
     }
 
 
@@ -92,7 +92,7 @@ def manifest(out, name):
     return "".join(f"{sha256(out / filename)}  {filename}\n" for filename in (name, SOURCE, INFO))
 
 
-def pack(out, name, commit, arch, version, binary_dir):
+def pack(out, name, commit, arch, version, binary_dir, profile="debug"):
     require(not out.exists(), "Expected an unused artifact output directory")
     binaries = {DESKTOP: binary_dir / "pira-desktop", CLI: binary_dir / "pira"}
     for binary in binaries.values():
@@ -117,7 +117,7 @@ def pack(out, name, commit, arch, version, binary_dir):
         run("cargo", "metadata", "--offline", "--locked", "--format-version", "1", cwd=source, stdout=subprocess.DEVNULL)
         run("tar", "-czf", artifact / SOURCE, "-C", work, source.name, env={**os.environ, "COPYFILE_DISABLE": "1"})
         info = {
-            "commit": commit, "arch": arch, "profile": "debug", "version": version,
+            "commit": commit, "arch": arch, "profile": profile, "version": version,
             "source": SOURCE, "distribution_signed": False,
             "rust": run("rustc", "--version", capture_output=True, text=True, cwd=ROOT).stdout.strip(),
         }
@@ -140,7 +140,7 @@ def pack(out, name, commit, arch, version, binary_dir):
         artifact.rename(out)
 
 
-def inspect(out, name, commit, arch, version, work, *, exact_checkout=False):
+def inspect(out, name, commit, arch, version, work, *, exact_checkout=False, profile="debug"):
     # Review has already hashed all members while taking its private copy.
     if not exact_checkout:
         require((out / "SHA256SUMS").read_text(encoding="ascii") == manifest(out, name),
@@ -149,7 +149,7 @@ def inspect(out, name, commit, arch, version, work, *, exact_checkout=False):
     require(len(info_bytes) <= MAX_METADATA, "Oversized build metadata")
     info = checked_json(info_bytes)
     expected_info = {
-        "commit": commit, "arch": arch, "profile": "debug", "version": version,
+        "commit": commit, "arch": arch, "profile": profile, "version": version,
         "source": SOURCE, "distribution_signed": False,
     }
     require(isinstance(info, dict) and all(info.get(key) == value for key, value in expected_info.items())
@@ -194,12 +194,12 @@ def inspect(out, name, commit, arch, version, work, *, exact_checkout=False):
     for notice, original in NOTICES.items():
         require(contents(notice) == git("show", f"{commit}:{original}"), f"Wrong notice: {notice}")
     inspect_source(out / SOURCE, commit, exact_checkout=exact_checkout)
-    print(f"Verified the {arch} portable debug bundle, metadata, notices and corresponding source.")
+    print(f"Verified the {arch} portable {profile} bundle, metadata, notices and corresponding source.")
 
 
-def review(out, name, commit, arch, version, work, pin):
+def review(out, name, commit, arch, version, work, pin, profile="debug"):
     snapshot = snapshot_pinned(out, (name, SOURCE, INFO), INFO, work, pin)
-    inspect(snapshot, name, commit, arch, version, work / "verified", exact_checkout=True)
+    inspect(snapshot, name, commit, arch, version, work / "verified", exact_checkout=True, profile=profile)
     print("Pinned offline review passed. No application or installer ran; native signing is not verified.")
 
 
@@ -230,7 +230,34 @@ def verify_native(work, arch, version):
         desktop.returncode == 2 and "Usage: pira-desktop --organize FOLDER FILE..." in desktop.stderr,
         f"Unexpected desktop probe (exit {desktop.returncode}): {desktop.stderr}",
     )
-    print("Extracted CLI and desktop argument handling passed. A GUI window was not opened.")
+    print("Extracted CLI and desktop argument handling passed.")
+
+
+def verify_gui(work):
+    # Only hosted release-candidate CI; never launch a window during offline review.
+    require(os.environ.get("GITHUB_ACTIONS") == "true"
+            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted",
+            "The native GUI probe requires a disposable hosted runner")
+    fixture = work / "synthetic GUI profile"
+    fixture.mkdir(mode=0o700)
+    env = {**os.environ, "HOME": str(fixture), "TMPDIR": str(fixture)}
+    # CoreGraphics exposes window geometry and owner PID; no screen recording,
+    # keyboard injection, accessibility permission or other application's data.
+    with tempfile.TemporaryFile() as logs:
+        app = subprocess.Popen([work / DESKTOP, "--transfer"], cwd=fixture,
+                               env=env, stdout=logs, stderr=logs)
+        try:
+            run("swift", ROOT / "scripts/ci/smoke-macos-window.swift", str(app.pid), timeout=55)
+            require(app.poll() is None, "Desktop exited during its native window probe")
+        finally:
+            if app.poll() is None:
+                app.terminate()
+                try:
+                    app.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    app.kill()
+                    app.wait(timeout=5)
+    print("macOS native GUI: PASS (exact packaged Transfer window mapped; no interaction or file operation).")
 
 
 def main():
@@ -239,7 +266,8 @@ def main():
     parser.add_argument("directory", type=Path)
     parser.add_argument("commit")
     parser.add_argument("arch", choices=ARCHES)
-    parser.add_argument("--binaries", type=Path, default=ROOT / "target/debug")
+    parser.add_argument("--profile", choices=("debug", "release"), default="debug")
+    parser.add_argument("--binaries", type=Path)
     parser.add_argument("--inventory-sha256", help="Independently approved SHA-256 of SHA256SUMS (review only)")
     args = parser.parse_args()
     if (args.mode == "review") != (args.inventory_sha256 is not None):
@@ -249,18 +277,22 @@ def main():
     version = re.search(rb'^version = "([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)"$', git("show", f"{args.commit}:Cargo.toml"), re.M)
     require(version is not None, "Only alpha versions are eligible for this rehearsal")
     version = version[1].decode()
-    name = f"Pira-macOS-{args.arch}-debug.tar.gz"
+    name = f"Pira-macOS-{args.arch}-{args.profile}.tar.gz"
     if args.mode == "pack":
-        pack(args.directory.resolve(), name, args.commit, args.arch, version, args.binaries.resolve())
+        pack(args.directory.resolve(), name, args.commit, args.arch, version, (args.binaries or ROOT / "target" / args.profile).resolve(), args.profile)
     else:
         with tempfile.TemporaryDirectory(prefix="pira-mac-test-") as tmp:
             work = Path(tmp)
             if args.mode == "review":
-                review(args.directory, name, args.commit, args.arch, version, work, args.inventory_sha256)
+                review(args.directory, name, args.commit, args.arch, version, work, args.inventory_sha256, args.profile)
             else:
-                inspect(args.directory, name, args.commit, args.arch, version, work)
+                inspect(args.directory, name, args.commit, args.arch, version, work, profile=args.profile)
                 if args.mode == "verify":
                     verify_native(work, args.arch, version)
+                    if args.profile == "release":
+                        verify_gui(work)
+                    else:
+                        print("macOS native GUI: NOT TESTED (debug rehearsal).")
 
 
 if __name__ == "__main__":
