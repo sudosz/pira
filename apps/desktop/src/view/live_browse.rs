@@ -514,11 +514,14 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
     };
     let here = typography::path_label(&path.join(&browse.relative));
     let can_go_up = !browse.pending && browse.relative.parent().is_some();
+    let toolbar = this
+        .folder_tooltips
+        .track(div().id("files-live-navigation-hint-group"));
     let mut surface = panel(p)
         .flex_1()
         .min_h_0()
         .child(
-            div()
+            toolbar
                 .flex()
                 .flex_wrap()
                 .items_center()
@@ -551,6 +554,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     cx,
                 ))
                 .child(super::explorer_navigation_button(
+                    &this.folder_tooltips,
                     "files-live-history-back",
                     "Back",
                     !browse.pending && browse.history.can_step(FolderStep::Back),
@@ -559,6 +563,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     cx,
                 ))
                 .child(super::explorer_navigation_button(
+                    &this.folder_tooltips,
                     "files-live-history-forward",
                     "Forward",
                     !browse.pending && browse.history.can_step(FolderStep::Forward),
@@ -567,6 +572,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     cx,
                 ))
                 .child(super::explorer_navigation_button(
+                    &this.folder_tooltips,
                     "files-live-up",
                     "Up",
                     can_go_up,
@@ -575,6 +581,7 @@ pub(super) fn render(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> D
                     cx,
                 ))
                 .child(super::explorer_navigation_button(
+                    &this.folder_tooltips,
                     "files-live-refresh",
                     if browse.page_number > 1 || browse.page_failed {
                         "Refresh from start"

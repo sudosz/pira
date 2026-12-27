@@ -4026,9 +4026,9 @@ fn explorer_navigation_button(
         .child(label(text, p.text));
     if enabled {
         let detail = match id {
-            "files-folder-back" => "Previous folder",
-            "files-folder-forward" => "Next folder",
-            "files-folder-up" => "Parent folder",
+            "files-folder-back" | "files-live-history-back" => "Previous folder",
+            "files-folder-forward" | "files-live-history-forward" => "Next folder",
+            "files-folder-up" | "files-live-up" => "Parent folder",
             "files-folder-root" => "Scanned root folder",
             _ => text,
         };
@@ -4079,7 +4079,12 @@ fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> gpui
     )
 }
 
-fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
+fn folder_browser(
+    this: &Workspace,
+    scan: &Scan,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> gpui::Stateful<Div> {
     let path = this.folder_path.as_deref();
     let current = path
         .filter(|path| !path.as_os_str().is_empty())
@@ -4150,6 +4155,7 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
             },
         )
         .child(explorer_navigation_button(
+            &this.folder_tooltips,
             if path.is_some() {
                 "all-scanned-files"
             } else {
