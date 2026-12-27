@@ -24,6 +24,15 @@ class ExplorerTarget(unittest.TestCase):
         folder = row("Atlas", 245, 280)
         self.assertEqual(PICK([breadcrumb, file_path, folder_kind, folder], "Atlas"), folder)
 
+    def test_scroll_fixture_requires_exact_stable_folder_row(self):
+        folder = row("Overflow", 245, 280)
+        kind = row("Folder", 430, 280)
+        root_file = row("South.txt", 245, 310)
+        self.assertEqual(PICK([folder, kind, root_file], "Overflow"), folder)
+        self.assertIsNone(PICK([row("OverfIow", 245, 280), kind, root_file], "Overflow"))
+        self.assertIsNone(PICK([row("Overflow", 245, 65), kind], "Overflow"))
+        self.assertIsNone(PICK([folder, row("Document", 430, 280)], "Overflow"))
+
     def test_responsive_header_witness_requires_aligned_columns(self):
         header = SMOKE["indexed_category_header"]
         stray = row("Category", 540, 105)

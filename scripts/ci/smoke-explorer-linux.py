@@ -394,7 +394,9 @@ def check_page_scroll(window, image):
     click(window, wait_for(window, image, "Files", region=sidebar))
     heading = wait_for(window, image, "Files", region=title)
     click(window, wait_for(window, image, "Folders"))
-    click(window, wait_for(window, image, "ScrollFixture"))
+    # Keep the synthetic folder name short enough for compact mono-font OCR.
+    # Require its exact folder row and the root witness before selecting it.
+    click(window, wait_indexed_folder(window, image, "Overflow", content="South.txt"))
     wait_for(window, image, "Anchor.txt")
     column = wait_indexed_header(window, image)
 
@@ -705,7 +707,7 @@ def main():
             (root / "Atlas/Beacon.txt").write_bytes(b"b" * (1024 * 1024))
         # Test wheel motion in its own directly indexed folder so this never
         # depends on whether the root view includes descendants.
-        overflow = root / "ScrollFixture"
+        overflow = root / "Overflow"
         overflow.mkdir()
         (overflow / "Anchor.txt").write_bytes(b"a" * 256)
         for i in range(72):
