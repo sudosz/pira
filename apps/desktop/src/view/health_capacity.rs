@@ -29,8 +29,8 @@ pub(super) fn space_summary(sample: &Capacity, p: Palette) -> Div {
                     ),
                     p.text,
                 )
-                .font_weight(FontWeight::SEMIBOLD)
                 .font(typography::mono())
+                .font_weight(FontWeight::SEMIBOLD)
                 .font_features(typography::tabular()),
             )
             .child(label(

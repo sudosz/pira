@@ -175,8 +175,8 @@ fn metric_value(id: usize, name: &'static str, value: String, p: Palette) -> imp
         .child(label(name, p.muted))
         .child(
             div()
-                .font_weight(FontWeight::SEMIBOLD)
                 .font(typography::mono())
+                .font_weight(FontWeight::SEMIBOLD)
                 .font_features(typography::tabular())
                 .text_size(px(24.))
                 .line_height(px(32.))

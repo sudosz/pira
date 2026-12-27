@@ -40,6 +40,7 @@ mod smart_panel;
 mod snapshot_browser;
 mod start_routes;
 mod storage_purpose;
+pub(crate) mod tooltip_group;
 pub(crate) mod transfer_window;
 #[cfg(windows)]
 pub(crate) mod windows_health;
@@ -315,8 +316,8 @@ fn metric(name: &str, value: String, detail: String, p: Palette) -> Div {
             div()
                 .text_size(px(32.))
                 .line_height(px(38.))
-                .font_weight(FontWeight::SEMIBOLD)
                 .font(typography::mono())
+                .font_weight(FontWeight::SEMIBOLD)
                 .font_features(typography::tabular())
                 .child(value),
         )
@@ -350,7 +351,9 @@ impl Render for FullPathTip {
             .bg(rgb(palette.side))
             .child(
                 label(self.value.clone(), palette.text)
-                    .font(typography::mono())
+                    .when(self.value.contains('\u{2066}'), |text| {
+                        text.font(typography::mono())
+                    })
                     .whitespace_normal(),
             )
     }
@@ -3985,6 +3988,7 @@ fn step_file_history(
 }
 
 fn explorer_navigation_button(
+    group: &tooltip_group::TooltipGroup,
     id: &'static str,
     text: &'static str,
     enabled: bool,
@@ -4004,41 +4008,58 @@ fn explorer_navigation_button(
         .border_color(transparent_black())
         .child(label(text, p.text));
     if enabled {
-        button
-            .role(gpui::Role::Button)
-            .aria_label(text)
-            .tab_index(0)
-            .focus_visible(move |s| s.border_color(rgb(p.focus)))
-            .hover(move |s| s.bg(rgb(p.active)))
-            .cursor_pointer()
-            .on_click(cx.listener(handler))
+        let detail = match id {
+            "files-folder-back" => "Previous folder",
+            "files-folder-forward" => "Next folder",
+            "files-folder-up" => "Parent folder",
+            "files-folder-root" => "Scanned root folder",
+            _ => text,
+        };
+        group.tip(
+            button
+                .role(gpui::Role::Button)
+                .aria_label(text)
+                .aria_description(detail)
+                .tab_index(0)
+                .focus_visible(move |s| s.border_color(rgb(p.focus)))
+                .hover(move |s| s.bg(rgb(p.active)))
+                .cursor_pointer()
+                .on_click(cx.listener(handler)),
+            detail,
+            p,
+        )
     } else {
         button.opacity(0.46)
     }
 }
 
-fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> Div {
-    div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap_1()
-        .child(explorer_navigation_button(
-            "files-folder-back",
-            "Back",
-            this.folder_trail.can_step(FolderStep::Back),
-            p,
-            |this, _, window, cx| step_file_history(this, FolderStep::Back, window, cx),
-            cx,
-        ))
-        .child(explorer_navigation_button(
-            "files-folder-forward",
-            "Forward",
-            this.folder_trail.can_step(FolderStep::Forward),
-            p,
-            |this, _, window, cx| step_file_history(this, FolderStep::Forward, window, cx),
-            cx,
-        ))
+fn folder_toolbar(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> gpui::Stateful<Div> {
+    this.folder_tooltips.track(
+        div()
+            .id("files-navigation-hint-group")
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .child(explorer_navigation_button(
+                &this.folder_tooltips,
+                "files-folder-back",
+                "Back",
+                this.folder_trail.can_step(FolderStep::Back),
+                p,
+                |this, _, window, cx| step_file_history(this, FolderStep::Back, window, cx),
+                cx,
+            ))
+            .child(explorer_navigation_button(
+                &this.folder_tooltips,
+                "files-folder-forward",
+                "Forward",
+                this.folder_trail.can_step(FolderStep::Forward),
+                p,
+                |this, _, window, cx| step_file_history(this, FolderStep::Forward, window, cx),
+                cx,
+            )),
+    )
 }
 
 fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Workspace>) -> Div {
@@ -4049,6 +4070,7 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
     let current = typography::path_label(&current);
     let toolbar = folder_toolbar(this, p, cx)
         .child(explorer_navigation_button(
+            &this.folder_tooltips,
             "files-folder-up",
             "↑ Up",
             path.and_then(Path::parent).is_some(),
@@ -4097,6 +4119,7 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
             path.is_some_and(|path| !path.as_os_str().is_empty()),
             |bar| {
                 bar.child(explorer_navigation_button(
+                    &this.folder_tooltips,
                     "files-folder-root",
                     "Root",
                     true,
@@ -4535,8 +4558,8 @@ fn compare_summary(
                     .child(
                         div()
                             .text_size(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD)
                             .font(typography::mono())
+                            .font_weight(FontWeight::SEMIBOLD)
                             .font_features(typography::tabular())
                             .child(stats.paths.to_string()),
                     )
@@ -5243,13 +5266,20 @@ impl Render for Workspace {
                         },
                     )
                     .child(
-                        div()
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap_1()
-                            .child(quick_start::help_button(p, cx))
-                            .child(navigation_palette::header_button(p, cx)),
+                        self.header_tooltips.track(
+                            div()
+                                .id("header-hint-group")
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap_1()
+                                .child(quick_start::help_button(&self.header_tooltips, p, cx))
+                                .child(navigation_palette::header_button(
+                                    &self.header_tooltips,
+                                    p,
+                                    cx,
+                                )),
+                        ),
                     ),
             )
             .when(

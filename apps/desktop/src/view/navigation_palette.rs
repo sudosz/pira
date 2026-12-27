@@ -10,13 +10,17 @@ use gpui::{
 
 const VISIBLE: usize = 5;
 
-pub(super) fn header_button(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
+pub(super) fn header_button(
+    group: &super::tooltip_group::TooltipGroup,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
     let (keys, accessible_name) = if cfg!(target_os = "macos") {
         ("⌘K", "Open command palette (⌘K)")
     } else {
         ("Ctrl+K", "Open command palette (Ctrl+K)")
     };
-    div()
+    let button = div()
         .id("open-navigation-palette")
         .role(Role::Button)
         .aria_label(accessible_name)
@@ -37,7 +41,9 @@ pub(super) fn header_button(p: Palette, cx: &Context<Workspace>) -> impl IntoEle
         .hover(move |el| el.bg(rgb(p.active)).text_color(rgb(p.text)))
         .cursor_pointer()
         .on_click(cx.listener(|this, _, window, cx| toggle(this, window, cx)))
-        .child(keys)
+        .aria_description("Find and open any workspace section.")
+        .child(keys);
+    group.tip(button, accessible_name, p)
 }
 
 pub(crate) struct NavigationPalette {

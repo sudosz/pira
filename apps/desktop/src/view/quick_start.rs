@@ -209,8 +209,12 @@ fn control(
         .child(title)
 }
 
-pub(super) fn help_button(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
-    div()
+pub(super) fn help_button(
+    group: &super::tooltip_group::TooltipGroup,
+    p: Palette,
+    cx: &Context<Workspace>,
+) -> impl IntoElement {
+    let button = div()
         .id("workspace-help")
         .role(Role::Button)
         .aria_label("Open offline help (F1)")
@@ -228,7 +232,9 @@ pub(super) fn help_button(p: Palette, cx: &Context<Workspace>) -> impl IntoEleme
         .px_2()
         .cursor_pointer()
         .on_click(cx.listener(|this, _, window, cx| open(this, View::Guide, window, cx)))
-        .child("Help")
+        .aria_description("Open the offline guide without scanning files.")
+        .child("Help");
+    group.tip(button, "Open help (F1)", p)
 }
 
 pub(super) fn welcome(p: Palette, cx: &Context<Workspace>) -> impl IntoElement {

@@ -1,5 +1,5 @@
 //! Compact, keyboard-operable appearance controls for the workspace sidebar.
-use super::{FullPathTip, Palette, caption, label};
+use super::{Palette, caption, label};
 use crate::{appearance::ThemeMode, workspace::Workspace};
 use gpui::{
     Context, Div, FontWeight, KeyDownEvent, LineCap, LineJoin, PathBuilder, PathStyle, Role,
@@ -105,103 +105,98 @@ const MODES: [(ThemeMode, Icon, &str, &str); 3] = [
 ];
 
 fn theme_picker(this: &Workspace, p: Palette, cx: &Context<Workspace>) -> impl IntoElement {
-    let mut group = div()
-        .id("appearance-picker")
-        .role(Role::RadioGroup)
-        .aria_label("Appearance")
-        .aria_description("Use the left and right arrows to choose a theme.")
-        .flex()
-        .gap_1()
-        .p(px(3.))
-        .border_1()
-        .border_color(rgb(p.border))
-        .bg(rgb(p.bg))
-        .rounded(px(9.));
+    let mut group = this.appearance_tooltips.track(
+        div()
+            .id("appearance-picker")
+            .role(Role::RadioGroup)
+            .aria_label("Appearance")
+            .aria_description("Use the left and right arrows to choose a theme.")
+            .flex()
+            .gap_1()
+            .p(px(3.))
+            .border_1()
+            .border_color(rgb(p.border))
+            .bg(rgb(p.bg))
+            .rounded(px(9.)),
+    );
     for (i, (mode, glyph, title, help)) in MODES.into_iter().enumerate() {
         let active = this.theme_mode == mode;
         let ink = if active { p.text } else { p.muted };
-        group = group.child(
-            div()
-                .id(("appearance-mode", i))
-                .role(Role::RadioButton)
-                .aria_label(help)
-                .aria_toggled(if active {
-                    Toggled::True
-                } else {
-                    Toggled::False
-                })
-                .tab_index(0)
-                .relative()
-                .flex()
-                .flex_1()
-                .min_w_0()
-                .h(px(43.))
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(3.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(transparent_black())
-                .when(active, |cell| cell.bg(rgb(p.active)))
-                .hover(move |style| style.bg(rgb(p.active)))
-                .focus_visible(move |style| style.border_color(rgb(p.focus)))
-                .cursor_pointer()
-                .child(icon(glyph, ink))
-                .child(
-                    label(title, ink)
-                        .text_size(px(10.5))
-                        .line_height(px(13.))
-                        .font_weight(if active {
-                            FontWeight::SEMIBOLD
-                        } else {
-                            FontWeight::NORMAL
-                        }),
+        let button = div()
+            .id(("appearance-mode", i))
+            .role(Role::RadioButton)
+            .aria_label(help)
+            .aria_description("Choose this appearance.")
+            .aria_toggled(if active {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .tab_index(0)
+            .relative()
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .h(px(43.))
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(3.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(transparent_black())
+            .when(active, |cell| cell.bg(rgb(p.active)))
+            .hover(move |style| style.bg(rgb(p.active)))
+            .focus_visible(move |style| style.border_color(rgb(p.focus)))
+            .cursor_pointer()
+            .child(icon(glyph, ink))
+            .child(
+                label(title, ink)
+                    .text_size(px(10.5))
+                    .line_height(px(13.))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    }),
+            )
+            .when(active, |cell| {
+                cell.child(
+                    div()
+                        .absolute()
+                        .top(px(5.))
+                        .right(px(5.))
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(rgb(p.text)),
                 )
-                .when(active, |cell| {
-                    cell.child(
-                        div()
-                            .absolute()
-                            .top(px(5.))
-                            .right(px(5.))
-                            .size(px(4.))
-                            .rounded_full()
-                            .bg(rgb(p.text)),
-                    )
-                })
-                .tooltip(move |_, cx| {
-                    cx.new(|_| FullPathTip {
-                        value: help.into(),
-                        palette: p,
-                    })
-                    .into()
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.set_theme_mode(mode, window, cx);
-                }))
-                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-                    let count = MODES.len();
-                    if event.keystroke.modifiers.number_of_modifiers() != 0 {
-                        return;
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.set_theme_mode(mode, window, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                let count = MODES.len();
+                if event.keystroke.modifiers.number_of_modifiers() != 0 {
+                    return;
+                }
+                let next = match event.keystroke.key.as_str() {
+                    "left" => (i + count - 1) % count,
+                    "right" => (i + 1) % count,
+                    _ => return,
+                };
+                // The buttons are consecutive tab stops inside this row.
+                // Move to the actual selected radio, including on wrap.
+                for _ in 0..i.abs_diff(next) {
+                    if next > i {
+                        window.focus_next(cx);
+                    } else {
+                        window.focus_prev(cx);
                     }
-                    let next = match event.keystroke.key.as_str() {
-                        "left" => (i + count - 1) % count,
-                        "right" => (i + 1) % count,
-                        _ => return,
-                    };
-                    // The buttons are consecutive tab stops inside this row.
-                    // Move to the actual selected radio, including on wrap.
-                    for _ in 0..i.abs_diff(next) {
-                        if next > i {
-                            window.focus_next(cx);
-                        } else {
-                            window.focus_prev(cx);
-                        }
-                    }
-                    this.set_theme_mode(MODES[next].0, window, cx);
-                    cx.stop_propagation();
-                })),
-        );
+                }
+                this.set_theme_mode(MODES[next].0, window, cx);
+                cx.stop_propagation();
+            }));
+        group = group.child(this.appearance_tooltips.tip(button, help, p));
     }
     group
 }
