@@ -203,7 +203,7 @@ jobs:
         run: |
           cargo build --release --locked -p pira-cli -p pira-desktop
           if ($LASTEXITCODE -ne 0) { throw "Windows release build failed" }
-          ./scripts/ci/windows-portable.ps1 -Mode Pack -Profile release -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-portable') -Commit $env:GITHUB_SHA
+          ./scripts/ci/windows-portable.ps1 -Mode Pack -BuildProfile release -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-windows-portable') -Commit $env:GITHUB_SHA
       - name: Upload unsigned Windows package rehearsal
         id: windows_upload
         if: runner.os == 'Windows' && inputs.stage_windows_portable && steps.windows_package.outcome == 'success'

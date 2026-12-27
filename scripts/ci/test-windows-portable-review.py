@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 import runpy
 import struct
@@ -114,6 +115,28 @@ class Review(unittest.TestCase):
     def test_valid_archive_and_crlf_or_lf(self):
         self.review(self.fixture())
         self.review(self.repin(crlf=False))
+
+    def test_build_profile_and_desktop_fixture_variables_are_distinct(self):
+        # PowerShell variable names are case-insensitive, including validated
+        # parameters and later assignments. A path must not overwrite a profile.
+        packer = SCRIPT.with_name("windows-portable.ps1").read_text(encoding="utf-8")
+        parameter = re.search(
+            r"\[ValidateSet\('debug', 'release'\)\]\[string\] \$([A-Za-z]+)", packer
+        )
+        fixture = re.search(
+            r"\$([A-Za-z]+) = \(New-Item -ItemType Directory -Path \(Join-Path \$work 'synthetic desktop profile'\)\).FullName",
+            packer,
+        )
+        self.assertIsNotNone(parameter)
+        self.assertIsNotNone(fixture)
+        profile_name, fixture_name = parameter[1], fixture[1]
+        self.assertNotEqual(profile_name.casefold(), fixture_name.casefold())
+        self.assertNotEqual(profile_name.casefold(), "profile")  # automatic $PROFILE
+        self.assertIn(f"'-Fixture',${fixture_name}", packer)
+        self.assertIn(f"${profile_name} -ceq 'release'", packer)
+        for workflow in ("alpha-windows.yml", "platform.yml"):
+            content = (SCRIPT.parents[2] / ".github" / "workflows" / workflow).read_text(encoding="utf-8")
+            self.assertIn(f"-{profile_name} release", content)
 
     def test_optimized_profile_and_reject_wrong_profile(self):
         pin = self.fixture(profile="release")
