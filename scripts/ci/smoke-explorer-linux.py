@@ -90,10 +90,15 @@ def find_filename(rows, word, *, region=None):
     return None
 
 
+def is_scroll_fixture_name(text):
+    # Exact short synthetic names avoid ambiguous l/t ligatures in OCR.
+    return re.fullmatch(r"item(?:[0-6][0-9]|7[01])txt", normalize(text)) is not None
+
+
 def scroll_anchor_candidate(rows):
     """Find the fixture's actual size cell, not a generic OCR near-match."""
     if find(rows, "anchortxt") or not any(
-        normalize(row["text"] or "").startswith("scrollrow") for row in rows
+        is_scroll_fixture_name(row["text"] or "") for row in rows
     ):
         return None
     category = indexed_category_header(rows)
@@ -140,6 +145,10 @@ def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     while time.monotonic() < expire:
         rows = words(window, image)
         item = find_filename(rows, word, region=region)
+        if not item and is_scroll_fixture_name(word):
+            # OCR must read the exact same filename in the current frame.
+            # Dense segmentation is a second reading, not a fuzzy match.
+            item = find_filename(image_words(image, psm=6), word, region=region)
         if item and (not absent or not find_filename(rows, absent)):
             return item
         frames += 1
@@ -368,7 +377,7 @@ def check_rail_grab(window, image):
         for _ in range(8):
             rows = words(window, image)
             if not find(rows, "anchortxt") and any(
-                normalize(row["text"] or "").startswith("scrollrow") for row in rows
+                is_scroll_fixture_name(row["text"] or "") for row in rows
             ):
                 break
         else:
@@ -450,7 +459,7 @@ def check_page_scroll(window, image):
     first = wait_for(window, image, "Anchor.txt")
     visible = words(window, image)
     second = next((row for row in visible if
-                   normalize(row["text"] or "").startswith("scrollrow")
+                   is_scroll_fixture_name(row["text"] or "")
                    and 0 < int(row["top"]) - int(first["top"]) < 100), None)
     if not second:
         raise RuntimeError("Expected a second visible file for multi-selection")
@@ -504,7 +513,7 @@ def check_page_scroll(window, image):
     for _ in range(10):
         observed = words(window, image)
         if not find(observed, "anchortxt") and any(
-            normalize(row["text"] or "").startswith("scrollrow") for row in observed
+            is_scroll_fixture_name(row["text"] or "") for row in observed
         ):
             check_fixed_header(observed)
             break
@@ -526,7 +535,7 @@ def check_page_scroll(window, image):
     rows = words(window, image)
     check_fixed_header(rows)
     if find(rows, "anchortxt") or not any(
-        normalize(row["text"] or "").startswith("scrollrow") for row in rows
+        is_scroll_fixture_name(row["text"] or "") for row in rows
     ):
         raise RuntimeError("The rows inside the Files viewport did not scroll down")
     run("xdotool", "click", "--repeat", "20", "4")
@@ -747,7 +756,7 @@ def main():
         overflow.mkdir()
         (overflow / "Anchor.txt").write_bytes(b"a" * 256)
         for i in range(72):
-            (overflow / f"ScrollRow{i:02d}.txt").write_bytes(b"s" * (128 + i))
+            (overflow / f"Item{i:02d}.txt").write_bytes(b"s" * (128 + i))
         before = fixture_digest(root)
         env = {
             **os.environ,

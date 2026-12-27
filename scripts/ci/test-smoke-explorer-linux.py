@@ -92,11 +92,20 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(find([row("unselected", 50, 25), row("0selected", 50, 26)],
                                "selected"))
 
+    def test_scroll_fixture_name_requires_exact_known_filename(self):
+        check = SMOKE["is_scroll_fixture_name"]
+        self.assertTrue(check("Item71.txt"))
+        self.assertTrue(check("Item00.txt"))
+        self.assertFalse(check("Item72.txt"))
+        self.assertFalse(check("ltem71.txt"))
+        self.assertFalse(check("Item71.zip"))
+        self.assertFalse(check("Item71.txt.bak"))
+
     def test_scroll_anchor_recovery_needs_visible_exact_matching_row(self):
         recover = SMOKE["recover_scroll_anchor"]
         rows = [row("Category", 399, 234), row("LOGICAL", 580, 224),
                 row("MODIFIED", 659, 234), row("Document", 399, 280),
-                row("256B", 606, 279), row("ScrollRow71.txt", 236, 317)]
+                row("256B", 606, 279), row("Item71.txt", 236, 317)]
         anchor = row("Anchor.txt", 236, 279)
         self.assertEqual(recover(rows, [anchor]), anchor)
         self.assertIsNone(recover(rows, [row("Anchor.txt", 236, 80)]))
@@ -113,7 +122,7 @@ class ExplorerTarget(unittest.TestCase):
         unit = dict(row("B", 665, 274), width="7", height="28")
         rows = [row("CATEGORY", 495, 237), row("LOGICAL...", 589, 237),
                 row("MODIFIED", 687, 237), row("Document", 489, 283),
-                number, row("ScrollRow71.txt", 236, 317)]
+                number, row("Item71.txt", 236, 317)]
         anchor = row("Anchor.txt", 236, 282)
         self.assertEqual(recover(rows + [unit], [anchor]), anchor)
         self.assertIsNone(recover(rows, [anchor]))
