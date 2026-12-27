@@ -18,14 +18,14 @@ pub fn load(cx: &App) -> bool {
     // Register discrete faces so GPUI backends that match faces without
     // variable axes can render actual weight differences.
     let result = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Bold.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/GeistMono-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/JetBrainsMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-SemiBold.ttf")),
@@ -43,7 +43,7 @@ pub fn ui(loaded: bool) -> Font {
     if !loaded {
         return font(".SystemUIFont");
     }
-    let mut font = font("IBM Plex Sans");
+    let mut font = font("Inter");
     font.fallbacks = Some(FALLBACKS.clone());
     font
 }
@@ -52,7 +52,7 @@ pub fn mono() -> Font {
     if !LOADED.load(Ordering::Relaxed) {
         return font(".SystemUIFont");
     }
-    let mut font = font("Geist Mono");
+    let mut font = font("JetBrains Mono");
     font.fallbacks = Some(FALLBACKS.clone());
     font
 }

@@ -1,31 +1,32 @@
 # Bundled typefaces
 
-Unmodified static TTF faces provide Regular (400), Medium (500), SemiBold (600),
-and Bold (700) for native GPUI backends. Each family remains under its included
-SIL Open Font License (OFL 1.1).
+These unmodified static TTF faces provide Regular (400), Medium (500), SemiBold
+(600), and Bold (700) on backends that match discrete faces, including GPUI’s
+Linux renderer. Each family remains under the accompanying SIL Open Font License.
 
-- [IBM Plex Sans](https://github.com/IBM/plex/tree/8b06138d4db20ddf4436d25717e9e6fe0be7ed7f/packages/plex-sans/fonts/complete/ttf)
-  from official pinned commit `8b06138d4db20ddf4436d25717e9e6fe0be7ed7f`,
-  primary UI family.
-- [Geist Mono v1.10.0](https://github.com/vercel/geist-font/releases/tag/v1.10.0),
-  from `geist-font/GeistMono/ttf/` in the official release zip
-  (SHA-256 `d1d0044f445342e257e83689207d38c0ebb027906b37f353d31ffb773af13232`),
-  numeric values and paths.
+- [Inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1), from
+  `extras/ttf/` in the official `Inter-4.1.zip` archive
+  (SHA-256 `9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e`).
+- [JetBrains Mono v2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304), from
+  `fonts/ttf/` in the official `JetBrainsMono-2.304.zip` archive
+  (SHA-256 `6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf`), for numeric values and paths.
 - [Vazirmatn v33.003](https://github.com/rastikerdar/vazirmatn/tree/v33.003/fonts/ttf),
-  full static faces as Persian fallback in both families. GPUI’s Linux text
-  system requires a Latin `m` glyph before adding the family to the preferred
-  fallback chain.
+  the full static faces, used as the Persian fallback. Use the full family
+  rather than the Non-Latin variant: GPUI’s Linux text system requires fallback
+  faces to have a Latin `m` glyph before putting the family in its preferred
+  fallback chain. Inter remains the primary UI family; JetBrains Mono also uses
+  this fallback.
 
 SHA-256:
 
-- `GeistMono-Bold.ttf`: `0381234671fc047617773f1f26e6543cf39bf87045dccd6a91c7782251305b1b`
-- `GeistMono-Medium.ttf`: `dabddae108229b0e8e7602d27039bd86dd44ac051f920d76d71143399562e3b0`
-- `GeistMono-Regular.ttf`: `73abdbd4a4ec5fbe687fe01a6dd4e6113d8586cf70fa8b1649c954241db5a880`
-- `GeistMono-SemiBold.ttf`: `f061eca506048a12d272697e1f0d8e30a249d0b79a5f444ac542c8a69d4ca885`
-- `IBMPlexSans-Bold.ttf`: `22f59d358e8b9b9fb38ac6ee26a7ea7263ffa1c89a9056c101acff5add91f5d6`
-- `IBMPlexSans-Medium.ttf`: `a494d5a69fa094f7071a9ffbc98e86c85337d1a29f3fc1ff7c2e1c46161ddf27`
-- `IBMPlexSans-Regular.ttf`: `b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6`
-- `IBMPlexSans-SemiBold.ttf`: `c51119b25f4a296da2b66edf3201b9aa1735091ed7efc1fca0313346f3851a4d`
+- `Inter-Bold.ttf`: `288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f`
+- `Inter-Medium.ttf`: `97ad806f526e41546d46365bb3a393145f75b7b1568913db74549ad8b8dba872`
+- `Inter-Regular.ttf`: `40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82`
+- `Inter-SemiBold.ttf`: `78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3`
+- `JetBrainsMono-Bold.ttf`: `5590990c82e097397517f275f430af4546e1c45cff408bde4255dad142479dcb`
+- `JetBrainsMono-Medium.ttf`: `31c92d01a8a08528b718a43addf0ad3df0af2ca4b7b3290a452f70f358e14d3d`
+- `JetBrainsMono-Regular.ttf`: `a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f`
+- `JetBrainsMono-SemiBold.ttf`: `1b3bfa1ed5665a4ce3f9feb68d2d4e40e70bf8b4b7d9a3edd418f321b4e166a0`
 - `Vazirmatn-Bold.ttf`: `f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723`
 - `Vazirmatn-Medium.ttf`: `b986623e4ddef10755e04be39f8ea7bcb1dc08bfe8dd0aa6af395736f256ad4a`
 - `Vazirmatn-Regular.ttf`: `b69fd4c680b8f3f225feabcc655a2c585d97627b8f5f5c0f9985e894069f3a56`

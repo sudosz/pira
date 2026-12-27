@@ -44,8 +44,8 @@ its next step opens the usual folder picker only when explicitly chosen.
 Prefer plain-language introductions to logical sizes, then present the
 technical distinction and never imply that a suggestion establishes safety.
 
-**Typography and feedback.** Use bundled IBM Plex Sans for interface labels,
-Geist Mono for data and paths, and Vazirmatn for Persian fallback. Preserve
+**Typography and feedback.** Use bundled Inter for interface labels,
+JetBrains Mono for data and paths, and Vazirmatn for Persian fallback. Preserve
 original paths for all operations and clipboard text, isolate mixed-direction
 labels, and keep conventional extensions visible when truncating long or
 mixed-script names. The visual label is never an input to a file operation.
