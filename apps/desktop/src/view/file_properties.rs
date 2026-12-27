@@ -386,6 +386,8 @@ fn named_path(path: &Path, p: Palette) -> impl IntoElement {
     let tip = full.clone();
     super::path_text(path, false, p)
         .id("inspected-path")
+        .role(gpui::Role::Group)
+        .aria_label(full)
         .min_w_0()
         .flex_1()
         .tooltip(move |_, cx| {

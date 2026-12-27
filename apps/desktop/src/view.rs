@@ -371,7 +371,6 @@ fn path_text(path: &Path, folder: bool, p: Palette) -> Div {
         text.flex()
             .items_baseline()
             .overflow_hidden()
-            .aria_label(full)
             .child(div().min_w_0().flex_shrink_1().truncate().child(prefix))
             .child(div().flex_none().child(extension))
     } else {
