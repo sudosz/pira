@@ -37,3 +37,25 @@ button indicates an additional review or picker before the action itself.
 
 Adapted to Pira's native Rust/GPUI interface from the principles in
 [UX writing by Batuhan Karasakal](https://itsbatu.com/skills/ux-writing).
+
+**First run.** Show a single primary **Scan folder** action and a secondary
+**Try sample** action. The example is static and never scans automatically;
+its next step opens the usual folder picker only when explicitly chosen.
+Prefer plain-language introductions to logical sizes, then present the
+technical distinction and never imply that a suggestion establishes safety.
+
+**Typography and feedback.** Use bundled IBM Plex Sans for interface labels,
+Geist Mono for data and paths, and Vazirmatn for Persian fallback. Preserve
+original paths for all operations and clipboard text, isolate mixed-direction
+labels, and keep conventional extensions visible when truncating long or
+mixed-script names. The visual label is never an input to a file operation.
+A first toolbar tooltip waits 400 ms; sibling tooltips switch without
+restarting entry animation, then reset after a 220 ms exit grace period.
+Focus and accessible descriptions remain available without hover. Native
+motion uses a short bounded, critically damped easing, final hitboxes, and
+the existing reduced-motion preference. No repeating idle animations.
+
+Layout and motion principles informed by [Uxdamini skills](https://uxdamini-skills.pages.dev),
+[D3 motion](https://d3motion.pro/assets/skills/d3motion-pro/SKILL.md),
+and the selective Persian typography and wording checks in
+[Persian Writing](https://github.com/ali2000hos/persian-writing).

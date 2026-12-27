@@ -14,7 +14,7 @@ cd pira
 cargo run --locked -p pira-desktop
 ```
 
-Choose **Try sample** to explore without scanning your files, or **Scan a folder** and start with a small folder. If you already know which folder to scan, append `-- /path/to/folder` to the command. You can also use **Files**, **Health**, **Catalog**, and **Backups** without first scanning a folder. **Skip intro** hides the welcome card, not the sample. Open the offline guide any time with **Help** or **F1**.
+Choose **Try sample** to explore without scanning your files, or **Scan folder** and start with a small folder. If you already know which folder to scan, append `-- /path/to/folder` to the command. You can also use **Files**, **Health**, **Catalog**, and **Backups** without first scanning a folder. **Skip intro** hides the welcome card, not the sample. Open the offline guide any time with **Help** or **F1**.
 
 In indexed **Files**:
 

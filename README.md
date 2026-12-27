@@ -28,9 +28,9 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## Try the alpha
 
-Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have native build and CLI test evidence, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+Download [Pira v0.1.0-alpha.3](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.3), the immutable early-alpha release. Linux x86-64 packages, Windows x86-64 portable archives, and macOS Intel and Apple Silicon archives are available. All four target builds passed their scoped native checks; Linux still has the broadest desktop coverage. Verify the published SHA-256 and signed artifact manifest. Windows executables and macOS archives are not Authenticode-signed or notarized. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
 
-There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
+To build from source, start with **Ubuntu 24.04 x86-64** and a desktop session, Git, and Rustup. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
 git clone https://github.com/sudosz/pira.git
@@ -38,7 +38,7 @@ cd pira
 cargo run --locked -p pira-desktop
 ```
 
-The first build may download dependencies and compiles the desktop; it is not an installer. Choose **Try sample** to explore without scanning your files, or **Scan a folder** to inspect a location you choose. Follow live scan activity and real counts. Long-running operations report measured progress when a total is known and an activity indicator when it is not. Start with a small folder. Press **Ctrl+F** (**⌘F** on Mac) in Files to search the index, or **Ctrl+K** (**⌘K** on Mac) to jump to a section.
+The first build may download dependencies and compiles the desktop; it is not an installer. Choose **Try sample** to explore without scanning your files, or **Scan folder** to inspect a location you choose. Follow live scan activity and real counts. Long-running operations report measured progress when a total is known and an activity indicator when it is not. Start with a small folder. Press **Ctrl+F** (**⌘F** on Mac) in Files to search the index, or **Ctrl+K** (**⌘K** on Mac) to jump to a section.
 
 Prefer the command line? From the same checkout, run a read-only scan:
 
