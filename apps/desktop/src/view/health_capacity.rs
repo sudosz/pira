@@ -30,6 +30,7 @@ pub(super) fn space_summary(sample: &Capacity, p: Palette) -> Div {
                     p.text,
                 )
                 .font_weight(FontWeight::SEMIBOLD)
+                .font(typography::mono())
                 .font_features(typography::tabular()),
             )
             .child(label(
@@ -90,6 +91,7 @@ fn inode_summary(sample: &Capacity, p: Palette) -> Div {
             .id("inode-reading")
             .role(Role::Status)
             .aria_label(reading)
+            .font(typography::mono())
             .font_features(typography::tabular()),
     );
     if inodes.available == 0 {

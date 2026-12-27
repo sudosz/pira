@@ -316,6 +316,7 @@ fn metric(name: &str, value: String, detail: String, p: Palette) -> Div {
                 .text_size(px(32.))
                 .line_height(px(38.))
                 .font_weight(FontWeight::SEMIBOLD)
+                .font(typography::mono())
                 .font_features(typography::tabular())
                 .child(value),
         )
@@ -347,7 +348,11 @@ impl Render for FullPathTip {
             .border_color(rgb(palette.border))
             .rounded(px(7.))
             .bg(rgb(palette.side))
-            .child(label(self.value.clone(), palette.text).whitespace_normal())
+            .child(
+                label(self.value.clone(), palette.text)
+                    .font(typography::mono())
+                    .whitespace_normal(),
+            )
     }
 }
 
@@ -363,6 +368,7 @@ fn path_cell(path: &Path, p: Palette) -> impl IntoElement {
         .min_w_0()
         .text_size(px(14.))
         .line_height(px(21.))
+        .font(typography::mono())
         .font_weight(FontWeight::MEDIUM)
         .truncate()
         .tooltip(move |_, cx| {
@@ -420,6 +426,7 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
                 .gap_2()
                 .child(
                     label(name, p.text)
+                        .font(typography::mono())
                         .text_size(px(14.))
                         .font_weight(FontWeight::MEDIUM)
                         .flex_none()
@@ -429,6 +436,7 @@ fn explorer_name_cell(path: &Path, folder: bool, p: Palette) -> impl IntoElement
                 .when_some(parent, |cell, path| {
                     cell.child(
                         label(typography::path_label(path), p.dim)
+                            .font(typography::mono())
                             .flex_1()
                             .min_w_0()
                             .truncate(),
@@ -476,6 +484,7 @@ fn file_row_with_name_width(
                 .text_size(px(14.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_right()
+                .font(typography::mono())
                 .font_features(typography::tabular())
                 .child(human_bytes(bytes)),
         )
@@ -595,6 +604,7 @@ fn indexed_modified_cell(
         .min_w_0()
         .text_size(px(12.))
         .text_color(rgb(p.muted))
+        .font(typography::mono())
         .font_features(typography::tabular())
         .tooltip(move |_, cx| {
             cx.new(|_| FullPathTip {
@@ -4076,7 +4086,12 @@ fn folder_browser(this: &Workspace, scan: &Scan, p: Palette, cx: &Context<Worksp
                     }
                 })
                 .child(sidebar_icon::icon(Page::Files, p.muted))
-                .child(label(current, p.text).min_w_0().truncate()),
+                .child(
+                    label(current, p.text)
+                        .font(typography::mono())
+                        .min_w_0()
+                        .truncate(),
+                ),
         )
         .when(
             path.is_some_and(|path| !path.as_os_str().is_empty()),
@@ -4424,6 +4439,7 @@ fn compare_row(index: usize, row: &pira_core::compare::Entry, p: Palette) -> gpu
                 .w(px(156.))
                 .flex_none()
                 .text_right()
+                .font(typography::mono())
                 .font_features(typography::tabular())
                 .child(label(sizes, p.dim)),
         )
@@ -4520,6 +4536,7 @@ fn compare_summary(
                         div()
                             .text_size(px(21.))
                             .font_weight(FontWeight::SEMIBOLD)
+                            .font(typography::mono())
                             .font_features(typography::tabular())
                             .child(stats.paths.to_string()),
                     )

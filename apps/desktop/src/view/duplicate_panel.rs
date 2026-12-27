@@ -519,6 +519,7 @@ fn active_group(
                 .child(
                     label(group.hash.clone(), p.muted)
                         .text_size(px(11.))
+                        .font(typography::mono())
                         .font_features(typography::tabular()),
                 ),
         );

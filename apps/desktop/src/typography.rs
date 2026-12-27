@@ -1,8 +1,13 @@
 use gpui::{App, Font, FontFallbacks, FontFeatures, font};
 use std::{
     borrow::Cow,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
+
+static LOADED: AtomicBool = AtomicBool::new(false);
 
 static FALLBACKS: LazyLock<FontFallbacks> =
     LazyLock::new(|| FontFallbacks::from_fonts(vec!["Vazirmatn".into()]));
@@ -13,10 +18,14 @@ pub fn load(cx: &App) -> bool {
     // Register discrete faces so GPUI backends that match faces without
     // variable axes can render actual weight differences.
     let result = cx.text_system().add_fonts(vec![
-        Cow::Borrowed(include_bytes!("../fonts/Inter-Regular.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/Inter-Medium.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/Inter-SemiBold.ttf")),
-        Cow::Borrowed(include_bytes!("../fonts/Inter-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/IBMPlexSans-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Medium.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/GeistMono-SemiBold.ttf")),
+        Cow::Borrowed(include_bytes!("../fonts/GeistMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-Medium.ttf")),
         Cow::Borrowed(include_bytes!("../fonts/Vazirmatn-SemiBold.ttf")),
@@ -26,6 +35,7 @@ pub fn load(cx: &App) -> bool {
         eprintln!("Pira: could not load bundled fonts: {error}");
         return false;
     }
+    LOADED.store(true, Ordering::Relaxed);
     true
 }
 
@@ -33,7 +43,16 @@ pub fn ui(loaded: bool) -> Font {
     if !loaded {
         return font(".SystemUIFont");
     }
-    let mut font = font("Inter");
+    let mut font = font("IBM Plex Sans");
+    font.fallbacks = Some(FALLBACKS.clone());
+    font
+}
+
+pub fn mono() -> Font {
+    if !LOADED.load(Ordering::Relaxed) {
+        return font(".SystemUIFont");
+    }
+    let mut font = font("Geist Mono");
     font.fallbacks = Some(FALLBACKS.clone());
     font
 }
@@ -69,6 +88,14 @@ mod tests {
         assert_eq!(
             path_label(Path::new("گزارش-2026 (final).zip")),
             "\u{2066}گزارش-2026 (final).zip\u{2069}"
+        );
+        assert_eq!(
+            path_label(Path::new("گزارش‌ها/Backup-۱۴۰۵ (v2).zip")),
+            "\u{2066}گزارش‌ها/Backup-۱۴۰۵ (v2).zip\u{2069}"
+        );
+        assert_eq!(
+            path_label(Path::new("چک‌لیست ۱۲۳.txt")),
+            "\u{2066}چک‌لیست ۱۲۳.txt\u{2069}"
         );
         assert_eq!(
             path_label(Path::new("test\u{202e}.zip")),

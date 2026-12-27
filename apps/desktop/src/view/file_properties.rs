@@ -368,6 +368,7 @@ fn fact(name: &'static str, value: impl Into<gpui::SharedString>, p: Palette) ->
             label(value, p.text)
                 .flex_1()
                 .min_w_0()
+                .font(typography::mono())
                 .font_features(typography::tabular()),
         )
 }
@@ -384,6 +385,7 @@ fn named_path(path: &Path, p: Palette) -> impl IntoElement {
     let full = typography::path_label(path);
     let tip = full.clone();
     label(full, p.text)
+        .font(typography::mono())
         .id("inspected-path")
         .truncate()
         .min_w_0()

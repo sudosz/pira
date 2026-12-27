@@ -215,7 +215,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                     .w(px(96.))
                     .flex_none()
                     .text_right()
-                    .font_features(typography::tabular())
+                    .font(typography::mono()).font_features(typography::tabular())
                     .child(label(size, p.text).font_weight(FontWeight::SEMIBOLD)),
             )
             .child(
@@ -223,7 +223,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                     .w(px(64.))
                     .flex_none()
                     .text_right()
-                    .font_features(typography::tabular())
+                    .font(typography::mono()).font_features(typography::tabular())
                     .child(label(share, p.muted)),
             );
         rows = if opens_files {
@@ -262,7 +262,7 @@ pub(super) fn render(this: &Workspace, p: Palette, compact: bool, cx: &Context<W
                 .justify_between()
                 .gap_3()
                 .child(div().min_w_0().flex_1().flex().flex_col().gap_1().child(title()).child(subtitle))
-                .child(div().flex_none().text_right().font_features(typography::tabular())
+                .child(div().flex_none().text_right().font(typography::mono()).font_features(typography::tabular())
                     .child(label(total, p.text).font_weight(FontWeight::SEMIBOLD).text_size(px(17.)).line_height(px(23.)))
                     .child(label("Indexed logical size", p.dim).text_size(px(11.)).line_height(px(14.)))),
         )

@@ -62,6 +62,7 @@ fn reading(name: &str, value: &str, p: Palette) -> Div {
                 .text_size(px(25.))
                 .line_height(px(31.))
                 .font_weight(FontWeight::SEMIBOLD)
+                .font(typography::mono())
                 .font_features(typography::tabular()),
         )
 }
