@@ -33,6 +33,20 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(PICK([row("Overflow", 245, 65), kind], "Overflow"))
         self.assertIsNone(PICK([folder, row("Document", 430, 280)], "Overflow"))
 
+    def test_split_filename_witness_is_exact_and_same_row(self):
+        find_filename = SMOKE["find_filename"]
+        first = dict(row("South.", 245, 310), width="40")
+        ext = dict(row("txt", 287, 311), width="25")
+        self.assertEqual(find_filename([first, ext], "South.txt")["text"], "South.txt")
+        self.assertIsNone(find_filename([first, dict(ext, top="340")], "South.txt"))
+        self.assertIsNone(find_filename([first, dict(ext, left="700")], "South.txt"))
+        self.assertIsNone(find_filename([first, dict(ext, text="zip")], "South.txt"))
+        self.assertIsNone(find_filename([dict(first, text="North."), ext], "South.txt"))
+        stable = [row("Overflow", 245, 280), row("Folder", 430, 280), first, ext]
+        with patch.dict(WAIT.__globals__, {"words": lambda *_: next(frames)}):
+            frames = iter([stable, stable])
+            self.assertEqual(WAIT("synthetic", None, "Overflow", content="South.txt"), stable[0])
+
     def test_responsive_header_witness_requires_aligned_columns(self):
         header = SMOKE["indexed_category_header"]
         stray = row("Category", 540, 105)

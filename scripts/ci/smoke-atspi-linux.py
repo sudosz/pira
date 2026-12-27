@@ -657,7 +657,12 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
                 wait(lambda: not dialog(), "closed Properties")
         click(wait(lambda: find("Cleanup", under=find("Workspace sections")), "Cleanup section"))
         wait(lambda: current("Cleanup"), "Cleanup active")
-        wait(lambda: find("Cleanup suggestions"), "read-only cleanup suggestions")
+        frame("cleanup-880")
+        heading = wait(lambda: find("Cleanup suggestions"), "accessible cleanup suggestions heading")
+        assert heading.get_role() == Atspi.Role.HEADING, "Cleanup suggestions heading is not semantic"
+        summary = wait(lambda: find("Copy cleanup summary without paths"), "read-only cleanup summary")
+        assert summary.get_role() == Atspi.Role.PUSH_BUTTON
+        assert "without file names or paths" in (summary.get_description() or ""), "Cleanup summary privacy hint missing"
         frame("cleanup-880")
         print("Native mixed paths: three exact filenames, full accessible Properties paths, raw clipboard bytes and 880/1160 screenshots. No mutation.")
         return

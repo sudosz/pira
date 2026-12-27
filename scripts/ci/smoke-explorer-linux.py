@@ -53,6 +53,43 @@ def find(rows, token, *, region=None):
 
 
 
+def find_filename(rows, word, *, region=None):
+    """Exact filename from one OCR word or two contiguous same-row words.
+
+    Tesseract can split the punctuation in small monospace filenames (e.g.
+    South. txt). Do not use fuzzy matching or join across different rows.
+    """
+    token = normalize(word)
+    if hit := find(rows, token, region=region):
+        return hit
+    if "." not in word or word.endswith("."):
+        return None
+    stem, ext = word.rsplit(".", 1)
+    stem, ext = normalize(stem), normalize(ext)
+    if not stem or not ext:
+        return None
+    for first in rows:
+        if region is not None and not region(first):
+            continue
+        raw = (first["text"] or "").strip()
+        if not raw.endswith(".") or normalize(raw) != stem:
+            continue
+        x, y = int(first["left"]), int(first["top"])
+        right = x + int(first["width"])
+        center = y + int(first["height"]) / 2
+        for second in rows:
+            if region is not None and not region(second):
+                continue
+            sx, sy = int(second["left"]), int(second["top"])
+            if (normalize(second["text"] or "") == ext and sx > x and
+                    -3 <= sx - right <= 12 and
+                    abs(sy + int(second["height"]) / 2 - center) <= 5):
+                # Preserve the first token as the click target but report the
+                # combined exact name to any caller using OCR text again.
+                return dict(first, text=raw + second["text"], width=str(sx + int(second["width"]) - x))
+    return None
+
+
 def scroll_anchor_candidate(rows):
     """Find the fixture's actual size cell, not a generic OCR near-match."""
     if find(rows, "anchortxt") or not any(
@@ -99,12 +136,11 @@ def recover_scroll_anchor(rows, dense):
 
 def wait_for(window, image, word, *, absent=None, scroll=False, region=None):
     expire = time.monotonic() + 18
-    token = normalize(word)
     frames = 0
     while time.monotonic() < expire:
         rows = words(window, image)
-        item = find(rows, token, region=region)
-        if item and (not absent or not find(rows, normalize(absent))):
+        item = find_filename(rows, word, region=region)
+        if item and (not absent or not find_filename(rows, absent)):
             return item
         frames += 1
         if scroll and frames % 3 == 0:
@@ -532,7 +568,7 @@ def wait_indexed_folder(window, image, word, *, content=None):
         pending = any(phrase in normalize(texts)
                       for phrase in ("updatingfileresults", "preparingresults", "nomatchingfiles"))
         row = indexed_folder_word(rows, word)
-        if row and not pending and (content is None or find(rows, normalize(content))):
+        if row and not pending and (content is None or find_filename(rows, content)):
             point = (int(row["left"]), int(row["top"]))
             if previous and all(abs(a - b) <= 3 for a, b in zip(previous, point, strict=True)):
                 return row

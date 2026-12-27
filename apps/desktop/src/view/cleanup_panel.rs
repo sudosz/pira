@@ -70,7 +70,7 @@ pub(super) fn suggestions(this: &Workspace, p: Palette, cx: &Context<Workspace>)
     let feedback = "Summary copied without paths.";
     let mut card = panel(p)
         .child(div().flex().flex_wrap().items_center().justify_between().gap_2()
-            .child(heading("Cleanup suggestions", p))
+            .child(heading("Cleanup suggestions", p).id("cleanup-suggestions-heading").role(Role::Heading).aria_label("Cleanup suggestions"))
             .child(chart_button("cleanup-copy-summary", p,
                 move |this, _, _, cx| {
                     if this.cancel.is_none()
