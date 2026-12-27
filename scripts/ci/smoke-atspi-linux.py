@@ -32,7 +32,7 @@ def fixture_state(folder):
 
 
 def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
-          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False, file_types=False, health_volume=False):
+          live_browse=False, live_browse_indexed=False, catalog=False, visual_audit=False, compare_summary=False, file_types=False, health_volume=False, mixed_typography=False):
     import gi
     gi.require_version("Atspi", "2.0")
     from gi.repository import Atspi, GLib
@@ -303,7 +303,8 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
 
         else:
             assert marker.is_file(), "Skip marker disappeared on relaunch"
-            assert not find("Try sample") and not find("Skip intro"), "Intro returned after Skip"
+            assert not find("Skip intro"), "Intro returned after Skip"
+            wait(lambda: find("Try sample"), "Sample remains available after Skip")
             click(wait(lambda: find(help_label), "Help after Skip"))
             wait(lambda: find("Using Pira"), "offline Help after Skip")
         return
@@ -590,6 +591,75 @@ def drive(pid, stage, quick=None, screenshots=None, cleanup=False,
         assert [json.loads(line) for line in (stage / "picks.jsonl").read_text().splitlines()] == [
             ["Select the folder to compare", "compare-second"]]
         print("Compare metadata summary: four exact counts and per-side bytes; unverified equal-size group; filter/toggle/clear and size-sort preserve original totals.")
+        return
+
+    if mixed_typography:
+        fixture = stage / "fixture"
+        names = ("گزارش‌ها/Backup-۱۴۰۵ (v2).zip", "چک‌لیست ۱۲۳.txt",
+                 "a-very-long-filename-with-repeated-report-sections-and-data.sqlite")
+        wait(lambda: find("Rescan"), "completed private mixed-name scan")
+        xid = wait(mapped_window, "private typography window")
+        sidebar = wait(lambda: find("Workspace sections"), "named sidebar")
+        click(wait(lambda: find("Files", under=sidebar), "Files section"))
+        wait(lambda: current("Files"), "Files active")
+
+        def bounds(node):
+            return node.get_component_iface().get_extents(Atspi.CoordType.SCREEN)
+
+        def row_for(name):
+            return find(f"Select \u2066{name}\u2069")
+
+        def property_action(name):
+            row = row_for(name)
+            if row is None:
+                return None
+            r = bounds(row)
+            for node in tree(app()):
+                if node.get_name() != "File properties" or node.get_role() != Atspi.Role.PUSH_BUTTON:
+                    continue
+                b = bounds(node)
+                if b.width > 0 and b.height > 0 and abs(b.y + b.height / 2 - r.y - r.height / 2) <= 6:
+                    return node
+            return None
+
+        def dialog():
+            return next((node for node in tree(app()) if node.get_role() == Atspi.Role.DIALOG
+                         and node.get_name() == "File properties"), None)
+
+        def frame(name):
+            subprocess.run(["import", "-window", xid, str(screenshots / (name + ".png"))],
+                           check=True, timeout=8)
+
+        clip = ["xclip", "-selection", "clipboard", "-target", "UTF8_STRING"]
+        for width, height in ((1160, 850), (880, 550)):
+            subprocess.run(["xdotool", "windowsize", "--sync", xid, str(width), str(height)],
+                           check=True, timeout=8)
+            for name in names:
+                row = wait(lambda: row_for(name), f"exact accessible path {name}")
+                r = bounds(row)
+                assert r.width > 0 and r.height > 0, f"{name} row is clipped"
+            frame(f"files-{width}")
+            for i, name in enumerate(names):
+                click(wait(lambda: property_action(name), f"properties for {name}"))
+                d = wait(dialog, f"properties dialog for {name}")
+                path = str(fixture / name)
+                wait(lambda: find(f"\u2066{path}\u2069", under=dialog()),
+                     "original full path accessible in Properties")
+                frame(f"properties-{width}-{i+1}")
+                subprocess.run(clip + ["-in", "-silent"], input=b"disposable canary", check=True,
+                               timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                click(wait(lambda: find("Copy path", under=d), "Copy exact path"))
+                def copied():
+                    result = subprocess.run(clip + ["-out"], capture_output=True, timeout=2)
+                    return result.returncode == 0 and result.stdout == os.fsencode(path)
+                wait(copied, "raw path clipboard (no display bidi marks or truncation)")
+                click(wait(lambda: find("Close", under=dialog()), "Close Properties"))
+                wait(lambda: not dialog(), "closed Properties")
+        click(wait(lambda: find("Cleanup", under=find("Workspace sections")), "Cleanup section"))
+        wait(lambda: current("Cleanup"), "Cleanup active")
+        wait(lambda: find("Cleanup suggestions"), "read-only cleanup suggestions")
+        frame("cleanup-880")
+        print("Native mixed paths: three exact filenames, full accessible Properties paths, raw clipboard bytes and 880/1160 screenshots. No mutation.")
         return
 
     if visual_audit:
@@ -1995,15 +2065,16 @@ def main():
     parser.add_argument("--health-volume", action="store_true")
     parser.add_argument("--catalog", action="store_true")
     parser.add_argument("--compare-summary", action="store_true")
+    parser.add_argument("--mixed-typography", action="store_true")
     parser.add_argument("--visual-audit", action="store_true", help="capture every available synthetic section in two layouts")
     parser.add_argument("--live-browse", action="store_true")
     parser.add_argument("--live-browse-indexed", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--screenshots", type=lambda x: Path(x).resolve())
     args = parser.parse_args()
-    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume)) > 1:
+    if sum((args.quick_start, args.cleanup, args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume, args.mixed_typography)) > 1:
         parser.error("Choose only one specialized smoke scenario")
-    if args.visual_audit and args.screenshots is None:
-        parser.error("--visual-audit requires an unused --screenshots directory")
+    if (args.visual_audit or args.mixed_typography) and args.screenshots is None:
+        parser.error("Visual scenarios require an unused --screenshots directory")
     if not args.inside:
         env = os.environ.copy()
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS",
@@ -2025,6 +2096,8 @@ def main():
             scenarios = ("--catalog",)
         elif args.compare_summary:
             scenarios = ("--compare-summary",)
+        elif args.mixed_typography:
+            scenarios = ("--mixed-typography",)
         elif args.visual_audit:
             scenarios = ("--visual-audit",)
         else:
@@ -2182,6 +2255,20 @@ def main():
         (fixture / "first-link").symlink_to("first.txt")
         (second / "second-link").symlink_to("same.txt")
         (fixture / "empty-first").mkdir()
+    elif args.mixed_typography:
+        import sqlite3
+        import zipfile
+        archive = fixture / "گزارش‌ها/Backup-۱۴۰۵ (v2).zip"
+        archive.parent.mkdir()
+        with zipfile.ZipFile(archive, "w") as z:
+            z.writestr("example.txt", "Synthetic example only")
+        (fixture / "چک‌لیست ۱۲۳.txt").write_text("نمونه آزمایشی\n", encoding="utf-8")
+        database = fixture / "a-very-long-filename-with-repeated-report-sections-and-data.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE example(n INTEGER)")
+        cached = archive.parent / "__pycache__/چک‌لیست ۱۲۳.pyc"
+        cached.parent.mkdir()
+        cached.write_bytes(b"synthetic review-only candidate")
     elif args.visual_audit:
         for name, size in (("Projects/notes.txt", 8192), ("Projects/گزارش.pdf", 262144),
                            ("Media/sample.mp4", 2 * 1024 * 1024), ("Media/photo.png", 32768),
@@ -2259,7 +2346,7 @@ def launch_and_drive(args, stage, prefs, fixture, expected, observed_atimes):
             proc = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT)
             try:
                 drive(proc.pid, stage, phase, args.screenshots, args.cleanup,
-                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume)
+                      args.live_browse, args.live_browse_indexed, args.catalog, args.visual_audit, args.compare_summary, args.file_types, args.health_volume, args.mixed_typography)
                 if any(path.stat().st_atime_ns != atime for path, atime in observed_atimes.items()):
                     die("Metadata-only operation opened synthetic file content")
                 if fixture_state(fixture) != expected:
