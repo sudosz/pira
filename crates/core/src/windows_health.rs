@@ -351,12 +351,23 @@ fn read_reliability_with(
 }
 
 #[cfg(windows)]
+const PROVIDER_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+#[cfg(windows)]
 fn run_query(query: &str, disk: Option<&DiskReference>) -> Result<Vec<u8>, StatusError> {
+    run_query_with_timeout(query, disk, PROVIDER_CAPTURE_TIMEOUT)
+}
+
+#[cfg(windows)]
+fn run_query_with_timeout(
+    query: &str,
+    disk: Option<&DiskReference>,
+    timeout: std::time::Duration,
+) -> Result<Vec<u8>, StatusError> {
     use std::{
         os::windows::process::CommandExt,
         path::{Component, PathBuf, Prefix},
         process::Command,
-        time::Duration,
     };
 
     // Read the machine-wide system root, not the environment or PATH.
@@ -402,14 +413,13 @@ fn run_query(query: &str, disk: Option<&DiskReference>) -> Result<Vec<u8>, Statu
         );
     }
 
-    let (output, code) = crate::smart::capture(&mut command, Duration::from_secs(8)).map_err(
-        |error| match error {
+    let (output, code) =
+        crate::smart::capture(&mut command, timeout).map_err(|error| match error {
             crate::smart::ProbeError::PermissionDenied => StatusError::PermissionDenied,
             crate::smart::ProbeError::ProviderUnavailable => StatusError::Unavailable,
             crate::smart::ProbeError::TimedOut => StatusError::TimedOut,
             _ => StatusError::ReadFailed,
-        },
-    )?;
+        })?;
     match code {
         0 => Ok(output),
         13 => Err(StatusError::PermissionDenied),
@@ -469,6 +479,11 @@ mod tests {
     fn native_powershell_launcher_passes_only_the_reviewed_fixture_reference() {
         // Exercise the real Windows launcher and bounded capture, not CIM.
         // A fixed script projects synthetic JSON without opening any device.
+        // Native CI runs can take longer to start Windows PowerShell. This test
+        // checks launcher identity and environment, not the production deadline.
+        use std::time::Duration;
+        assert_eq!(PROVIDER_CAPTURE_TIMEOUT, Duration::from_secs(8));
+        const FIXTURE_TIMEOUT: Duration = Duration::from_secs(30);
         const FIXTURE_QUERY: &str = r#"
 if ($env:PIRA_STORAGE_OBJECT -cne 'launcher-fixture' -or $env:PIRA_STORAGE_SIZE -cne '8192') { exit 16 }
 [Console]::Write('{"temperature_celsius":38,"wear_percent":0}')
@@ -477,8 +492,11 @@ if ($env:PIRA_STORAGE_OBJECT -cne 'launcher-fixture' -or $env:PIRA_STORAGE_SIZE 
             id: "launcher-fixture".into(),
             capacity_bytes: Some(8192),
         };
-        let result = read_reliability_with(|_, disk| run_query(FIXTURE_QUERY, disk), &reviewed)
-            .expect("native Windows launcher returned the fixed fixture");
+        let result = read_reliability_with(
+            |_, disk| run_query_with_timeout(FIXTURE_QUERY, disk, FIXTURE_TIMEOUT),
+            &reviewed,
+        )
+        .expect("native Windows launcher returned the fixed fixture");
         assert_eq!(result.temperature_celsius, Some(38));
         assert_eq!(result.wear_percent, Some(0));
 
@@ -486,9 +504,22 @@ if ($env:PIRA_STORAGE_OBJECT -cne 'launcher-fixture' -or $env:PIRA_STORAGE_SIZE 
 if ($env:PIRA_STORAGE_OBJECT -or $env:PIRA_STORAGE_SIZE) { exit 16 }
 [Console]::Write('[]')
 "#;
-        let inventory = read_snapshot_with(|_, disk| run_query(EXPECT_NO_SELECTION, disk))
-            .expect("native Windows launcher returned the fixed inventory");
+        let inventory = read_snapshot_with(|_, disk| {
+            run_query_with_timeout(EXPECT_NO_SELECTION, disk, FIXTURE_TIMEOUT)
+        })
+        .expect("native Windows launcher returned the fixed inventory");
         assert!(inventory.is_empty());
+
+        // A deliberately non-responsive fixed script must not produce a report.
+        // No CIM access, external command, or descendant process is involved.
+        assert_eq!(
+            run_query_with_timeout(
+                "[Threading.Thread]::Sleep(60000)",
+                None,
+                Duration::from_millis(250)
+            ),
+            Err(StatusError::TimedOut)
+        );
     }
 
     #[test]
