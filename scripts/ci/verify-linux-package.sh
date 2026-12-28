@@ -34,7 +34,7 @@ for tree in "$tmp/deb" "${unpacked[0]}"; do
   python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["logical_bytes"] == 7 and not d["truncated"] and not d["error_count"]' "$tmp/scan.json"
   TMPDIR="$tmp" python3 "$root/scripts/ci/smoke-portable-cli-transfer.py" "$tree/usr/bin/pira"
   test -f "$tree/usr/share/applications/io.github.sudosz.pira.desktop"
-  for doc in LICENSE LICENSE-APACHE MIT-legacy.txt licensing.md Inter-OFL.txt Vazirmatn-OFL.txt; do
+  for doc in LICENSE LICENSE-APACHE MIT-legacy.txt licensing.md Inter-OFL.txt Vazirmatn-OFL.txt JetBrainsMono-OFL.txt; do
     test -s "$tree/usr/share/doc/pira/$doc"
   done
   [[ -z $(find "$tree" -type l -print -quit) ]]

@@ -64,6 +64,36 @@ class LinuxPayload(unittest.TestCase):
         portable = PAYLOAD.inspect(fixture(PREFIX), PREFIX)
         PAYLOAD.compare(portable, deb)
 
+    def test_font_notices_are_exact_required_regular_files(self):
+        import gzip
+        for filename in ("Inter-OFL.txt", "JetBrainsMono-OFL.txt", "Vazirmatn-OFL.txt"):
+            relative = f"usr/share/doc/pira/{filename}"
+            self.assertEqual(PAYLOAD.COPIED_SOURCES[relative], f"apps/desktop/fonts/{filename}")
+            self.assertIn(relative, PAYLOAD.inspect(fixture(PREFIX), PREFIX))
+
+            def missing(members):
+                return [(info, data) for info, data in members if not info.name.endswith("/" + relative)]
+
+            def mutated(members):
+                return [(info, bytes([data[0] ^ 1]) + data[1:]) if info.name.endswith("/" + relative)
+                        else (info, data) for info, data in members]
+
+            def unexpected(members):
+                data = b"not an approved license"
+                info = tarfile.TarInfo(f"{PREFIX}/usr/share/doc/pira/Unapproved-OFL.txt")
+                info.size = len(data)
+                return members + [(info, data)]
+
+            with self.subTest(filename=filename):
+                with self.assertRaisesRegex(ValueError, "Missing payload members"):
+                    PAYLOAD.inspect(fixture(PREFIX, missing), PREFIX)
+                with self.assertRaisesRegex(ValueError, "differs from the checkout"):
+                    PAYLOAD.inspect(fixture(PREFIX, mutated), PREFIX)
+                with self.assertRaisesRegex(ValueError, "missing required files"):
+                    check_payload(io.BytesIO(gzip.decompress(fixture(".", missing).read())))
+                with self.assertRaisesRegex(ValueError, "Unexpected file"):
+                    PAYLOAD.inspect(fixture(PREFIX, unexpected), PREFIX)
+
     def test_mismatched_executable_is_rejected(self):
         deb = PAYLOAD.inspect(fixture("."), ".")
         portable = PAYLOAD.inspect(fixture(PREFIX), PREFIX)

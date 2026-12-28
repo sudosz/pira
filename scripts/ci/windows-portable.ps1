@@ -29,6 +29,7 @@ $notices = [ordered]@{
     'licensing.md' = 'docs/licensing.md'
     'Inter-OFL.txt' = 'apps/desktop/fonts/Inter-OFL.txt'
     'Vazirmatn-OFL.txt' = 'apps/desktop/fonts/Vazirmatn-OFL.txt'
+    'JetBrainsMono-OFL.txt' = 'apps/desktop/fonts/JetBrainsMono-OFL.txt'
 }
 
 function Invoke-Checked([string] $Command, [string[]] $Arguments) {

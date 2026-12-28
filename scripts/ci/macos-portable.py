@@ -33,6 +33,7 @@ NOTICES = {
         "README.md", "CHANGELOG.md", "LICENSE", "LICENSE-APACHE",
         "docs/licenses/MIT-legacy.txt", "docs/licensing.md",
         "apps/desktop/fonts/Inter-OFL.txt", "apps/desktop/fonts/Vazirmatn-OFL.txt",
+        "apps/desktop/fonts/JetBrainsMono-OFL.txt",
     )
 }
 EXECUTABLES = (DESKTOP, CLI)

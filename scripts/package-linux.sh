@@ -40,12 +40,11 @@ for doc in README.md CHANGELOG.md LICENSE LICENSE-APACHE; do
 done
 install -Dm644 docs/licenses/MIT-legacy.txt "$stage/usr/share/doc/pira/MIT-legacy.txt"
 install -Dm644 docs/licensing.md "$stage/usr/share/doc/pira/licensing.md"
-if [[ -d "$root/apps/desktop/fonts" ]]; then
-  for notice in "$root"/apps/desktop/fonts/*LICENSE* "$root"/apps/desktop/fonts/*OFL*; do
-    [[ -f "$notice" ]] || continue
-    install -Dm644 "$notice" "$stage/usr/share/doc/pira/$(basename -- "$notice")"
-  done
-fi
+# Every bundled font notice is part of the strict package inventory.
+# Never expand a glob that silently changes the package payload.
+for notice in Inter-OFL.txt JetBrainsMono-OFL.txt Vazirmatn-OFL.txt; do
+  install -Dm644 "$root/apps/desktop/fonts/$notice" "$stage/usr/share/doc/pira/$notice"
+done
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct)}
 export SOURCE_DATE_EPOCH
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$work" -cf - "$release_id" | gzip -n > "$work/$release_id.tar.gz"

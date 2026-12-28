@@ -23,7 +23,7 @@ NONEXECUTABLES = (
     *(
         f"usr/share/doc/pira/{name}" for name in (
             "README.md", "CHANGELOG.md", "LICENSE", "LICENSE-APACHE", "MIT-legacy.txt",
-            "licensing.md", "Inter-OFL.txt", "Vazirmatn-OFL.txt",
+            "licensing.md", "Inter-OFL.txt", "Vazirmatn-OFL.txt", "JetBrainsMono-OFL.txt",
         )
     ),
 )

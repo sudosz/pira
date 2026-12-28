@@ -17,6 +17,7 @@ COPIED_SOURCES = {
     f"{DOC}/licensing.md": "docs/licensing.md",
     f"{DOC}/Inter-OFL.txt": "apps/desktop/fonts/Inter-OFL.txt",
     f"{DOC}/Vazirmatn-OFL.txt": "apps/desktop/fonts/Vazirmatn-OFL.txt",
+    f"{DOC}/JetBrainsMono-OFL.txt": "apps/desktop/fonts/JetBrainsMono-OFL.txt",
 }
 FILES = BINARIES | COPIED_SOURCES.keys()
 DIRECTORIES = {""} | {
