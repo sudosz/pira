@@ -618,6 +618,11 @@ def wait_indexed_folder(window, image, word, *, content=None):
         pending = any(phrase in normalize(texts)
                       for phrase in ("updatingfileresults", "preparingresults", "nomatchingfiles"))
         row = indexed_folder_word(rows, word)
+        if not row and not pending and image is not None:
+            # Exact name and Folder role in the same captured frame. Sparse
+            # OCR can mistake a final lowercase l for t (CI Boreal/Boreat).
+            # Dense OCR is an independent reading, never a fuzzy match.
+            row = indexed_folder_word(image_words(image, psm=6), word)
         if row and not pending and (content is None or find_filename(rows, content)):
             point = (int(row["left"]), int(row["top"]))
             if previous and all(abs(a - b) <= 3 for a, b in zip(previous, point, strict=True)):
@@ -632,7 +637,7 @@ def wait_indexed_folder(window, image, word, *, content=None):
 
 def check_folder_hotkey_focus(window, image):
     click(window, wait_for(window, image, "Atlas"))
-    click(window, wait_for(window, image, "Boreal"))
+    click(window, wait_indexed_folder(window, image, "Boreal", content="Beacon.txt"))
     wait_for(window, image, "North.txt", absent="Beacon.txt")
     run("xdotool", "key", "alt+Up")
     wait_for(window, image, "Beacon.txt", absent="North.txt")
@@ -910,7 +915,7 @@ def main():
                     run("xdotool", "key", "ctrl+a", "BackSpace")
                     click_subfolders(window, image)
                     wait_for(window, image, "Beacon.txt", absent="North.txt")
-                    click(window, wait_for(window, image, "Boreal"))
+                    click(window, wait_indexed_folder(window, image, "Boreal", content="Beacon.txt"))
                     wait_for(window, image, "North.txt", absent="Beacon.txt")
                     click(window, wait_for(window, image, "Back"))
                     wait_for(window, image, "Beacon.txt", absent="North.txt")

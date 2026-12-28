@@ -33,6 +33,22 @@ class ExplorerTarget(unittest.TestCase):
         self.assertIsNone(PICK([row("Overflow", 245, 65), kind], "Overflow"))
         self.assertIsNone(PICK([folder, row("Document", 430, 280)], "Overflow"))
 
+    def test_dense_folder_read_recovers_exact_same_frame_only(self):
+        # Actual CI frame: sparse psm11 read Boreat, dense psm6 read Boreal;
+        # both readings showed the current real Folder row at y=286.
+        boreat = dict(row("Boreat", 259, 286), width="49", height="10")
+        boreal = dict(boreat, text="Boreal")
+        kind = dict(row("Folder", 585, 286), width="35", height="9")
+        beacon = row("Beacon.txt", 259, 330)
+        sparse = [boreat, kind, beacon]
+        rich = [boreal, kind]
+        self.assertIsNone(PICK(sparse, "Boreal"))
+        self.assertEqual(PICK(rich, "Boreal"), boreal)
+        self.assertIsNone(PICK([boreal, dict(kind, top="345")], "Boreal"))
+        with patch.dict(WAIT.__globals__, {"words": lambda *_: sparse,
+                                           "image_words": lambda _, psm: rich}):
+            self.assertEqual(WAIT("synthetic", Path("same-frame.png"), "Boreal", content="Beacon.txt"), boreal)
+
     def test_split_filename_witness_is_exact_and_same_row(self):
         find_filename = SMOKE["find_filename"]
         first = dict(row("South.", 245, 310), width="40")
