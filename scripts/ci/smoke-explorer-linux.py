@@ -193,6 +193,47 @@ def wait_cleanup_copy_path(window, image):
     raise RuntimeError("Expected the exact Copy path action, not Copy summary")
 
 
+
+def cleanup_disk_space_target(rows):
+    """Find the exact current Check disk space action, including split OCR."""
+    expected = "checkdiskspace"
+    eligible = [r for r in rows if int(r["left"]) > 185 and normalize(r["text"] or "")]
+    for first in eligible:
+        text = normalize(first["text"] or "")
+        if text == expected:
+            return first
+        if text not in ("check", "checkdisk"):
+            continue
+        combined = text
+        previous = first
+        center = int(first["top"]) + int(first["height"]) / 2
+        for _ in range(2):
+            right = int(previous["left"]) + int(previous["width"])
+            adjacent = sorted((r for r in eligible if r is not previous and
+                               int(r["left"]) > int(previous["left"]) and
+                               -2 <= int(r["left"]) - right <= 16 and
+                               abs(int(r["top"]) + int(r["height"]) / 2 - center) <= 5),
+                              key=lambda r: int(r["left"]))
+            if not adjacent:
+                break
+            previous = adjacent[0]
+            combined += normalize(previous["text"] or "")
+            if combined == expected:
+                return first
+            if not expected.startswith(combined):
+                break
+    return None
+
+
+def wait_cleanup_disk_space(window, image):
+    expire = time.monotonic() + 18
+    while time.monotonic() < expire:
+        if target := cleanup_disk_space_target(words(window, image)):
+            return target
+        time.sleep(.18)
+    raise RuntimeError("Expected the exact Check disk space action")
+
+
 def up_button_target(rows):
     """Allow the rendered up-arrow glyph fused with Up, only beside Forward."""
     for forward in rows:
@@ -845,7 +886,7 @@ def main():
                     else:
                         raise RuntimeError("Cleanup did not copy the exact approved fixture path")
                     print("Cleanup shows only the recognized fixture and copies its exact path.", flush=True)
-                    click(window, wait_for(window, image, "Inspect", region=lambda row: int(row["left"]) > 185))
+                    click(window, wait_cleanup_disk_space(window, image))
                     # Both controls above must be usable in the compact view.
                     # The expanded panel may scroll; allow room for its outcome.
                     run("xdotool", "windowsize", "--sync", window, "1160", "850")

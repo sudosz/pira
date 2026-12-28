@@ -75,6 +75,21 @@ class ExplorerTarget(unittest.TestCase):
         joined = row("Copy path", 230, 350)
         self.assertEqual(target([summary, summary_end, joined]), joined)
 
+    def test_disk_space_action_requires_exact_current_label_and_same_row(self):
+        target = SMOKE["cleanup_disk_space_target"]
+        whole = row("Check disk space", 380, 420)
+        check = dict(row("Check", 380, 420), width="32")
+        disk = dict(row("disk", 416, 421), width="24")
+        space = row("space", 445, 420)
+        self.assertEqual(target([whole]), whole)
+        self.assertEqual(target([check, disk, space]), check)
+        self.assertEqual(target([check, row("disk space", 416, 420)]), check)
+        self.assertIsNone(target([row("Inspect", 380, 420)]))
+        self.assertIsNone(target([check, disk, dict(space, top="455")]))
+        self.assertIsNone(target([check, disk, dict(space, left="720")]))
+        self.assertIsNone(target([check, disk, row("usage", 445, 420)]))
+        self.assertIsNone(target([row("Check disk space", 40, 420)]))
+
     def test_up_icon_fusion_requires_toolbar_neighbor(self):
         target = SMOKE["up_button_target"]
         forward = row("Forward", 287, 80)
