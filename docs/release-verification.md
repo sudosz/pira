@@ -249,8 +249,13 @@ The intended canonical URLs after this revision reaches and is verified on main 
 
 - `https://raw.githubusercontent.com/sudosz/pira/main/install.sh`
 - `https://raw.githubusercontent.com/sudosz/pira/main/install.ps1`
+- `https://raw.githubusercontent.com/sudosz/pira/main/install-alpha.ps1` (explicit alpha opt-in by filename)
 
-See [README](../README.md#install-or-update) for the commands. The end-user
+The compact PowerShell command buffers a successful, nonempty download before
+execution, but still executes remote code in the session. Prefer saving and
+inspecting the file first; do not use an execution-policy override. The Bash
+command requires a successful download and the expected script header before
+execution. See [README](../README.md#install-or-update) for the commands. The end-user
 scripts pin checksums obtained from the independently verified signed release
 inventory; they do not claim independent Ed25519 verification on the user's
 machine. Explicit alpha selection is required. Use review mode before installing
