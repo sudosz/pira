@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Alpha-only UpgradeCode; distinct from any future stable installer. -->
+  <Product Id="*" Name="Pira (Alpha)" Language="1033" Version="$(var.MsiVersion)" Manufacturer="Pira" UpgradeCode="9C999E77-39D4-4C5D-9EA1-37B2E9A5F1D2">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser" Platform="x64" InstallPrivileges="limited" />
+    <MajorUpgrade DowngradeErrorMessage="A newer Pira alpha is already installed." Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+    <Property Id="ARPCOMMENTS" Value="Experimental alpha. Publisher signing is not provided by this rehearsal." />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/sudosz/pira" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+          <Directory Id="INSTALLFOLDER" Name="Pira Alpha">
+            <Component Id="AppFiles" Guid="D7876CE8-4B54-4BB9-8B64-98171B7C6665" Win64="yes">
+              <File Id="CliExe" Source="$(var.PayloadDir)\pira.exe" />
+              <File Id="DesktopExe" Source="$(var.PayloadDir)\pira-desktop.exe" />
+              <File Id="Readme" Source="$(var.PayloadDir)\README.md" />
+              <File Id="Changelog" Source="$(var.PayloadDir)\CHANGELOG.md" />
+              <File Id="License" Source="$(var.PayloadDir)\LICENSE" />
+              <File Id="ApacheLicense" Source="$(var.PayloadDir)\LICENSE-APACHE" />
+              <File Id="LegacyNotice" Source="$(var.PayloadDir)\MIT-legacy.txt" />
+              <File Id="Licensing" Source="$(var.PayloadDir)\licensing.md" />
+              <File Id="InterOFL" Source="$(var.PayloadDir)\Inter-OFL.txt" />
+              <File Id="JetBrainsOFL" Source="$(var.PayloadDir)\JetBrainsMono-OFL.txt" />
+              <File Id="VazirmatnOFL" Source="$(var.PayloadDir)\Vazirmatn-OFL.txt" />
+              <File Id="BuildInfo" Source="$(var.PayloadDir)\BUILD-INFO.json" />
+              <RegistryValue Root="HKCU" Key="Software\Pira\AlphaInstaller" Name="Version" Type="string" Value="$(var.DisplayVersion)" KeyPath="yes" />
+              <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
+            </Component>
+          </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="PiraStartMenu" Name="Pira Alpha">
+          <Component Id="StartMenuShortcut" Guid="67080C25-FFDA-4787-BD0D-1D28BC68F34C" Win64="yes">
+            <Shortcut Id="PiraShortcut" Name="Pira (Alpha)" Target="[#DesktopExe]" WorkingDirectory="INSTALLFOLDER" />
+            <RemoveFolder Id="RemoveStartMenu" Directory="PiraStartMenu" On="uninstall" />
+            <RegistryValue Root="HKCU" Key="Software\Pira\AlphaInstaller" Name="Shortcut" Type="integer" Value="1" KeyPath="yes" />
+          </Component>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Pira" Title="Pira (Alpha)" Level="1">
+      <ComponentRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+  </Product>
+</Wix>

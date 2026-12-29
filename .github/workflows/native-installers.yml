@@ -1,0 +1,82 @@
+name: Native installer rehearsal
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  dependency-policy:
+    uses: ./.github/workflows/supply-chain.yml
+  windows-portable:
+    needs: dependency-policy
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner_label: windows-2025
+      arch: x86_64
+      stage_windows_portable: true
+  macos-intel-portable:
+    needs: dependency-policy
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner_label: macos-15-intel
+      arch: x86_64
+      stage_macos_portable: true
+  macos-arm-portable:
+    needs: dependency-policy
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner_label: macos-15
+      arch: arm64
+      stage_macos_portable: true
+  windows-msi:
+    name: Windows per-user MSI rehearsal
+    needs: windows-portable
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.windows-portable.outputs.windows_portable_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pira-input
+      - name: Build and exercise exact portable payload in MSI
+        shell: pwsh
+        run: ./packaging/windows/installer/build-and-test.ps1 -ArtifactDirectory (Join-Path $env:RUNNER_TEMP 'pira-input') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'pira-installer') -Commit $env:GITHUB_SHA
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pira-msi-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/pira-installer/
+          if-no-files-found: error
+  macos-dmg:
+    name: macOS ${{ matrix.arch }} DMG rehearsal
+    needs: [macos-intel-portable, macos-arm-portable]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: macos-15-intel
+          - arch: arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ matrix.arch == 'arm64' && needs.macos-arm-portable.outputs.macos_portable_artifact_id || needs.macos-intel-portable.outputs.macos_portable_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/pira-input
+      - name: Build and verify mounted native image
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: bash packaging/macos/installer/build-and-test.sh "$RUNNER_TEMP/pira-input" "$RUNNER_TEMP/pira-installer" "$GITHUB_SHA" "$EXPECTED_ARCH"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pira-dmg-${{ matrix.arch }}-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/pira-installer/
+          if-no-files-found: error

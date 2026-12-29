@@ -238,3 +238,36 @@ existing files are never overwritten. Native PowerShell/Windows/macOS bootstrap
 apply remains unverified; this is neither an MSI nor a DMG/PKG installer.
 For the current alpha, see exact upstream portable downloads and the separate
 experimental Homebrew/Scoop recipes with their native trust caveats.
+
+## Native installer rehearsal and simple Alpha.4 commands
+
+Linux alpha.4 already has a native Debian package. On compatible Linux amd64,
+this pinned command downloads the exact archive, verifies its known SHA-256,
+and uses normal APT confirmation (no forced upgrade/removal). The hash comes
+from the authenticated signed release inventory. For full signature verification
+use the separate signed installer helper above.
+
+```sh
+( set -eu; set -o pipefail; test "$(dpkg --print-architecture)" = amd64; v=$(dpkg-query -W -f='${Version}' pira 2>/dev/null || true); if [ -n "$v" ]; then dpkg --compare-versions "$v" le '0.1.0~alpha.4'; fi; d=$(mktemp -d); trap 'rm -rf -- "$d"' EXIT; curl -fL --proto '=https' --proto-redir '=https' -o "$d/pira.deb" https://github.com/sudosz/pira/releases/download/v0.1.0-alpha.4/pira-0.1.0-alpha.4-linux-amd64.deb; printf '%s  %s\n' e9737bcce06dd194016334a768e1f06a16cff806b9cd3241081a741d34101c33 "$d/pira.deb" | sha256sum -c -; chmod 755 "$d"; chmod 644 "$d/pira.deb"; sudo apt-get --no-remove install "$d/pira.deb" )
+```
+
+On Windows with Scoop installed, first-time addition and install are available
+through the owner-maintained third-party bucket:
+
+```powershell
+scoop bucket add pira https://github.com/sudosz/scoop-pira.git; if ($?) { scoop install pira/pira-alpha }
+```
+
+Update that installed package with `scoop update pira-alpha`. The corresponding
+macOS third-party tap offers `brew install --cask sudosz/pira/pira-alpha` and
+`brew upgrade --cask sudosz/pira/pira-alpha`. These package-manager entry points
+are experimental; clean package-manager installation is unverified and native
+OS trust limits still apply.
+
+A manual-only native installer rehearsal workflow now prepares an MSI for Windows
+and DMGs for both macOS architectures from their exact current-source verified
+portable producers. This does not change the existing release matrix or add a
+push trigger. See [Windows](../packaging/windows/installer/README.md) and
+[macOS](../packaging/macos/installer/README.md). No native installer has yet been
+built, signed, published, or tested through this new workflow. Immutable alpha.4
+will not be modified to attach future installer artifacts.
