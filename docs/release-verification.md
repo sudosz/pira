@@ -204,3 +204,37 @@ installers. The owner-controlled [Scoop bucket](https://github.com/sudosz/scoop-
 and [Homebrew tap](https://github.com/sudosz/homebrew-pira) provide experimental
 package-manager entry points with exact immutable asset hashes; native package-manager
 installation remains unverified, and neither replaces native publisher signing.
+
+## Direct portable bootstrap candidate (Windows and macOS)
+
+The checked-in `install-portable.py` verifies the signed cross-platform inventory,
+pinned Ed25519 key, selected immutable GitHub release, exact asset digest and
+size, bounded safe extraction, native executable architecture, and build
+metadata. It does not execute the application. Python 3.11+ and OpenSSL 3 must
+already be installed and on PATH. Review defaults to no installation. From a
+trusted complete checkout on Windows x64, PowerShell can download the named
+immutable assets for review without evaluating downloaded code:
+
+```powershell
+.\scripts\release\Install-Pira.ps1 -Version 0.1.0-alpha.4 -Commit d330c13828fecb23badfb53c9edabbecf35c2b2b -AllowAlpha
+```
+
+On macOS, use the detected native architecture:
+
+```sh
+python3 scripts/release/install-portable.py --version 0.1.0-alpha.4 --commit d330c13828fecb23badfb53c9edabbecf35c2b2b --allow-alpha
+```
+
+The Python review also accepts `--target windows-x64`, `macos-arm64` or
+`macos-x86_64` for a cross-platform inspection. All three actual alpha.4
+portable assets pass the live and offline review on Linux. A future OS-trusted
+package can use `--apply` (PowerShell `-Apply`) to copy into a new versioned
+per-user directory, after native publisher trust is assessed through Windows
+Authenticode or macOS Gatekeeper. The current alpha.4 portable binaries lack
+native publisher signing/notarization, so direct apply is expected to refuse;
+this feature does not bypass native trust. Older versioned directories and
+settings are left untouched. Identical existing files are a no-op; changed
+existing files are never overwritten. Native PowerShell/Windows/macOS bootstrap
+apply remains unverified; this is neither an MSI nor a DMG/PKG installer.
+For the current alpha, see exact upstream portable downloads and the separate
+experimental Homebrew/Scoop recipes with their native trust caveats.
