@@ -1,0 +1,20 @@
+name: Windows Alpha Validation
+on:
+  push:
+    branches: [review/windows-alpha4-validation]
+permissions:
+  contents: read
+jobs:
+  windows-checks:
+    name: Windows x64 native validation
+    uses: ./.github/workflows/platform.yml
+    with:
+      runner_label: windows-2025
+      arch: x86_64
+      stage_windows_portable: true
+  windows-artifacts:
+    name: Windows x64 portable consumer
+    needs: windows-checks
+    uses: ./.github/workflows/alpha-windows.yml
+    with:
+      producer_artifact_id: ${{ needs.windows-checks.outputs.windows_portable_artifact_id }}
