@@ -163,3 +163,44 @@ Do not reformat signed inventories or replace their bytes with a merged list.
 This protects provenance and integrity, but does not confer Authenticode,
 Gatekeeper, Developer ID or notarization. A missing native signature must be
 clearly disclosed; never instruct a user to bypass their OS security policy.
+
+## Signed Debian install/update candidate (Linux amd64)
+
+This source helper is not a native installer for Windows or macOS. It requires
+Python 3.11+, OpenSSL 3, Debian package tools, and a Debian-family system with
+APT. Run it from a trusted checkout of this helper, not through a network-to-shell
+pipeline. Select the exact version and full commit, and explicitly opt in to an
+alpha release. The helper checks immutable GitHub release metadata, the pinned
+Ed25519 public key, the signature, artifact size/digest, and the Debian control
+and payload inventory before allowing installation.
+
+Review the actual alpha.4 release without installing anything:
+
+```sh
+python3 scripts/release/install-linux-deb.py --version 0.1.0-alpha.4 --commit d330c13828fecb23badfb53c9edabbecf35c2b2b --allow-alpha
+```
+
+Apply exactly that reviewed release (administrator invocation, APT's normal
+confirmation stays enabled):
+
+```sh
+sudo python3 scripts/release/install-linux-deb.py --version 0.1.0-alpha.4 --commit d330c13828fecb23badfb53c9edabbecf35c2b2b --allow-alpha --apply
+```
+
+A second apply at the installed version performs no installation. Downgrades
+and incomplete package states are refused, and APT cannot remove packages. No
+user configuration or data directory is accessed. `--bundle DIRECTORY` allows
+an existing signed offline bundle to be reviewed or applied with the same
+cryptographic checks; it cannot independently confirm online immutability.
+Offline selections must come from a previously trusted immutable release.
+
+The helper's positive live and offline review paths and fail-closed policy
+checks are covered locally. Applying this helper in a clean disposable Ubuntu
+installation remains to be verified. The existing exact release CI separately
+passed the native APT package install, launch and purge test.
+
+Windows and macOS alpha.4 currently have portable packages rather than native
+installers. The owner-controlled [Scoop bucket](https://github.com/sudosz/scoop-pira)
+and [Homebrew tap](https://github.com/sudosz/homebrew-pira) provide experimental
+package-manager entry points with exact immutable asset hashes; native package-manager
+installation remains unverified, and neither replaces native publisher signing.
