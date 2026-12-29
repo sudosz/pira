@@ -28,12 +28,35 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## Try the alpha
 
-Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have native build and CLI test evidence, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+[Pira v0.1.0-alpha.4](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4) is the current immutable application pre-release. It includes a Debian package and portable archive for Linux x64, a Windows x64 portable ZIP, and Intel and Apple Silicon macOS archives. The [native installer companion](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4-installers.1) adds a tested Windows x64 MSI and DMGs for both Mac architectures without changing the application binaries.
 
-There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
+This `install` branch is the installation entry point, separate from application development on [main](https://github.com/sudosz/pira/tree/main). Its source tree is not a newer application release. The [previous installer URLs](https://github.com/sudosz/pira-install) remain available during migration.
+
+> [!IMPORTANT]
+> Early alpha. Linux has the broadest desktop test coverage. Native Windows and macOS installer checks passed in their scoped rehearsals, but the installers have no Windows Authenticode or Apple Developer ID signing/notarization. The separate one-command Windows portable and macOS Homebrew bootstraps have not been independently installed on their native operating systems. Follow normal OS trust checks and do not bypass warnings.
+
+### Install or update
+
+Linux (Debian/Ubuntu x64) and macOS (Intel/Apple Silicon with Homebrew):
+
+```bash
+s=$(curl -fsSL https://raw.githubusercontent.com/sudosz/pira/install/install.sh) && [[ $s == '#!'* ]] && bash -c "$s" -- --alpha
+```
+
+Windows x64 (PowerShell):
+
+```powershell
+$s=(iwr -useb https://raw.githubusercontent.com/sudosz/pira/install/install-alpha.ps1 -ErrorAction Stop).Content; if ([string]::IsNullOrWhiteSpace($s)) { throw 'Empty installer response' }; iex $s
+```
+
+Rerun the same command to install or update to the version pinned in the reviewed script. The downloaded code is executed in your shell; inspect [install.sh](install.sh) or [install-alpha.ps1](install-alpha.ps1) first. Use `--alpha --review` on Bash or `-Review` on the saved explicit-alpha PowerShell script to verify the pinned archive without installing it. The legacy `install.ps1 -Alpha` form remains available. The scripts use per-platform SHA-256 digests verified against the signed Alpha.4 inventory, not native publisher signatures or an independent Ed25519 check on your machine.
+
+Linux uses normal APT confirmation; macOS uses the owner-maintained [Homebrew tap](https://github.com/sudosz/homebrew-pira); Windows installs the reviewed portable files per user, creates a Start menu shortcut, retains earlier versions and settings, and preserves Internet-origin marks. Native installers are available separately from the companion release. The [Scoop bucket](https://github.com/sudosz/scoop-pira) is another Windows option. The scripts do not set execution-policy overrides or auto-launch Pira.
+
+To build from source, start with **Ubuntu 24.04 x86-64** and a desktop session, Git and Rustup. Follow the [Ubuntu 24.04 desktop build prerequisites](https://github.com/sudosz/pira/blob/v0.1.0-alpha.4/docs/build-from-source.md), then build the exact published [Alpha.4 source tag](https://github.com/sudosz/pira/tree/v0.1.0-alpha.4) as your regular user:
 
 ```sh
-git clone https://github.com/sudosz/pira.git
+git clone --branch v0.1.0-alpha.4 https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```
