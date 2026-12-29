@@ -16,6 +16,7 @@ import urllib.request
 
 REPO = "sudosz/pira"
 BRANCH = "refs/heads/review/native-installers-alpha4"
+WINDOWS_RETRY_BRANCH = "refs/heads/review/native-installers-alpha4-windows"
 TAG = "v0.1.0-alpha.4-installers.1"
 SOURCE = "d330c13828fecb23badfb53c9edabbecf35c2b2b"
 VERSION = "0.1.0-alpha.4"
@@ -28,6 +29,19 @@ HEX = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 API = "https://api.github.com/repos/" + REPO
 UPLOADS = "https://uploads.github.com/repos/" + REPO
+# Independently streamed and verified from companion draft 502948208 after
+# native run 52601927406. The Windows-only path must never replace these.
+PRESERVED_MAC_ASSETS = {
+    "macos-arm64-BUILD-INFO.json": (248, "a1046befa0a51457aab71f6b6bd1870d69b846c84651cec915faba0604856d2f"),
+    "macos-arm64-INSTALLER-PROVENANCE.json": (1684, "4d958a9823ced97a1002da5dda064d8a983508f679de9a266945f618ccfc8c82"),
+    "macos-arm64-SHA256SUMS": (101, "882fafd0a4a8f0d259f71cebe5b22afd8548e3129fa61494be90948c8c7adab7"),
+    "macos-x86_64-BUILD-INFO.json": (249, "077dc7b8e84be8ef1ac03f38062771175e1311acc3d6e1bc127f67e0456cd21b"),
+    "macos-x86_64-INSTALLER-PROVENANCE.json": (1686, "58930de7eb9823e294d2dca7d032b1f61326ec0e23f9b64837e663df2b28b04e"),
+    "macos-x86_64-SHA256SUMS": (102, "719d7b381d9641aef4b87da439a1dc6eec79d4145c5754dad4ced35767d38d28"),
+    "Pira-0.1.0-alpha.4-macOS-arm64.dmg": (10789684, "e541b6854fad81e50eb00b245302c4c3ede17b3a3413aa011636e734e2c8881a"),
+    "Pira-0.1.0-alpha.4-macOS-x86_64.dmg": (11430793, "c58ab9eb7fbd8adfd89a4cc1dc3ada8621c30576d4c5b05683e7bd54290a02f4"),
+}
+RETRY_DRAFT_ID = 502948208
 
 
 def require(value, message):
@@ -49,11 +63,13 @@ def reviewed_commit():
 def approved_id():
     """Only explicit owner-configured draft/commit; never use published release."""
     require(os.environ.get("GITHUB_REPOSITORY") == REPO, "unexpected repository")
-    require(os.environ.get("GITHUB_REF") == BRANCH, "unexpected review branch")
+    require(os.environ.get("GITHUB_REF") in (BRANCH, WINDOWS_RETRY_BRANCH), "unexpected review branch")
     require(os.environ.get("GITHUB_ACTOR") == "sudosz", "unexpected workflow actor")
     require(os.environ.get("PIRA_APPROVED_COMMIT") == reviewed_commit(), "reviewed commit mismatch")
     raw = os.environ.get("PIRA_DRAFT_ID", "")
     require(re.fullmatch(r"[1-9][0-9]{0,18}", raw), "explicit numeric existing draft required")
+    if os.environ.get("GITHUB_REF") == WINDOWS_RETRY_BRANCH:
+        require(int(raw) == RETRY_DRAFT_ID, "Windows correction requires original verified Mac draft")
     return int(raw)
 
 
@@ -111,6 +127,11 @@ def preflight(release_id, api=request):
     # Reject unrelated existing assets; other target jobs may add their files.
     allowed = {n for target in TARGETS for n in expected_names(target)}
     require(all(a.get("name") in allowed for a in assets), "unrelated companion draft assets found")
+    if os.environ.get("GITHUB_REF") == WINDOWS_RETRY_BRANCH:
+        require(release_id == RETRY_DRAFT_ID, "Windows correction draft differs")
+        require(all(any(confirmed(a, name, size, sha) for a in assets)
+                    for name, (size, sha) in PRESERVED_MAC_ASSETS.items()),
+                "previously verified Mac assets missing or changed")
     return assets
 
 
@@ -123,9 +144,13 @@ def verify_output(target, directory, commit):
     """Bind the produced native file to source, target, packaging commit and receipt."""
     package = TARGETS[target]
     originals = [package, "SHA256SUMS", "INSTALLER-PROVENANCE.json", "BUILD-INFO.json"]
-    require(directory.is_dir() and not directory.is_symlink() and
-            {p.name for p in directory.iterdir()} == set(originals),
-            "unexpected native output inventory")
+    require(directory.is_dir() and not directory.is_symlink(), "native output directory missing or linked")
+    entries = sorted(directory.iterdir(), key=lambda p: p.name)
+    print("Native output inventory:")
+    for entry in entries:
+        kind = "link" if entry.is_symlink() else "file" if entry.is_file() else "directory" if entry.is_dir() else "other"
+        print(f"Native output entry: {json.dumps(entry.name)} ({entry.lstat().st_size} bytes, {kind})")
+    require({p.name for p in entries} == set(originals), "unexpected native output inventory")
     for name in originals:
         path = directory / name
         limit = 2**31 - 1 if name == package else 256_000
@@ -172,6 +197,9 @@ def confirmed(asset, name, size, sha):
 
 def upload(release_id, files, api=request):
     names = {name for _, name, _, _ in files}
+    if os.environ.get("GITHUB_REF") == WINDOWS_RETRY_BRANCH:
+        require(release_id == RETRY_DRAFT_ID and names == set(expected_names("windows-x64")),
+                "Windows correction must stage exactly the four Windows assets")
     existing = preflight(release_id, api)
     require(not names.intersection(a.get("name") for a in existing),
             "target assets already exist; no overwrite or replacement")

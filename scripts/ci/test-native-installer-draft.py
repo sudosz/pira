@@ -15,8 +15,9 @@ PACKAGING = "a" * 40
 
 
 class FakeAPI:
-    def __init__(self):
-        self.release = {"id": 123, "tag_name": draft.TAG, "target_commitish": draft.SOURCE,
+    def __init__(self, release_id=123):
+        self.release_id = release_id
+        self.release = {"id": release_id, "tag_name": draft.TAG, "target_commitish": draft.SOURCE,
                         "draft": True, "prerelease": True, "published_at": None,
                         "immutable": False, "author": {"login": "sudosz"}}
         self.assets = []
@@ -38,14 +39,13 @@ class FakeAPI:
             self.assets.append(asset)
             return asset.copy()
         if "/assets?" in url:
-            assert url == draft.API + "/releases/123/assets?per_page=100"
+            assert url == draft.API + f"/releases/{self.release_id}/assets?per_page=100"
             return [x.copy() for x in self.assets]
-        assert url == draft.API + "/releases/123"
+        assert url == draft.API + f"/releases/{self.release_id}"
         return self.release.copy()
 
-    @staticmethod
-    def assert_upload(url):
-        assert url.startswith(draft.UPLOADS + "/releases/123/assets?name=")
+    def assert_upload(self, url):
+        assert url.startswith(draft.UPLOADS + f"/releases/{self.release_id}/assets?name=")
 
 
 def fixture(directory, target):
@@ -148,6 +148,39 @@ class DraftPolicy(unittest.TestCase):
             with self.assertRaises(ValueError):
                 draft.upload(123, files, api)
         self.assertEqual(len(api.posts), 1)
+
+
+    def test_windows_correction_preserves_verified_mac_inventory(self):
+        api = FakeAPI(draft.RETRY_DRAFT_ID)
+        api.assets = [{"id": i + 1, "name": n, "size": size, "digest": "sha256:" + sha,
+                       "state": "uploaded"}
+                      for i, (n, (size, sha)) in enumerate(draft.PRESERVED_MAC_ASSETS.items())]
+        baseline = [a.copy() for a in api.assets]
+        with patch.dict(os.environ, {"GITHUB_REF": draft.WINDOWS_RETRY_BRANCH}, clear=True):
+            with TemporaryDirectory() as d:
+                directory = Path(d)
+                fixture(directory, "windows-x64")
+                files = draft.verify_output("windows-x64", directory, PACKAGING)
+                draft.upload(draft.RETRY_DRAFT_ID, files, api)
+                self.assertEqual(api.assets[:8], baseline)
+                self.assertEqual(len(api.assets), 12)
+                self.assertEqual(len(api.posts), 4)
+            api.assets[0]["digest"] = "sha256:" + "0" * 64
+            with self.assertRaises(ValueError):
+                draft.preflight(draft.RETRY_DRAFT_ID, api)
+
+    def test_windows_correction_refuses_mac_or_other_draft(self):
+        with patch.dict(os.environ, {"GITHUB_REF": draft.WINDOWS_RETRY_BRANCH}, clear=True):
+            with TemporaryDirectory() as d:
+                directory = Path(d)
+                fixture(directory, "macos-arm64")
+                files = draft.verify_output("macos-arm64", directory, PACKAGING)
+                api = FakeAPI(draft.RETRY_DRAFT_ID)
+                with self.assertRaises(ValueError):
+                    draft.upload(draft.RETRY_DRAFT_ID, files, api)
+                self.assertEqual(api.posts, [])
+            with self.assertRaises(ValueError):
+                draft.preflight(123, FakeAPI())
 
 
 if __name__ == "__main__":

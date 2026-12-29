@@ -26,16 +26,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Validate authorized existing draft
-        if: inputs.draft-mode
+      - name: Validate authorized existing draft (Windows)
+        if: inputs.draft-mode && inputs.target == 'windows-x64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIRA_DRAFT_ID: ${{ inputs.draft-id }}
+          PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
+        run: python scripts/release/native-installer-draft.py --preflight
+      - name: Validate authorized existing draft (macOS)
+        if: inputs.draft-mode && startsWith(inputs.target, 'macos-')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           PIRA_DRAFT_ID: ${{ inputs.draft-id }}
           PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
-          "$py" scripts/release/native-installer-draft.py --preflight
+          python3 scripts/release/native-installer-draft.py --preflight
       - name: Download and verify immutable signed Alpha.4 portable payload (Windows)
         if: inputs.target == 'windows-x64'
         shell: pwsh
@@ -56,15 +63,27 @@ jobs:
         env:
           TARGET: ${{ inputs.target }}
         run: bash packaging/macos/installer/build-and-test.sh "$RUNNER_TEMP/pira-input" "$RUNNER_TEMP/pira-installer" "$GITHUB_SHA" "${TARGET#macos-}"
-      - name: Verify native installer output and record hashes
+      - name: Verify native installer output and record hashes (Windows)
+        if: inputs.target == 'windows-x64'
+        shell: pwsh
+        run: python scripts/release/native-installer-draft.py --target windows-x64 --output (Join-Path $env:RUNNER_TEMP 'pira-installer')
+      - name: Verify native installer output and record hashes (macOS)
+        if: startsWith(inputs.target, 'macos-')
         shell: bash
         env:
           TARGET: ${{ inputs.target }}
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
-          "$py" scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer"
-      - name: Stage verified files on the pre-existing unpublished companion draft
-        if: inputs.draft-mode
+          python3 scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer"
+      - name: Stage verified files on the pre-existing unpublished companion draft (Windows)
+        if: inputs.draft-mode && inputs.target == 'windows-x64'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIRA_DRAFT_ID: ${{ inputs.draft-id }}
+          PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
+        run: python scripts/release/native-installer-draft.py --target windows-x64 --output (Join-Path $env:RUNNER_TEMP 'pira-installer') --upload
+      - name: Stage verified files on the pre-existing unpublished companion draft (macOS)
+        if: inputs.draft-mode && startsWith(inputs.target, 'macos-')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,5 +91,4 @@ jobs:
           PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
           TARGET: ${{ inputs.target }}
         run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
-          "$py" scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer" --upload
+          python3 scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer" --upload

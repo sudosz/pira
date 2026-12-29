@@ -29,8 +29,11 @@ $work = Join-Path $env:RUNNER_TEMP ('pira-msi-' + [Guid]::NewGuid().ToString('N'
 $obj = Join-Path $work 'pira.wixobj'
 $priorObj = Join-Path $work 'fixture-older.wixobj'
 $priorMsi = Join-Path $work 'fixture-older-registration.msi'
+$pdb = Join-Path $work 'pira.wixpdb'
+$priorPdb = Join-Path $work 'fixture-older-registration.wixpdb'
 New-Item -ItemType Directory -Path $work | Out-Null
-New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+if (Test-Path -LiteralPath $OutputDirectory) { throw 'Refusing pre-existing native output directory.' }
+New-Item -ItemType Directory -Path $OutputDirectory | Out-Null
 $msi = Join-Path $OutputDirectory "Pira-$version-windows-x64.msi"
 $fixture = Join-Path $work 'retained.txt'; Set-Content -LiteralPath $fixture -Value 'untouched'
 $fixtureHash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
@@ -42,14 +45,17 @@ try {
  Write-Host "WiX compiler version: $((Get-Item -LiteralPath $candle).VersionInfo.FileVersion)"
  & $candle -nologo -arch x64 "-dMsiVersion=$msiVersion" "-dDisplayVersion=$version" "-dPayloadDir=$payload" -out $obj (Join-Path $PSScriptRoot 'Pira.wxs')
  if ($LASTEXITCODE -ne 0) { throw 'WiX compile failed.' }
- & $light -nologo -out $msi $obj
+ & $light -nologo -out $msi -pdbout $pdb $obj
  if ($LASTEXITCODE -ne 0) { throw 'WiX link/validation failed.' }
+ if (-not (Test-Path -LiteralPath $pdb -PathType Leaf)) { throw 'WiX debug output was not isolated as requested.' }
+ Write-Host ("Isolated WiX debug output: {0} ({1} bytes)" -f (Split-Path -Leaf $pdb),(Get-Item -LiteralPath $pdb).Length)
  # Build a private older registration-version fixture using the identical verified
  # payload. This tests MSI upgrade mechanics, not alpha.3 binary migration.
  & $candle -nologo -arch x64 '-dMsiVersion=0.1.3' '-dDisplayVersion=0.1.0-alpha.3-fixture' "-dPayloadDir=$payload" -out $priorObj (Join-Path $PSScriptRoot 'Pira.wxs')
  if ($LASTEXITCODE -ne 0) { throw 'Synthetic upgrade fixture compile failed.' }
- & $light -nologo -out $priorMsi $priorObj
+ & $light -nologo -out $priorMsi -pdbout $priorPdb $priorObj
  if ($LASTEXITCODE -ne 0) { throw 'Synthetic upgrade fixture link failed.' }
+ if (-not (Test-Path -LiteralPath $priorPdb -PathType Leaf)) { throw 'Synthetic WiX debug output was not isolated as requested.' }
  Invoke-Msi @('/i',('"'+$priorMsi+'"'),'/qn','/norestart')
  if ((Get-ItemProperty -LiteralPath 'HKCU:\Software\Pira\AlphaInstaller' -Name Version).Version -cne '0.1.0-alpha.3-fixture') { throw 'Synthetic older registration missing.' }
  Invoke-Msi @('/i',('"'+$msi+'"'),'/qn','/norestart')
@@ -79,6 +85,11 @@ try {
  "$digest  $(Split-Path -Leaf $msi)" | Set-Content -LiteralPath (Join-Path $OutputDirectory 'SHA256SUMS') -Encoding ascii
  Copy-Item -LiteralPath (Join-Path $PayloadDirectory 'INSTALLER-PROVENANCE.json') -Destination (Join-Path $OutputDirectory 'INSTALLER-PROVENANCE.json')
  Copy-Item -LiteralPath (Join-Path $payload 'BUILD-INFO.json') -Destination (Join-Path $OutputDirectory 'BUILD-INFO.json')
+ Write-Host 'Native output inventory (name, bytes, directory):'
+ Get-ChildItem -LiteralPath $OutputDirectory -Force | Sort-Object Name | ForEach-Object {
+  $bytes = if ($_.PSIsContainer) { 0 } else { $_.Length }
+  Write-Host ("Native output: {0} ({1} bytes, directory={2})" -f $_.Name,$bytes,$_.PSIsContainer)
+ }
  'Unsigned MSI synthetic older-registration upgrade, explicit downgrade refusal, shortcut, same-version repair, exact installed CLI and uninstall passed. No old binary migration, Authenticode or standard-user certification.'
 }
 finally {

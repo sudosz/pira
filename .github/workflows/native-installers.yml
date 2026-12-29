@@ -2,13 +2,13 @@ name: Native installer rehearsal
 on:
   # Push a reviewed exact commit; no main push trigger or app rebuild.
   push:
-    branches: [review/native-installers-alpha4]
+    branches: [review/native-installers-alpha4, review/native-installers-alpha4-windows]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   verify:
-    if: vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID == '' && vars.PIRA_NATIVE_INSTALLERS_COMMIT == ''
+    if: github.ref != 'refs/heads/review/native-installers-alpha4-windows' && vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID == '' && vars.PIRA_NATIVE_INSTALLERS_COMMIT == ''
     strategy:
       fail-fast: false
       matrix:
@@ -28,7 +28,7 @@ jobs:
   draft:
     # Only the owner-configured, exact reviewed commit may stage a draft.
     # No Actions artifacts are retained in either mode.
-    if: vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID != '' || vars.PIRA_NATIVE_INSTALLERS_COMMIT != ''
+    if: github.ref != 'refs/heads/review/native-installers-alpha4-windows' && (vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID != '' || vars.PIRA_NATIVE_INSTALLERS_COMMIT != '')
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +45,26 @@ jobs:
     with:
       target: ${{ matrix.target }}
       runner: ${{ matrix.runner }}
+      draft-id: ${{ vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID }}
+      approved-commit: ${{ vars.PIRA_NATIVE_INSTALLERS_COMMIT }}
+      draft-mode: true
+  # Explicit Windows-only correction route. Preserve the verified macOS draft assets.
+  verify-windows:
+    if: github.ref == 'refs/heads/review/native-installers-alpha4-windows' && vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID == '' && vars.PIRA_NATIVE_INSTALLERS_COMMIT == ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-installer-job.yml
+    with:
+      target: windows-x64
+      runner: windows-2025
+  draft-windows:
+    if: github.ref == 'refs/heads/review/native-installers-alpha4-windows' && (vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID != '' || vars.PIRA_NATIVE_INSTALLERS_COMMIT != '')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/native-installer-job.yml
+    with:
+      target: windows-x64
+      runner: windows-2025
       draft-id: ${{ vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID }}
       approved-commit: ${{ vars.PIRA_NATIVE_INSTALLERS_COMMIT }}
       draft-mode: true
