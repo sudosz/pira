@@ -28,7 +28,23 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## Try the alpha
 
-Download [Pira v0.1.0-alpha.3](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.3), the immutable early-alpha release. Linux x86-64 packages, Windows x86-64 portable archives, and macOS Intel and Apple Silicon archives are available. All four target builds passed their scoped native checks; Linux still has the broadest desktop coverage. Verify the published SHA-256 and signed artifact manifest. Windows executables and macOS archives are not Authenticode-signed or notarized. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+Download [Pira v0.1.0-alpha.4](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4), the immutable early-alpha release. Linux x86-64 packages, Windows x86-64 portable archives, and macOS Intel and Apple Silicon archives are available. All four target builds passed their scoped native checks; Linux still has the broadest desktop coverage. Verify the published SHA-256 and signed artifact manifest. Windows executables and macOS archives are not Authenticode-signed or notarized. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+
+### Install or update
+
+Linux (Debian/Ubuntu x86-64) and macOS (Intel/Apple Silicon with Homebrew):
+
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/sudosz/pira/main/install.sh) --alpha
+```
+
+Windows x64 (PowerShell):
+
+```powershell
+$p=Join-Path $env:TEMP ("pira-"+[guid]::NewGuid()+".ps1"); iwr -useb https://raw.githubusercontent.com/sudosz/pira/main/install.ps1 -OutFile $p; & $p -Alpha
+```
+
+Rerun the same command to install the version pinned by the reviewed script or update an older installation. Review the [Bash script](install.sh) or [PowerShell script](install.ps1) before execution; `--review` / `-Review` verifies the pinned package without installing it. The scripts pin exact immutable release SHA-256 values. Linux uses APT's normal confirmation, macOS uses the owner-maintained [Homebrew tap](https://github.com/sudosz/homebrew-pira), and Windows installs versioned portable files per user and a Start menu shortcut without elevation. Native Windows/macOS bootstrap installation is not yet independently tested; native publisher signing/notarization is unavailable. Follow normal OS security checks. The [existing installer repository](https://github.com/sudosz/pira-install) remains available during migration.
 
 To build from source, start with **Ubuntu 24.04 x86-64** and a desktop session, Git, and Rustup. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
 

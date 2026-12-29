@@ -239,6 +239,29 @@ apply remains unverified; this is neither an MSI nor a DMG/PKG installer.
 For the current alpha, see exact upstream portable downloads and the separate
 experimental Homebrew/Scoop recipes with their native trust caveats.
 
+## Short install/update bootstraps
+
+The root [install.sh](../install.sh) and [install.ps1](../install.ps1) are the
+checksum-pinned installation and update entry points for the published immutable
+Alpha.4 release. They are byte-identical to the reviewed published bootstraps at
+`https://github.com/sudosz/pira-install/tree/701f9d5dae115748dd358e9b567e98f56b640f87`.
+The intended canonical URLs after this revision reaches and is verified on main are:
+
+- `https://raw.githubusercontent.com/sudosz/pira/main/install.sh`
+- `https://raw.githubusercontent.com/sudosz/pira/main/install.ps1`
+
+See [README](../README.md#install-or-update) for the commands. The end-user
+scripts pin checksums obtained from the independently verified signed release
+inventory; they do not claim independent Ed25519 verification on the user's
+machine. Explicit alpha selection is required. Use review mode before installing
+and prefer a reviewed commit pin in place of `main` when desired. The existing
+public helper URLs must remain live until these canonical URLs return the exact
+reviewed bytes and the remote review entry point succeeds. Retire or redirect
+that helper only as a separate, explicitly authorized decision; existing links
+must not break silently. Native portable bootstrap installation on Windows/macOS
+remains unverified. This migration does not modify the immutable release or
+claim new MSI/DMG availability.
+
 ## Native installer rehearsal and simple Alpha.4 commands
 
 Linux alpha.4 already has a native Debian package. On compatible Linux amd64,
