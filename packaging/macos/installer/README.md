@@ -1,7 +1,10 @@
 # Native DMG rehearsal (not a published installer)
 
-The manual `Native installer rehearsal` workflow uses the same exact native
-portable artifacts and source verification as the existing release pipeline.
+The opt-in `Native installer rehearsal` workflow authenticates the already
+published immutable Alpha.4 portable asset and pinned Ed25519 inventory, with
+the original d330c138 source commit separate from the packaging checkout.
+On native macOS, Apple CryptoKit verifies the signature without installing
+a new OpenSSL toolchain.
 `build-and-test.sh` makes a compressed read-only image with Pira.app, the optional
 CLI, original notices and build info, and the conventional Applications shortcut.
 It validates and mounts the image, checks the exact payload bytes, copies the app

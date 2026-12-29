@@ -77,7 +77,7 @@ def signed_artifact(raw, args):
     return f["sha256"], f["size_bytes"]
 
 
-def download(work, args):
+def download(work, args, signature_verifier=None):
     prefix = f"https://github.com/{COMMON.REPO}/releases/download/v{args.version}/"
     assets = None
     if args.bundle is None:
@@ -99,8 +99,11 @@ def download(work, args):
     signature = obtain("release-manifest.sig", 64)
     key = obtain("pira-release-ed25519.der", 44)
     require(digest(key) == PIN and key.stat().st_size == 44 and signature.stat().st_size == 64, "release key or signature differs")
-    subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-rawin", "-inkey", str(key),
-                    "-in", str(manifest), "-sigfile", str(signature)], check=True, stdin=subprocess.DEVNULL, timeout=30)
+    if signature_verifier is None:
+        subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-keyform", "DER", "-rawin", "-inkey", str(key),
+                        "-in", str(manifest), "-sigfile", str(signature)], check=True, stdin=subprocess.DEVNULL, timeout=30)
+    else:
+        signature_verifier(key, manifest, signature)
     h, size = signed_artifact(manifest.read_bytes(), args)
     name = TARGETS[args.target]
     if assets is not None:

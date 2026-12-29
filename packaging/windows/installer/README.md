@@ -9,11 +9,15 @@ with bounds checked; this is the separate alpha installer track, not the future
 stable version scheme. The exact semantic version remains in the installed CLI
 and bundled build metadata. MSI product metadata uses the required numeric version.
 
-The opt-in manual `Native installer rehearsal` workflow builds the input from the
-same exact source commit, reruns native portable verification, checks the reviewed
-WiX runner version and builds the MSI with normal validation enabled. It installs,
-compares every packaged byte, tests the CLI version, repeats the same-version
-install, and uninstalls on a disposable hosted Windows runner. Native results are
-not yet available. Standard-user privilege behavior and cross-version upgrades
-still need a separately provisioned real Windows desktop test. The candidate is
+The opt-in `Native installer rehearsal` workflow authenticates the already
+published immutable Alpha.4 portable asset and its Ed25519 inventory (source
+commit d330c138), independently records the packaging checkout commit, checks
+the hosted WiX 3.14 family and builds with normal validation enabled. It installs
+a private synthetic older registration-version MSI built from the same verified
+payload, upgrades to the actual Alpha.4 MSI, requires explicit downgrade refusal,
+checks the Start menu shortcut and every installed byte, tests the CLI, repeats
+the same-version install, and uninstalls on a disposable hosted Windows runner.
+The synthetic fixture is never uploaded; this is not a test of old binary or user
+data migration. Native results are not yet available. Standard-user privilege
+behavior and real cross-version binary upgrades need a separate Windows desktop test. The candidate is
 not Authenticode signed and does not bypass native security policy.

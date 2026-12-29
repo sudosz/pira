@@ -264,10 +264,14 @@ macOS third-party tap offers `brew install --cask sudosz/pira/pira-alpha` and
 are experimental; clean package-manager installation is unverified and native
 OS trust limits still apply.
 
-A manual-only native installer rehearsal workflow now prepares an MSI for Windows
-and DMGs for both macOS architectures from their exact current-source verified
-portable producers. This does not change the existing release matrix or add a
-push trigger. See [Windows](../packaging/windows/installer/README.md) and
+An opt-in native installer rehearsal workflow prepares an MSI for Windows
+and DMGs for both macOS architectures by authenticating the already published
+immutable Alpha.4 portable assets; it does not rebuild the application. Each
+result records the original d330c138 source commit and separate packaging commit.
+The first run is designed for a push only to `review/native-installers-alpha4`
+(the workflow is not yet present on main for manual dispatch); it does not change
+the existing main release matrix. A later manual dispatch is also available if
+the workflow is adopted on main. See [Windows](../packaging/windows/installer/README.md) and
 [macOS](../packaging/macos/installer/README.md). No native installer has yet been
 built, signed, published, or tested through this new workflow. Immutable alpha.4
 will not be modified to attach future installer artifacts.

@@ -2,17 +2,22 @@
 # Hosted native DMG rehearsal. Never sign, publish or bypass Gatekeeper.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $(uname -s) == Darwin ]]
-artifacts=${1:?artifact directory}; out=${2:?output directory}; commit=${3:?commit}; arch=${4:?architecture}
+input=${1:?verified payload directory}; out=${2:?output directory}; commit=${3:?commit}; arch=${4:?architecture}
 [[ $(uname -m) == "$arch" && "$arch" =~ ^(arm64|x86_64)$ && "$commit" =~ ^[a-f0-9]{40}$ ]]
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
-python3 "$root/scripts/ci/macos-portable.py" verify "$artifacts" "$commit" "$arch" --profile release
-version=$(sed -n 's/^version = "\([0-9.]*-alpha\.[0-9]*\)"$/\1/p' "$root/Cargo.toml")
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+version=0.1.0-alpha.4
+python3 - "$input" "$commit" "$arch" <<'PYVERIFY'
+import hashlib, json, pathlib, sys
+root=pathlib.Path(sys.argv[1]); m=json.loads((root/'INSTALLER-PROVENANCE.json').read_text())
+assert m['schema']=='pira-native-wrapper-rehearsal-v1' and m['source_commit']=='d330c13828fecb23badfb53c9edabbecf35c2b2b' and m['packaging_commit']==sys.argv[2] and m['target']=='macos-'+sys.argv[3] and m['version']=='0.1.0-alpha.4'
+payload=root/'payload'; files={p.relative_to(payload).as_posix(): hashlib.file_digest(p.open('rb'),'sha256').hexdigest() for p in payload.rglob('*') if p.is_file()}
+assert files==m['files']
+PYVERIFY
 work=$(mktemp -d "$RUNNER_TEMP/pira-dmg.XXXXXX"); mounted=0
 cleanup() { if [[ $mounted == 1 ]]; then hdiutil detach "$work/mount"; fi; rm -rf -- "$work"; }
 trap cleanup EXIT
 mkdir "$work/payload" "$work/mount" "$work/installed"; mkdir -p "$out"
-tar -xzf "$artifacts/Pira-macOS-$arch-release.tar.gz" -C "$work/payload"
+ditto "$input/payload" "$work/payload"
 ln -s /Applications "$work/payload/Applications"
 dmg="$out/Pira-$version-macOS-$arch.dmg"
 hdiutil create -volname 'Pira Alpha' -srcfolder "$work/payload" -format UDZO -ov "$dmg"
@@ -25,5 +30,6 @@ ditto "$work/mount/Pira.app" "$work/installed/Pira.app"
 cmp "$work/payload/Pira.app/Contents/MacOS/pira-desktop" "$work/installed/Pira.app/Contents/MacOS/pira-desktop"
 [[ $("$work/mount/pira" --version) == "pira $version" ]]
 (cd -- "$out"; shasum -a 256 "${dmg##*/}" > SHA256SUMS)
-cp -- "$artifacts/BUILD-INFO.json" "$out/BUILD-INFO.json"
+cp -- "$input/payload/BUILD-INFO.json" "$out/BUILD-INFO.json"
+cp -- "$input/INSTALLER-PROVENANCE.json" "$out/INSTALLER-PROVENANCE.json"
 printf '%s\n' 'Unsigned DMG mounted read-only, exact payload verified, app copied into a disposable directory, CLI version passed. Developer ID/notarization and Gatekeeper acceptance are not verified.'
