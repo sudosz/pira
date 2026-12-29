@@ -1,0 +1,76 @@
+name: Native installer target
+on:
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      runner:
+        required: true
+        type: string
+      draft-id:
+        type: string
+        default: ''
+      approved-commit:
+        type: string
+        default: ''
+      draft-mode:
+        type: boolean
+        default: false
+jobs:
+  native:
+    name: ${{ inputs.target }} native wrapper
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate authorized existing draft
+        if: inputs.draft-mode
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIRA_DRAFT_ID: ${{ inputs.draft-id }}
+          PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/release/native-installer-draft.py --preflight
+      - name: Download and verify immutable signed Alpha.4 portable payload (Windows)
+        if: inputs.target == 'windows-x64'
+        shell: pwsh
+        run: python scripts/release/prepare-published-portable.py --target windows-x64 --output (Join-Path $env:RUNNER_TEMP 'pira-input') --packaging-commit $env:GITHUB_SHA
+      - name: Build and exercise MSI from verified payload
+        if: inputs.target == 'windows-x64'
+        shell: pwsh
+        run: ./packaging/windows/installer/build-and-test.ps1 -PayloadDirectory (Join-Path $env:RUNNER_TEMP 'pira-input') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'pira-installer') -Commit $env:GITHUB_SHA
+      - name: Download and verify immutable signed Alpha.4 portable payload (macOS)
+        if: startsWith(inputs.target, 'macos-')
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: python3 scripts/release/prepare-published-portable.py --target "$TARGET" --output "$RUNNER_TEMP/pira-input" --packaging-commit "$GITHUB_SHA"
+      - name: Build and verify mounted native image
+        if: startsWith(inputs.target, 'macos-')
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: bash packaging/macos/installer/build-and-test.sh "$RUNNER_TEMP/pira-input" "$RUNNER_TEMP/pira-installer" "$GITHUB_SHA" "${TARGET#macos-}"
+      - name: Verify native installer output and record hashes
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer"
+      - name: Stage verified files on the pre-existing unpublished companion draft
+        if: inputs.draft-mode
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PIRA_DRAFT_ID: ${{ inputs.draft-id }}
+          PIRA_APPROVED_COMMIT: ${{ inputs.approved-commit }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; else py=python3; fi
+          "$py" scripts/release/native-installer-draft.py --target "$TARGET" --output "$RUNNER_TEMP/pira-installer" --upload

@@ -1,58 +1,50 @@
 name: Native installer rehearsal
 on:
-  # New workflow dispatch is not available until a workflow exists on main.
-  # This exact review-branch push is the only initial trigger; no app rebuild.
+  # Push a reviewed exact commit; no main push trigger or app rebuild.
   push:
     branches: [review/native-installers-alpha4]
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
-  windows-msi:
-    name: Windows per-user MSI rehearsal
-    runs-on: windows-2025
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download and verify immutable signed Alpha.4 portable payload
-        shell: pwsh
-        run: python scripts/release/prepare-published-portable.py --target windows-x64 --output (Join-Path $env:RUNNER_TEMP 'pira-input') --packaging-commit $env:GITHUB_SHA
-      - name: Build and exercise MSI from verified payload
-        shell: pwsh
-        run: ./packaging/windows/installer/build-and-test.ps1 -PayloadDirectory (Join-Path $env:RUNNER_TEMP 'pira-input') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'pira-installer') -Commit $env:GITHUB_SHA
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pira-alpha4-msi-unsigned-${{ github.sha }}
-          path: ${{ runner.temp }}/pira-installer/
-          if-no-files-found: error
-  macos-dmg:
-    name: macOS ${{ matrix.arch }} DMG rehearsal
+  verify:
+    if: vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID == '' && vars.PIRA_NATIVE_INSTALLERS_COMMIT == ''
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: x86_64
+          - target: windows-x64
+            runner: windows-2025
+          - target: macos-x86_64
             runner: macos-15-intel
-          - arch: arm64
+          - target: macos-arm64
             runner: macos-15
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Download and verify immutable signed Alpha.4 portable payload
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-        run: python3 scripts/release/prepare-published-portable.py --target "macos-$EXPECTED_ARCH" --output "$RUNNER_TEMP/pira-input" --packaging-commit "$GITHUB_SHA"
-      - name: Build and verify mounted native image
-        env:
-          EXPECTED_ARCH: ${{ matrix.arch }}
-        run: bash packaging/macos/installer/build-and-test.sh "$RUNNER_TEMP/pira-input" "$RUNNER_TEMP/pira-installer" "$GITHUB_SHA" "$EXPECTED_ARCH"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: pira-alpha4-dmg-${{ matrix.arch }}-unsigned-${{ github.sha }}
-          path: ${{ runner.temp }}/pira-installer/
-          if-no-files-found: error
+    permissions:
+      contents: read
+    uses: ./.github/workflows/native-installer-job.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ matrix.runner }}
+  draft:
+    # Only the owner-configured, exact reviewed commit may stage a draft.
+    # No Actions artifacts are retained in either mode.
+    if: vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID != '' || vars.PIRA_NATIVE_INSTALLERS_COMMIT != ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x64
+            runner: windows-2025
+          - target: macos-x86_64
+            runner: macos-15-intel
+          - target: macos-arm64
+            runner: macos-15
+    permissions:
+      contents: write
+    uses: ./.github/workflows/native-installer-job.yml
+    with:
+      target: ${{ matrix.target }}
+      runner: ${{ matrix.runner }}
+      draft-id: ${{ vars.PIRA_NATIVE_INSTALLERS_DRAFT_ID }}
+      approved-commit: ${{ vars.PIRA_NATIVE_INSTALLERS_COMMIT }}
+      draft-mode: true
