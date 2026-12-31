@@ -37,21 +37,27 @@ This `install` branch is the installation entry point, separate from application
 
 ### Install or update
 
-Linux (Debian/Ubuntu x64) and macOS (Intel/Apple Silicon with Homebrew):
+One command works on Linux x86-64 (glibc 2.39+), macOS Intel/Apple Silicon, and Windows x64. The installer detects the OS and architecture, verifies the pinned Alpha.4 release metadata and exact archive bytes, and installs or updates without sudo, Homebrew, AUR, or Scoop:
+
+Linux and macOS:
 
 ```bash
-s=$(curl -fsSL https://raw.githubusercontent.com/sudosz/pira/install/install.sh) && [[ $s == '#!'* ]] && bash -c "$s" -- --alpha
+curl -fsSL https://raw.githubusercontent.com/sudosz/pira/install/install.sh | bash
 ```
 
 Windows x64 (PowerShell):
 
 ```powershell
-$s=(iwr -useb https://raw.githubusercontent.com/sudosz/pira/install/install-alpha.ps1 -ErrorAction Stop).Content; if ([string]::IsNullOrWhiteSpace($s)) { throw 'Empty installer response' }; iex $s
+iwr -useb https://raw.githubusercontent.com/sudosz/pira/install/install.ps1 | iex
 ```
 
-Rerun the same command to install or update to the version pinned in the reviewed script. The downloaded code is executed in your shell; inspect [install.sh](install.sh) or [install-alpha.ps1](install-alpha.ps1) first. Use `--alpha --review` on Bash or `-Review` on the saved explicit-alpha PowerShell script to verify the pinned archive without installing it. The legacy `install.ps1 -Alpha` form remains available. The scripts use per-platform SHA-256 digests verified against the signed Alpha.4 inventory, not native publisher signatures or an independent Ed25519 check on your machine.
+Rerun the command to check the installed version or update to the version pinned in the reviewed script. Unsupported architectures fail closed: Alpha.4 publishes Linux x86-64, macOS arm64/x86-64, and Windows x64 only.
 
-Linux uses normal APT confirmation; macOS uses the owner-maintained [Homebrew tap](https://github.com/sudosz/homebrew-pira); Windows installs the reviewed portable files per user, creates a Start menu shortcut, retains earlier versions and settings, and preserves Internet-origin marks. Native installers are available separately from the companion release. The [Scoop bucket](https://github.com/sudosz/scoop-pira) is another Windows option. The scripts do not set execution-policy overrides or auto-launch Pira.
+The shell installer pins the Ed25519-signed release manifest and asset SHA-256 digests, verifies the Ed25519 signature with OpenSSL when supported (otherwise the pinned manifest SHA-256), validates archive paths and metadata, and checks Linux glibc, runtime libraries, and the CLI before activating. It never calls sudo and never installs a package manager. Linux installs under `${XDG_DATA_HOME:-~/.local/share}/pira`, links `~/.local/bin/pira`/`pira-desktop`, and adds a user desktop entry and icon. macOS installs under `~/Library/Application Support/Pira`, links `~/Applications/Pira.app` and `~/.local/bin/pira`, and does not bypass Gatekeeper. Updates are staged and atomically activated; a failed update rolls back, older versions are retained, and `--rollback` switches to the previous version. `--review` verifies and inspects the download without installing. Missing Linux dependencies fail with a distro-specific package hint (for example `pacman`, `dnf`, or `apt-get`) and no change is made.
+
+Windows x64 installs the verified portable ZIP under `%LOCALAPPDATA%\Programs\Pira Alpha`, creates a per-user Start menu shortcut, retains older versions and settings, preserves Internet-origin marks for SmartScreen, and accepts `-Rollback` when saved as a script (`-Review` verifies without installing). It verifies the pinned release manifest SHA-256, ZIP inventory, metadata, and exact SHA-256 digest. Windows has no built-in Ed25519 check in this script; the signed manifest hash and asset digest are still pinned.
+
+The scripts use per-platform SHA-256 digests verified against the signed Alpha.4 inventory, not native publisher signatures. The macOS app is unsigned and not notarized; Gatekeeper may block launch. The Windows ZIP and companion MSI are unsigned; SmartScreen warnings remain. Do not bypass OS security controls. The Windows `install-alpha.ps1` URL remains a compatibility forwarder, and the legacy `install.ps1 -Alpha` form is accepted. Native MSI/DMG companions remain separate in the [installer companion release](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4-installers.1). Inspect [install.sh](install.sh) or [install.ps1](install.ps1) before piping code into your shell.
 
 To build from source, start with **Ubuntu 24.04 x86-64** and a desktop session, Git and Rustup. Follow the [Ubuntu 24.04 desktop build prerequisites](https://github.com/sudosz/pira/blob/v0.1.0-alpha.4/docs/build-from-source.md), then build the exact published [Alpha.4 source tag](https://github.com/sudosz/pira/tree/v0.1.0-alpha.4) as your regular user:
 

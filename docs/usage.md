@@ -6,7 +6,7 @@ Use the desktop or CLI on a small sample folder before working with real files.
 
 ## Try the alpha
 
-There are no public installer releases yet. To try the supported default-branch desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
+The [README](../README.md#install-or-update) lists the current one-command Alpha.4 installers for Linux x86-64, macOS Intel/Apple Silicon, and Windows x64. They install per user without sudo or a package manager, verify the pinned release metadata and archive, and can update or roll back. To build the desktop from source instead, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
 git clone https://github.com/sudosz/pira.git
