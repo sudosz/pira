@@ -782,7 +782,7 @@ class InstallerTests(unittest.TestCase):
     def test_current_marker_must_match_pinned_provenance(self):
         for field, value, message in (
             ("commit", "f" * 40, "current install marker commit differs from pinned release"),
-            ("pubkey_sha256", "0" * 64, "current install marker public key differs from pinned release"),
+            ("pubkey_sha256", "0" * 64, "install marker public key differs from pinned release signer"),
             ("release_manifest_sha256", "0" * 64, "current install marker release manifest differs from pinned release"),
             ("sha256", "0" * 64, "current install marker asset digest differs from pinned release"),
             ("trust", "migrated-legacy-v1", "install marker trust basis is invalid"),
@@ -804,6 +804,32 @@ class InstallerTests(unittest.TestCase):
                 self.assertNotEqual(rerun.returncode, 0)
                 self.assertIn(message, rerun.stderr)
                 self.assertEqual(len(fixture.requests), before)
+
+    def test_rollback_rejects_old_version_signed_by_attacker_key(self):
+        fixture = self.new_fixture()
+        result = self.run_curl_pipe(fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        root = fixture.home / ".local" / "opt" / "pira"
+        attacker_area = tempfile.TemporaryDirectory(prefix="pira-attacker-key-")
+        self.addCleanup(attacker_area.cleanup)
+        attacker = Signer(attacker_area.name)
+        sentinel = b"#!/bin/sh\ntouch \"$HOME/attacker-executed\"\nprintf 'pira attacker\\n'\n"
+        provenance = signed_provenance(
+            attacker, OLD_VERSION, OLD_COMMIT,
+            f"pira-{OLD_VERSION}-linux-amd64.tar.gz", OLD_SHA,
+        )
+        write_linux_version(
+            root / "versions" / OLD_VERSION, OLD_VERSION, marker="v2",
+            commit=OLD_COMMIT, asset_sha=OLD_SHA, provenance=provenance,
+            pira_script=sentinel,
+        )
+        (root / "previous").symlink_to(f"versions/{OLD_VERSION}")
+        rollback = self.run_script(fixture, args=["--rollback"])
+        self.assertNotEqual(rollback.returncode, 0)
+        self.assertIn("public key differs from pinned release signer", rollback.stderr)
+        self.assertFalse((fixture.home / "attacker-executed").exists())
+        self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
+        self.assertEqual(os.readlink(root / "previous"), f"versions/{OLD_VERSION}")
 
     def test_rollback_requires_genuine_signed_provenance(self):
         with self.subTest("tampered old provenance signature"):

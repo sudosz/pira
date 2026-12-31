@@ -791,10 +791,11 @@ validate_version_dir() {
     *) fail "unknown platform in install marker validation: $expected_platform" ;;
   esac
   [[ $asset_value == "$expected_asset" ]] || fail "install marker asset differs in $marker"
+  [[ $mpubsha == "$expected_pubkey_sha" ]] ||
+    fail "install marker public key differs from pinned release signer: $marker"
   if [[ $expected_version == "$version" && $expected_platform == "$platform" ]]; then
     [[ $mcommit == "$commit" ]] || fail "current install marker commit differs from pinned release."
     [[ $mrmsha == "$expected_release_manifest_sha" ]] || fail "current install marker release manifest differs from pinned release."
-    [[ $mpubsha == "$expected_pubkey_sha" ]] || fail "current install marker public key differs from pinned release."
     [[ $msha == "$asset_sha" ]] || fail "current install marker asset digest differs from pinned release."
   fi
   if [[ -n $expected_target_sha && $msha != "$expected_target_sha" ]]; then
