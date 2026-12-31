@@ -81,12 +81,14 @@ function Assert-Payload([string]$Source, [string]$Destination) {
     }
 }
 
-function Write-VersionMarker([string]$Directory, [string]$MarkerVersion, [string]$MarkerSha256) {
+function Write-VersionMarker([string]$Directory, [string]$MarkerVersion, [string]$MarkerCommit, [string]$MarkerSha256) {
     $hashes = Get-PayloadHashes $Directory
     $marker = [ordered]@{
-        schema = 'pira-portable-version-v1'
+        schema = 'pira-portable-version-v2'
         version = $MarkerVersion
-        commit = $commit
+        commit = $MarkerCommit
+        asset = 'Pira-Windows-x64-release.zip'
+        releaseManifestSha256 = $releaseManifestHash
         sha256 = $MarkerSha256
         files = $hashes
     }
@@ -104,29 +106,27 @@ function Assert-VersionMarker([string]$Directory, [string]$ExpectedVersion, [str
     Assert-PlainDirectory $Directory
     $path = Join-Path $Directory $markerName
     if (-not (Test-Path -LiteralPath $path)) {
-        $files = @(Get-ChildItem -LiteralPath $Directory -Force)
-        if ($files.Count -ne $expected.Count) { throw "Previous version payload inventory differs: $Directory" }
-        foreach ($name in $expected) {
-            $item = Get-Item -LiteralPath (Join-Path $Directory $name) -Force
-            if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.Length -le 0) {
-                throw "Previous version payload differs: $name"
-            }
-        }
-        return
+        throw "Legacy or markerless Pira version cannot be verified; refusing to use $Directory."
     }
     $item = Get-Item -LiteralPath $path -Force
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected version marker.' }
     $marker = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-    if (($marker.schema -cne 'pira-portable-version-v1') -or ($marker.version -cne $ExpectedVersion) -or
-        ($marker.commit -cne $commit) -or ($marker.sha256 -cnotmatch '^[0-9a-f]{64}$') -or
+    if (($marker.schema -cne 'pira-portable-version-v2') -or ($marker.version -cne $ExpectedVersion) -or
+        ($marker.commit -cnotmatch '^[0-9a-f]{40}$') -or
+        ($marker.asset -cne 'Pira-Windows-x64-release.zip') -or
+        ($marker.releaseManifestSha256 -cnotmatch '^[0-9a-f]{64}$') -or
+        ($marker.sha256 -cnotmatch '^[0-9a-f]{64}$') -or
         ($ExpectedSha256 -and ($marker.sha256 -cne $ExpectedSha256))) {
-        throw 'Previous version marker differs.'
+        throw 'Version marker differs.'
     }
+    $entries = @(Get-ChildItem -LiteralPath $Directory -Force)
+    $payloadEntries = @($entries | Where-Object { $_.Name -cne $markerName })
+    if ($payloadEntries.Count -ne $expected.Count) { throw "Version payload inventory differs: $Directory" }
     $currentHashes = Get-PayloadHashes $Directory
     foreach ($name in $expected) {
         $property = $marker.files.PSObject.Properties[$name]
         if ($null -eq $property -or $property.Value -cne $currentHashes[$name]) {
-            throw "Previous version payload differs: $name"
+            throw "Version payload differs: $name"
         }
     }
 }
@@ -195,7 +195,12 @@ function Write-RootMarker([string]$MarkerPath, $State) {
 }
 
 if (-not $env:LOCALAPPDATA -or -not [IO.Path]::IsPathRooted($env:LOCALAPPDATA)) { throw 'LOCALAPPDATA unavailable.' }
-$root = Join-Path $env:LOCALAPPDATA 'Programs/Pira Alpha'
+$localAppData = [IO.Path]::GetFullPath($env:LOCALAPPDATA)
+if ([IO.Path]::GetPathRoot($localAppData) -eq $localAppData) { throw 'Refusing filesystem root as LOCALAPPDATA.' }
+$root = [IO.Path]::GetFullPath((Join-Path $localAppData 'Programs/Pira Alpha'))
+if ([IO.Path]::GetPathRoot($root) -eq $root -or -not $root.StartsWith($localAppData + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Refusing unsafe install root.'
+}
 $marker = Join-Path $root 'current.json'
 $state = $null
 $installedVersion = $null
@@ -320,11 +325,7 @@ try {
                 throw 'Existing Internet-origin mark is missing; no security override applied.'
             }
         }
-        if (-not (Test-Path -LiteralPath (Join-Path $dest $markerName))) {
-            Write-VersionMarker $dest $version $hash
-        } else {
-            Assert-VersionMarker $dest $version $hash
-        }
+        Assert-VersionMarker $dest $version $hash
     } else {
         $stage = Join-Path $root ('.stage-' + [Guid]::NewGuid().ToString('N'))
         [void][IO.Directory]::CreateDirectory($stage)
@@ -333,7 +334,7 @@ try {
                 Copy-Item -LiteralPath (Join-Path $payload $name) -Destination (Join-Path $stage $name)
             }
             Assert-Payload $payload $stage
-            Write-VersionMarker $stage $version $hash
+            Write-VersionMarker $stage $version $commit $hash
             # Preserve the Internet-origin mark on executables, never disable SmartScreen.
             foreach ($exe in @('pira.exe','pira-desktop.exe')) {
                 $file = Join-Path $stage $exe
@@ -352,12 +353,7 @@ try {
     if ($installedVersion -and $installedVersion -cne $version) {
         $oldDir = Join-Path $root $installedVersion
         if (Test-Path -LiteralPath $oldDir) {
-            if (-not (Test-Path -LiteralPath (Join-Path $oldDir $markerName))) {
-                Assert-VersionMarker $oldDir $installedVersion
-                Write-VersionMarker $oldDir $installedVersion $installedSha
-            } else {
-                Assert-VersionMarker $oldDir $installedVersion $installedSha
-            }
+            Assert-VersionMarker $oldDir $installedVersion $installedSha
         }
     }
 

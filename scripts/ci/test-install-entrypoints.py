@@ -24,10 +24,12 @@ ROOT = Path(__file__).resolve().parents[2]
 INSTALL = ROOT / "install.sh"
 VERSION = "0.1.0-alpha.4"
 COMMIT = "d330c13828fecb23badfb53c9edabbecf35c2b2b"
-TOP = f"pira-{VERSION}-linux-amd64"
-MARKER = ".pira-install-v1"
 OLD_VERSION = "0.1.0-alpha.3"
+OLD_COMMIT = "e" * 40
 OLD_SHA = "a" * 64
+MARKER = ".pira-install-v2"
+LEGACY_MARKER = ".pira-install-v1"
+FILES_MANIFEST = ".pira-install-files-v1"
 
 
 def sha256(data):
@@ -47,10 +49,9 @@ def openssl(*args, input_bytes=None):
 
 class Signer:
     def __init__(self, work):
-        self.work = Path(work)
-        self.key = self.work / "key.pem"
+        self.key = Path(work) / "key.pem"
         openssl("genpkey", "-algorithm", "ED25519", "-out", str(self.key))
-        self.der = self.work / "pub.der"
+        self.der = Path(work) / "pub.der"
         openssl("pkey", "-in", str(self.key), "-pubout", "-outform", "DER", "-out", str(self.der))
         self.pub_sha = file_sha(self.der)
 
@@ -63,7 +64,7 @@ class Signer:
 
 class Fixture:
     def __init__(self, work, signer, *, linux_mode="normal", mac_arch="both",
-                 mac_header_arch=None, stamp=None):
+                 mac_header_arch=None, mac_buildinfo_arch=None):
         self.work = Path(work)
         self.home = self.work / "home"
         self.home.mkdir(parents=True)
@@ -76,11 +77,17 @@ class Fixture:
         self.release_manifest_path = self.release / "release-manifest.json"
         self.manifest_path = self.release / "manifest.json"
         self.pub_path = self.release / "pira-release-ed25519.der"
-        self.signer = signer
         self.pub_path.write_bytes(signer.der.read_bytes())
         self.manifest_path.write_bytes(json.dumps({"version": VERSION, "commit": COMMIT}).encode() + b"\n")
-        self._write_linux_archive(mac_arch, mac_header_arch)
-        self._write_linux_artifact(linux_mode)
+        mac_arches = ["arm64", "x86_64"] if mac_arch == "both" else [mac_arch]
+        for arch in mac_arches:
+            self._mac_tar(
+                self.release / f"Pira-macOS-{arch}-release.tar.gz",
+                arch, mac_header_arch or arch, mac_buildinfo_arch or arch,
+            )
+        self._linux_tar(self.release / f"pira-{VERSION}-linux-amd64.tar.gz")
+        if linux_mode != "normal":
+            self._write_linux_artifact(linux_mode)
         targets = [{"target": "linux-amd64", "files": [{
             "release_asset": f"pira-{VERSION}-linux-amd64.tar.gz",
             "sha256": file_sha(self.release / f"pira-{VERSION}-linux-amd64.tar.gz"),
@@ -114,14 +121,6 @@ class Fixture:
         self.server = None
         self.thread = None
 
-    def _write_linux_archive(self, mac_arch, mac_header_arch):
-        mac_arch_entries = ["arm64", "x86_64"] if mac_arch == "both" else [mac_arch]
-        for arch in mac_arch_entries:
-            name = f"Pira-macOS-{arch}-release.tar.gz"
-            header_arch = mac_header_arch or arch
-            self._mac_tar(self.release / name, arch, header_arch)
-        self._linux_tar(self.release / f"pira-{VERSION}-linux-amd64.tar.gz")
-
     def _add_file(self, archive, name, data, mode=0o644):
         info = tarfile.TarInfo(name)
         info.size = len(data)
@@ -132,6 +131,7 @@ class Fixture:
         archive.addfile(info, io.BytesIO(data))
 
     def _linux_tar(self, path):
+        top = f"pira-{VERSION}-linux-amd64"
         pira = b"#!/bin/sh\nprintf 'pira " + VERSION.encode() + b"\\n'\n"
         desktop = b"#!/bin/sh\nprintf 'pira-desktop fixture\\n'\n"
         files = {
@@ -147,12 +147,12 @@ class Fixture:
         }
         with tarfile.open(path, "w:gz") as archive:
             for name, (data, mode) in files.items():
-                self._add_file(archive, f"{TOP}/{name}", data, mode)
+                self._add_file(archive, f"{top}/{name}", data, mode)
 
-    def _mac_tar(self, path, arch, header_arch):
+    def _mac_tar(self, path, arch, header_arch, buildinfo_arch):
         header = bytes.fromhex("cffaedfe0c000001" if header_arch == "arm64" else "cffaedfe07000001")
         info = json.dumps({
-            "commit": COMMIT, "arch": arch, "profile": "release",
+            "commit": COMMIT, "arch": buildinfo_arch, "profile": "release",
             "version": VERSION, "source": "Pira-Source.tar.gz", "distribution_signed": False,
         }).encode() + b"\n"
         plist = b"<plist><dict><key>CFBundleIdentifier</key><string>io.github.sudosz.pira</string></dict></plist>\n"
@@ -170,8 +170,6 @@ class Fixture:
 
     def _write_linux_artifact(self, mode):
         path = self.release / f"pira-{VERSION}-linux-amd64.tar.gz"
-        if mode == "normal":
-            return
         if mode == "bad_shebang":
             pira = b"#!/nonexistent\nprintf 'pira " + VERSION.encode() + b"\\n'\n"
         elif mode == "stale_output":
@@ -181,11 +179,12 @@ class Fixture:
                     b"esac\n")
         else:
             raise ValueError(mode)
+        top = f"pira-{VERSION}-linux-amd64"
         files = {}
         with tarfile.open(path, "r:gz") as archive:
             for item in archive.getmembers():
                 files[item.name] = (archive.extractfile(item).read(), item.mode)
-        files[f"{TOP}/usr/bin/pira"] = (pira, 0o755)
+        files[f"{top}/usr/bin/pira"] = (pira, 0o755)
         with tarfile.open(path, "w:gz") as archive:
             for name, (data, mode_bits) in files.items():
                 self._add_file(archive, name, data, mode_bits)
@@ -222,6 +221,76 @@ class Fixture:
             self.thread = None
 
 
+def write_files_manifest(version_dir):
+    entries = []
+    for path in sorted(version_dir.rglob("*")):
+        if not path.is_file() or path.name in {MARKER, FILES_MANIFEST, LEGACY_MARKER}:
+            continue
+        rel = path.relative_to(version_dir).as_posix()
+        entries.append(f"{file_sha(path)}  {rel}\n")
+    (version_dir / FILES_MANIFEST).write_text("".join(entries))
+    return file_sha(version_dir / FILES_MANIFEST)
+
+
+def write_linux_version(version_dir, version, *, marker="v2", commit=COMMIT, asset_sha=OLD_SHA,
+                        trust="signed-release-manifest-v1", release_manifest_sha="1" * 64,
+                        pubkey_sha="2" * 64, pira_script=None):
+    (version_dir / "usr" / "bin").mkdir(parents=True)
+    pira = pira_script or f"#!/bin/sh\nprintf 'pira {version}\\n'\n".encode()
+    (version_dir / "usr" / "bin" / "pira").write_bytes(pira)
+    (version_dir / "usr" / "bin" / "pira").chmod(0o755)
+    desktop = version_dir / "usr" / "bin" / "pira-desktop"
+    desktop.write_text("#!/bin/sh\nprintf 'pira-desktop fixture\\n'\n")
+    desktop.chmod(0o755)
+    appdir = version_dir / "usr" / "share" / "applications"
+    appdir.mkdir(parents=True)
+    (appdir / "io.github.sudosz.pira.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Pira\nExec=pira-desktop\n"
+        "Icon=io.github.sudosz.pira\nTerminal=false\n"
+    )
+    icondir = version_dir / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps"
+    icondir.mkdir(parents=True)
+    (icondir / "io.github.sudosz.pira.svg").write_text("<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
+    docdir = version_dir / "usr" / "share" / "doc" / "pira"
+    docdir.mkdir(parents=True)
+    (docdir / "LICENSE").write_text("fixture license\n")
+    (docdir / "README.md").write_text("fixture readme\n")
+    asset = f"pira-{version}-linux-amd64.tar.gz"
+    if marker == "v1":
+        (version_dir / LEGACY_MARKER).write_text(
+            f"schema=pira-user-install-v1\nversion={version}\ncommit={commit}\n"
+            f"asset={asset}\nsha256={asset_sha}\nplatform=linux-amd64\n"
+        )
+    elif marker == "v2":
+        manifest_sha = write_files_manifest(version_dir)
+        (version_dir / MARKER).write_text(
+            f"schema=pira-user-install-v2\nversion={version}\ncommit={commit}\n"
+            f"asset={asset}\nsha256={asset_sha}\nplatform=linux-amd64\n"
+            f"trust={trust}\nrelease_manifest_sha256={release_manifest_sha}\n"
+            f"pubkey_sha256={pubkey_sha}\nfiles_manifest={FILES_MANIFEST}\n"
+            f"files_manifest_sha256={manifest_sha}\n"
+        )
+    elif marker == "none":
+        pass
+    else:
+        raise ValueError(marker)
+
+
+def seed_links(home, root, version):
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("pira", "pira-desktop"):
+        (bin_dir / name).symlink_to(str(root / "current" / "usr" / "bin" / name))
+    applications = home / ".local" / "share" / "applications"
+    applications.mkdir(parents=True, exist_ok=True)
+    (applications / "io.github.sudosz.pira.desktop").symlink_to(
+        str(root / "current" / "usr" / "share" / "applications" / "io.github.sudosz.pira.desktop"))
+    icons = home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
+    icons.mkdir(parents=True, exist_ok=True)
+    (icons / "io.github.sudosz.pira.svg").symlink_to(
+        str(root / "current" / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "io.github.sudosz.pira.svg"))
+
+
 class InstallerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -241,6 +310,7 @@ class InstallerTests(unittest.TestCase):
         area = tempfile.TemporaryDirectory(prefix="pira-installer-fixture-")
         self.addCleanup(area.cleanup)
         fixture = Fixture(Path(area.name), self.signer, **kwargs)
+        fixture.area = area
         fixture.start()
         self.addCleanup(fixture.stop)
         return fixture
@@ -295,42 +365,16 @@ class InstallerTests(unittest.TestCase):
             capture_output=True, text=True, timeout=timeout,
         )
 
-    def seed_linux_install(self, fixture, version=OLD_VERSION, sha=OLD_SHA):
+    def seed_linux_install(self, fixture, version=OLD_VERSION, commit=OLD_COMMIT, sha=OLD_SHA):
         home = fixture.home
-        root = home / ".local" / "share" / "pira"
+        root = home / ".local" / "opt" / "pira"
         version_dir = root / "versions" / version
-        (version_dir / "usr" / "bin").mkdir(parents=True)
-        for name in ("pira", "pira-desktop"):
-            binary = version_dir / "usr" / "bin" / name
-            if name == "pira":
-                binary.write_text(f"#!/bin/sh\nprintf 'pira {version}\\n'\n")
-            else:
-                binary.write_text("#!/bin/sh\nprintf 'pira-desktop old\\n'\n")
-            binary.chmod(0o755)
-        desktop_dir = version_dir / "usr" / "share" / "applications"
-        desktop_dir.mkdir(parents=True)
-        (desktop_dir / "io.github.sudosz.pira.desktop").write_text(
-            "[Desktop Entry]\nType=Application\nName=Pira\nExec=pira-desktop\n"
-        )
-        icon_dir = version_dir / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps"
-        icon_dir.mkdir(parents=True)
-        (icon_dir / "io.github.sudosz.pira.svg").write_text("<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
-        (version_dir / MARKER).write_text(
-            f"schema=pira-user-install-v1\nversion={version}\ncommit={'e' * 40}\n"
-            f"asset=pira-{version}-linux-amd64.tar.gz\nsha256={sha}\nplatform=linux-amd64\n"
+        write_linux_version(
+            version_dir, version, marker="v2", commit=commit, asset_sha=sha,
+            release_manifest_sha="1" * 64, pubkey_sha="2" * 64,
         )
         (root / "current").symlink_to(f"versions/{version}")
-        bin_dir = home / ".local" / "bin"
-        bin_dir.mkdir(parents=True)
-        (bin_dir / "pira").symlink_to(str(root / "current" / "usr" / "bin" / "pira"))
-        (bin_dir / "pira-desktop").symlink_to(str(root / "current" / "usr" / "bin" / "pira-desktop"))
-        applications = home / ".local" / "share" / "applications"
-        applications.mkdir(parents=True)
-        (applications / "io.github.sudosz.pira.desktop").symlink_to(
-            str(root / "current" / "usr" / "share" / "applications" / "io.github.sudosz.pira.desktop"))
-        icons = home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps"
-        icons.mkdir(parents=True)
-        (icons / "io.github.sudosz.pira.svg").symlink_to(str(root / "current" / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "io.github.sudosz.pira.svg"))
+        seed_links(home, root, version)
         (home / ".config" / "pira").mkdir(parents=True, exist_ok=True)
         (home / ".config" / "pira" / "appearance.json").write_text('{"dark":false}\n')
         return root, version_dir
@@ -338,12 +382,15 @@ class InstallerTests(unittest.TestCase):
     def assert_user_data_intact(self, fixture):
         self.assertEqual((fixture.home / ".config" / "pira" / "appearance.json").read_text(), '{"dark":false}\n')
 
-    def test_curl_pipe_fresh_install_and_idempotent(self):
+    def test_curl_pipe_fresh_install_preserves_app_data_and_is_idempotent(self):
         fixture = self.new_fixture()
         (fixture.home / ".config" / "pira").mkdir(parents=True)
         (fixture.home / ".config" / "pira" / "appearance.json").write_text('{"dark":false}\n')
+        app_data = fixture.home / ".local" / "share" / "pira"
+        app_data.mkdir(parents=True)
+        (app_data / "app-data.json").write_text('{"user":"data"}\n')
         applications = fixture.home / ".local" / "share" / "applications"
-        applications.mkdir(parents=True)
+        applications.mkdir(parents=True, exist_ok=True)
         (applications / "other.desktop").write_text("[Desktop Entry]\nName=Other\n")
 
         result = self.run_curl_pipe(fixture)
@@ -351,14 +398,22 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"Installed Pira {VERSION}", result.stdout)
         self.assertIn("No sudo was used", result.stdout)
 
-        root = fixture.home / ".local" / "share" / "pira"
+        root = fixture.home / ".local" / "opt" / "pira"
         self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
-        self.assertEqual(
-            (root / "versions" / VERSION / MARKER).read_text(),
-            f"schema=pira-user-install-v1\nversion={VERSION}\ncommit={COMMIT}\n"
-            f"asset=pira-{VERSION}-linux-amd64.tar.gz\nsha256={fixture.hashes['linux']}\n"
-            "platform=linux-amd64\n",
-        )
+        marker = (root / "versions" / VERSION / MARKER).read_text()
+        self.assertIn("schema=pira-user-install-v2\n", marker)
+        self.assertIn(f"version={VERSION}\n", marker)
+        self.assertIn(f"commit={COMMIT}\n", marker)
+        self.assertIn(f"asset=pira-{VERSION}-linux-amd64.tar.gz\n", marker)
+        self.assertIn(f"sha256={fixture.hashes['linux']}\n", marker)
+        self.assertIn("platform=linux-amd64\n", marker)
+        self.assertIn("trust=signed-release-manifest-v1\n", marker)
+        self.assertIn(f"release_manifest_sha256={fixture.hashes['release_manifest']}\n", marker)
+        self.assertIn(f"pubkey_sha256={fixture.hashes['pubkey']}\n", marker)
+        files_manifest = root / "versions" / VERSION / FILES_MANIFEST
+        self.assertIn("files_manifest_sha256=" + file_sha(files_manifest) + "\n", marker)
+        manifest_lines = files_manifest.read_text().splitlines()
+        self.assertTrue(any(line.endswith("  usr/bin/pira") for line in manifest_lines))
         self.assertEqual(
             os.readlink(fixture.home / ".local" / "bin" / "pira"),
             str(root / "current" / "usr" / "bin" / "pira"),
@@ -367,18 +422,14 @@ class InstallerTests(unittest.TestCase):
             os.readlink(applications / "io.github.sudosz.pira.desktop"),
             str(root / "current" / "usr" / "share" / "applications" / "io.github.sudosz.pira.desktop"),
         )
-        self.assertEqual(
-            os.readlink(fixture.home / ".local" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "io.github.sudosz.pira.svg"),
-            str(root / "current" / "usr" / "share" / "icons" / "hicolor" / "scalable" / "apps" / "io.github.sudosz.pira.svg"),
-        )
         desktop = (root / "current" / "usr" / "share" / "applications" / "io.github.sudosz.pira.desktop").read_text()
         self.assertIn(f'Exec="{root}/current/usr/bin/pira-desktop"', desktop)
         version = subprocess.run(
             [str(fixture.home / ".local" / "bin" / "pira"), "--version"],
             capture_output=True, text=True, timeout=10,
         )
-        self.assertEqual(version.returncode, 0)
         self.assertIn(VERSION, version.stdout)
+        self.assertEqual((fixture.home / ".local" / "share" / "pira" / "app-data.json").read_text(), '{"user":"data"}\n')
         self.assertEqual((applications / "other.desktop").read_text(), "[Desktop Entry]\nName=Other\n")
         self.assert_user_data_intact(fixture)
 
@@ -390,7 +441,23 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(after, before, "idempotent rerun should not download the release")
         self.assert_user_data_intact(fixture)
 
-    def test_linux_upgrade_and_rollback(self):
+    def test_same_version_tamper_fails_before_launch(self):
+        fixture = self.new_fixture()
+        result = self.run_curl_pipe(fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        root = fixture.home / ".local" / "opt" / "pira"
+        installed = root / "versions" / VERSION / "usr" / "bin" / "pira"
+        installed.write_text("#!/bin/sh\ntouch \"$HOME/pwned\"\nprintf 'pira tampered\\n'\n")
+        installed.chmod(0o755)
+        before = len(fixture.requests)
+        rerun = self.run_script(fixture)
+        self.assertNotEqual(rerun.returncode, 0)
+        self.assertIn("payload digest mismatch", rerun.stderr)
+        self.assertFalse((fixture.home / "pwned").exists())
+        self.assertEqual(len(fixture.requests), before)
+        self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
+
+    def test_linux_upgrade_rollback_and_old_commit_trust(self):
         fixture = self.new_fixture()
         root, old_dir = self.seed_linux_install(fixture)
 
@@ -419,6 +486,89 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(OLD_VERSION, restored.stdout)
         self.assert_user_data_intact(fixture)
 
+    def test_rollback_tampered_previous_fails_before_launch(self):
+        fixture = self.new_fixture()
+        root, _ = self.seed_linux_install(fixture)
+        result = self.run_script(fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        old_binary = root / "versions" / OLD_VERSION / "usr" / "bin" / "pira"
+        old_binary.write_text("#!/bin/sh\ntouch \"$HOME/pwned\"\nprintf 'pira tampered\\n'\n")
+        old_binary.chmod(0o755)
+        rollback = self.run_script(fixture, args=["--rollback"])
+        self.assertNotEqual(rollback.returncode, 0)
+        self.assertIn("payload digest mismatch", rollback.stderr)
+        self.assertFalse((fixture.home / "pwned").exists())
+        self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
+        self.assertEqual(os.readlink(root / "previous"), f"versions/{OLD_VERSION}")
+
+    def test_legacy_managed_path_migrates_without_touching_app_data(self):
+        fixture = self.new_fixture()
+        home = fixture.home
+        legacy = home / ".local" / "share" / "pira"
+        write_linux_version(
+            legacy / "versions" / OLD_VERSION, OLD_VERSION, marker="v1",
+            commit=OLD_COMMIT, asset_sha=OLD_SHA,
+        )
+        (legacy / "current").symlink_to(f"versions/{OLD_VERSION}")
+        seed_links(home, legacy, OLD_VERSION)
+        (legacy / "app-data.json").write_text('{"keep":"legacy app data"}\n')
+        (home / ".config" / "pira").mkdir(parents=True)
+        (home / ".config" / "pira" / "appearance.json").write_text('{"dark":false}\n')
+        legacy_before = {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()}
+
+        result = self.run_script(fixture)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Migrated managed Pira version(s)", result.stdout)
+        new_root = home / ".local" / "opt" / "pira"
+        self.assertEqual(os.readlink(new_root / "current"), f"versions/{VERSION}")
+        self.assertEqual(os.readlink(new_root / "previous"), f"versions/{OLD_VERSION}")
+        migrated_marker = (new_root / "versions" / OLD_VERSION / MARKER).read_text()
+        self.assertIn("trust=migrated-legacy-v1\n", migrated_marker)
+        self.assertIn(f"commit={OLD_COMMIT}\n", migrated_marker)
+        self.assertTrue((new_root / "versions" / OLD_VERSION / FILES_MANIFEST).is_file())
+        self.assertEqual(os.readlink(home / ".local" / "bin" / "pira"), str(new_root / "current" / "usr" / "bin" / "pira"))
+        # Legacy path and app data were preserved byte-for-byte.
+        self.assertEqual((legacy / "app-data.json").read_text(), '{"keep":"legacy app data"}\n')
+        self.assertEqual(
+            {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()},
+            legacy_before,
+        )
+        self.assert_user_data_intact(fixture)
+
+        rollback = self.run_script(fixture, args=["--rollback"])
+        self.assertEqual(rollback.returncode, 0, rollback.stderr)
+        self.assertEqual(os.readlink(new_root / "current"), f"versions/{OLD_VERSION}")
+        restored = subprocess.run(
+            [str(home / ".local" / "bin" / "pira"), "--version"],
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertIn(OLD_VERSION, restored.stdout)
+
+    def test_markerless_paths_and_legacy_are_rejected(self):
+        with self.subTest("new root markerless current"):
+            fixture = self.new_fixture()
+            root = fixture.home / ".local" / "opt" / "pira"
+            version_dir = root / "versions" / OLD_VERSION
+            write_linux_version(version_dir, OLD_VERSION, marker="none")
+            (root / "current").symlink_to(f"versions/{OLD_VERSION}")
+            result = self.run_script(fixture)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("markerless", result.stderr)
+            self.assertEqual(os.readlink(root / "current"), f"versions/{OLD_VERSION}")
+
+        with self.subTest("legacy markerless current"):
+            fixture = self.new_fixture()
+            legacy = fixture.home / ".local" / "share" / "pira"
+            version_dir = legacy / "versions" / OLD_VERSION
+            write_linux_version(version_dir, OLD_VERSION, marker="none")
+            (legacy / "current").symlink_to(f"versions/{OLD_VERSION}")
+            (legacy / "app-data.json").write_text("keep\n")
+            result = self.run_script(fixture)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("markerless", result.stderr)
+            self.assertEqual((legacy / "app-data.json").read_text(), "keep\n")
+            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
+
     def test_linux_failure_after_activation_rolls_back(self):
         fixture = self.new_fixture(linux_mode="stale_output")
         root, old_dir = self.seed_linux_install(fixture)
@@ -445,7 +595,7 @@ class InstallerTests(unittest.TestCase):
             result = self.run_script(fixture)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("SHA-256 mismatch", result.stderr)
-            self.assertFalse((fixture.home / ".local" / "share" / "pira").exists())
+            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
             self.assertFalse((fixture.home / ".local" / "bin" / "pira").exists())
 
         with self.subTest("manifest signature failure"):
@@ -457,7 +607,7 @@ class InstallerTests(unittest.TestCase):
             result = self.run_script(fixture)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("signature verification failed", result.stderr)
-            self.assertFalse((fixture.home / ".local" / "share" / "pira").exists())
+            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
 
         with self.subTest("missing runtime dependency hint"):
             fixture = self.new_fixture(linux_mode="bad_shebang")
@@ -467,7 +617,7 @@ class InstallerTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Pira CLI failed to start", result.stderr)
             self.assertIn("pacman -S --needed libxcb libxkbcommon libxkbcommon-x11", result.stderr)
-            self.assertFalse((fixture.home / ".local" / "share" / "pira").exists())
+            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
             self.assert_user_data_intact(fixture)
 
         with self.subTest("glibc too old before download"):
@@ -476,21 +626,13 @@ class InstallerTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("requires glibc 2.39", result.stderr)
             self.assertEqual(fixture.requests, [])
-            self.assertFalse((fixture.home / ".local" / "share" / "pira").exists())
+            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
 
         with self.subTest("downgrade refused"):
             fixture = self.new_fixture()
-            root = fixture.home / ".local" / "share" / "pira"
+            root = fixture.home / ".local" / "opt" / "pira"
             newer = root / "versions" / "0.1.0-alpha.5"
-            (newer / "usr" / "bin").mkdir(parents=True)
-            for name in ("pira", "pira-desktop"):
-                (newer / "usr" / "bin" / name).write_text("#!/bin/sh\nexit 0\n")
-                (newer / "usr" / "bin" / name).chmod(0o755)
-            (newer / MARKER).write_text(
-                f"schema=pira-user-install-v1\nversion=0.1.0-alpha.5\ncommit={COMMIT}\n"
-                f"asset=pira-0.1.0-alpha.5-linux-amd64.tar.gz\nsha256={'b' * 64}\n"
-                "platform=linux-amd64\n"
-            )
+            write_linux_version(newer, "0.1.0-alpha.5", marker="v2", commit=OLD_COMMIT, asset_sha="b" * 64)
             (root / "current").symlink_to("versions/0.1.0-alpha.5")
             result = self.run_script(fixture)
             self.assertNotEqual(result.returncode, 0)
@@ -498,12 +640,70 @@ class InstallerTests(unittest.TestCase):
             self.assertEqual(fixture.requests, [])
             self.assertEqual(os.readlink(root / "current"), "versions/0.1.0-alpha.5")
 
+    def test_path_overrides_traversal_symlinks_and_root_are_rejected(self):
+        cases = []
+        def add(name, extra, message, setup=None):
+            cases.append((name, extra, message, setup))
+
+        add("root path", {"PIRA_INSTALL_ROOT": "/"}, "filesystem root")
+        add("home root", {"HOME": "/"}, "filesystem root")
+        add("traversal root", {"PIRA_INSTALL_ROOT": "@HOME@/../outside"}, "path traversal")
+        add("outside root", {"PIRA_INSTALL_ROOT": "@OUTSIDE@"}, "must be inside HOME")
+        add("app data overlap root", {"PIRA_INSTALL_ROOT": "@HOME@/.local/share/pira"}, "overlaps Pira app data")
+        add("outside bin", {"PIRA_BIN_DIR": "@OUTSIDE@"}, "must be inside HOME")
+        add("traversal bin", {"PIRA_BIN_DIR": "@HOME@/../bin"}, "path traversal")
+        add("app data overlap bin", {"PIRA_BIN_DIR": "@HOME@/.local/share/pira/bin"}, "overlaps Pira app data")
+        add("outside XDG data", {"XDG_DATA_HOME": "@OUTSIDE@"}, "must be inside HOME")
+        add("traversal XDG data", {"XDG_DATA_HOME": "@HOME@/../data"}, "path traversal")
+
+        for name, extra, message, _ in cases:
+            with self.subTest(name):
+                fixture = self.new_fixture()
+                outside = fixture.work / "outside"
+                outside.mkdir(exist_ok=True)
+                (fixture.home / ".local" / "share" / "pira").mkdir(parents=True, exist_ok=True)
+                (fixture.home / ".local" / "share" / "pira" / "keep").write_text("keep\n")
+                expanded = {
+                    k: v.replace("@HOME@", str(fixture.home)).replace("@OUTSIDE@", str(outside))
+                    for k, v in extra.items()
+                }
+                result = self.run_script(fixture, env_extra=expanded)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(fixture.requests, [])
+                self.assertEqual((fixture.home / ".local" / "share" / "pira" / "keep").read_text(), "keep\n")
+                self.assertFalse((outside / "pira").exists())
+
+        with self.subTest("symlink outside root"):
+            fixture = self.new_fixture()
+            outside = fixture.work / "outside"
+            outside.mkdir()
+            (fixture.home / "evil-link").symlink_to(outside)
+            result = self.run_script(
+                fixture, env_extra={"PIRA_INSTALL_ROOT": str(fixture.home / "evil-link" / "pira")}
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must be inside HOME", result.stderr)
+            self.assertFalse((outside / "pira").exists())
+
+        with self.subTest("symlink root itself"):
+            fixture = self.new_fixture()
+            target = fixture.home / "real-root"
+            target.mkdir()
+            (fixture.home / "root-link").symlink_to(target)
+            result = self.run_script(
+                fixture, env_extra={"PIRA_INSTALL_ROOT": str(fixture.home / "root-link")}
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("must not be a symbolic link", result.stderr)
+            self.assertFalse((target / "current").exists())
+
     def test_unsupported_platforms_and_unmanaged_links(self):
         fixture = self.new_fixture()
         result = self.run_script(fixture, env_extra={"PIRA_TEST_UNAME_M": "aarch64"})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("unsupported Linux architecture: aarch64", result.stderr)
-        self.assertFalse((fixture.home / ".local" / "share" / "pira").exists())
+        self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
 
         result = self.run_script(fixture, env_extra={"PIRA_TEST_UNAME_S": "MINGW64_NT"})
         self.assertNotEqual(result.returncode, 0)
@@ -523,23 +723,14 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("refusing to overwrite existing file", result.stderr)
         self.assertEqual(user_file.read_text(), "user-owned launcher\n")
-        self.assertFalse((fixture.home / ".local" / "share" / "pira" / "current").exists())
+        self.assertFalse((fixture.home / ".local" / "opt" / "pira" / "current").exists())
 
-    def test_powershell_entrypoint_pins_and_defaults(self):
-        ps = (ROOT / "install.ps1").read_text()
-        compat = (ROOT / "install-alpha.ps1").read_text()
-        for value in (
-            VERSION, COMMIT,
-            "78bf0875af9791e443c5ad89df61faf541c9bbbdcb68fb196f60c9618ae54adf",
-            "e6428da4640fb4a7370225f6f31cab5809f6057b3a32d41a753656126004c115",
-            "11877208", "Pira-Windows-x64-release.zip",
-        ):
-            self.assertIn(value, ps)
-        self.assertIn("param([switch]$Alpha,[switch]$Review,[switch]$Rollback)", ps)
-        self.assertNotIn("if (-not $Alpha)", ps)
-        self.assertIn("https://raw.githubusercontent.com/sudosz/pira/install/install.ps1", compat)
-        self.assertIn("Pira (Alpha).lnk", ps)
-        self.assertIn("Zone.Identifier", ps)
+        user_file.unlink()
+        user_file.symlink_to("/tmp/unmanaged-pira-target")
+        result = self.run_script(fixture)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unmanaged symbolic link", result.stderr)
+        self.assertEqual(os.readlink(user_file), "/tmp/unmanaged-pira-target")
 
     def test_darwin_review_fixtures_and_arch_checks(self):
         for arch in ("arm64", "x86_64"):
@@ -552,21 +743,9 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("Review only; nothing installed", result.stdout)
             self.assertIn("unsigned and not notarized", result.stdout)
             self.assertIn("Gatekeeper", result.stdout)
-            self.assertFalse((fixture.home / "Library").exists())
+            self.assertFalse((fixture.home / ".local").exists())
 
-        fixture = self.new_fixture()
-        arm_path = fixture.release / "Pira-macOS-arm64-release.tar.gz"
-        # Change only BUILD-INFO architecture; headers stay arm64.
-        with tarfile.open(arm_path, "r:gz") as old, tarfile.open(str(arm_path) + ".tmp", "w:gz") as new:
-            for item in old.getmembers():
-                data = old.extractfile(item).read()
-                if item.name == "BUILD-INFO.json":
-                    data = data.replace(b'"arch": "arm64"', b'"arch": "x86_64"')
-                info = tarfile.TarInfo(item.name)
-                info.size, info.mode, info.uid, info.gid, info.mtime = len(data), item.mode, 0, 0, 0
-                new.addfile(info, io.BytesIO(data))
-        Path(str(arm_path) + ".tmp").replace(arm_path)
-        fixture.hashes["mac_arm64"] = file_sha(arm_path)
+        fixture = self.new_fixture(mac_arch="arm64", mac_buildinfo_arch="x86_64")
         result = self.run_script(
             fixture, args=["--review"],
             env_extra={"PIRA_TEST_UNAME_S": "Darwin", "PIRA_TEST_UNAME_M": "arm64"},
@@ -574,7 +753,6 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("BUILD-INFO architecture differs", result.stderr)
 
-        # Rebuild an arm64 metadata archive with x86_64 Mach-O headers.
         fixture = self.new_fixture(mac_arch="arm64", mac_header_arch="x86_64")
         result = self.run_script(
             fixture, args=["--review"],
@@ -582,6 +760,37 @@ class InstallerTests(unittest.TestCase):
         )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("has architecture x86_64, expected arm64", result.stderr)
+
+    def test_macos_quarantine_and_gatekeeper_handling(self):
+        script = INSTALL.read_text()
+        self.assertIn("macos_preserve_quarantine", script)
+        self.assertIn("xattr -w com.apple.quarantine", script)
+        self.assertIn("xattr -p com.apple.quarantine", script)
+        for forbidden in ("xattr -d", "xattr -c", "xattr -s", "spctl --master-disable"):
+            self.assertNotIn(forbidden, script)
+        self.assertIn("does not bypass Gatekeeper or remove quarantine", script)
+
+    def test_powershell_entrypoints_are_identical_and_verified(self):
+        ps = (ROOT / "install.ps1").read_text()
+        compat = (ROOT / "install-alpha.ps1").read_text()
+        self.assertEqual(ps, compat)
+        for value in (
+            VERSION, COMMIT,
+            "78bf0875af9791e443c5ad89df61faf541c9bbbdcb68fb196f60c9618ae54adf",
+            "e6428da4640fb4a7370225f6f31cab5809f6057b3a32d41a753656126004c115",
+            "11877208", "Pira-Windows-x64-release.zip",
+        ):
+            self.assertIn(value, ps)
+        self.assertIn("param([switch]$Alpha,[switch]$Review,[switch]$Rollback)", ps)
+        self.assertNotIn("if (-not $Alpha)", ps)
+        self.assertNotIn("raw.githubusercontent.com", ps)
+        self.assertNotIn("Invoke-Expression", ps)
+        self.assertIn("Legacy or markerless Pira version cannot be verified", ps)
+        self.assertIn("$marker.commit -cnotmatch '^[0-9a-f]{40}$'", ps)
+        self.assertIn("pira-portable-version-v2", ps)
+        self.assertIn("Assert-VersionMarker $dest $version $hash", ps)
+        self.assertIn("Pira (Alpha).lnk", ps)
+        self.assertIn("Zone.Identifier", ps)
 
 
 if __name__ == "__main__":

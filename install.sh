@@ -45,6 +45,12 @@ rollback_needed=0
 old_current_target=
 old_previous_target=
 backup_file=
+legacy_roots=
+app_data_paths=
+marker_name=.pira-install-v2
+files_manifest_name=.pira-install-files-v1
+legacy_marker_name=.pira-install-v1
+migrate_tmp=
 
 usage() {
   cat <<'EOF'
@@ -152,28 +158,167 @@ detect_platform() {
   esac
 }
 
-configure_paths() {
-  [[ -n ${HOME:-} && ${HOME} == /* && ${HOME} != *$'\n'* ]] || fail 'HOME must be an absolute path.'
-  local data_home
-  if [[ $target == Linux ]]; then
-    data_home=${XDG_DATA_HOME:-}
-    if [[ -z $data_home || $data_home != /* ]]; then
-      data_home=$HOME/.local/share
-    fi
-    root=${PIRA_INSTALL_ROOT:-$data_home/pira}
-    bin_dir=${PIRA_BIN_DIR:-$HOME/.local/bin}
-    applications_dir=$data_home/applications
-    icons_dir=$data_home/icons/hicolor/scalable/apps
-    [[ $root != "$HOME" && $root != "$data_home" && $root != *$'\n'* ]] ||
-      fail 'install root must be a user-local subdirectory.'
-    [[ $root == "$data_home"/* || $root == "$HOME"/* ]] ||
-      fail 'install root must be inside XDG_DATA_HOME or HOME.'
+stat_owner() {
+  local path=$1 owner
+  if owner=$(stat -c '%u' -- "$path" 2>/dev/null); then
+    :
+  elif owner=$(stat -f '%u' "$path" 2>/dev/null); then
+    :
   else
-    root="$HOME/Library/Application Support/Pira"
-    bin_dir=$HOME/.local/bin
-    app_link=$HOME/Applications/Pira.app
-    [[ $root != "$HOME" && $root != *$'\n'* ]] || fail 'install root must be a user-local subdirectory.'
-    [[ $root == "$HOME"/* ]] || fail 'install root must be inside HOME.'
+    fail "cannot read ownership for $path"
+  fi
+  [[ $owner =~ ^[0-9]+$ ]] || fail "cannot parse ownership for $path"
+  printf '%s\n' "$owner"
+}
+
+canonicalize_path() {
+  local raw=$1 part norm="" probe suffix="" resolved out old_ifs
+  [[ -n $raw && $raw == /* ]] || fail "path must be absolute: ${raw:-<empty>}"
+  [[ $raw != *$'\n'* && $raw != *$'\t'* ]] || fail "path contains control characters: $raw"
+  case "/$raw/" in
+    */../*) fail "path traversal is not allowed: $raw" ;;
+  esac
+  old_ifs=$IFS
+  IFS=/
+  for part in $raw; do
+    IFS=$old_ifs
+    case "$part" in
+      ''|.) ;;
+      ..) fail "path traversal is not allowed: $raw" ;;
+      *) norm="$norm/$part" ;;
+    esac
+    IFS=/
+  done
+  IFS=$old_ifs
+  [[ -n $norm ]] || fail 'filesystem root / is not a safe user-local path.'
+  probe=$norm
+  while [[ ! -e $probe && ! -L $probe && $probe != / ]]; do
+    suffix="/$(basename "$probe")$suffix"
+    probe=$(dirname "$probe")
+  done
+  if [[ -e $probe || -L $probe ]]; then
+    resolved=$(cd -P -- "$probe" 2>/dev/null && pwd -P) || fail "cannot resolve path: $raw"
+  else
+    resolved=/
+  fi
+  if [[ $resolved == / ]]; then
+    out="/${suffix#/}"
+  else
+    out="$resolved$suffix"
+  fi
+  [[ -n $out && $out != / ]] || fail 'filesystem root / is not a safe user-local path.'
+  [[ $out != *$'\n'* && $out != *$'\t'* ]] || fail "resolved path contains control characters: $raw"
+  printf '%s\n' "$out"
+}
+
+check_owned_existing_ancestor() {
+  local path=$1 label=$2 probe=$1
+  while [[ ! -e $probe && ! -L $probe && $probe != / ]]; do
+    probe=$(dirname "$probe")
+  done
+  [[ ! -L $probe && -d $probe ]] || fail "$label has an unsafe or non-directory ancestor: $path"
+  [[ $(stat_owner "$probe") == $(id -u) ]] || fail "$label is not user-owned: $path"
+}
+
+resolve_user_dir() {
+  local raw=$1 label=$2 resolved
+  [[ $raw == /* ]] || fail "$label must be an absolute path: $raw"
+  [[ ! -L $raw ]] || fail "$label must not be a symbolic link: $raw"
+  resolved=$(canonicalize_path "$raw")
+  [[ $resolved != / && $resolved == "$HOME"/* ]] || fail "$label must be inside HOME: $resolved"
+  check_owned_existing_ancestor "$resolved" "$label"
+  printf '%s\n' "$resolved"
+}
+
+assert_no_overlap() {
+  local a=$1 b=$2 label=$3
+  if [[ $a == "$b" || $a == "$b"/* || $b == "$a"/* ]]; then
+    fail "$label overlap: $a and $b"
+  fi
+}
+
+assert_not_app_data() {
+  local path=$1 label=$2 item
+  while IFS= read -r item; do
+    [[ -n $item ]] || continue
+    if [[ $path == "$item" || $path == "$item"/* || $item == "$path"/* ]]; then
+      fail "$label overlaps Pira app data ($item): $path"
+    fi
+  done <<EOF
+$app_data_paths
+EOF
+}
+
+configure_paths() {
+  local raw_home data_home raw_data_home raw_config_home raw_cache_home raw_state_home
+  local raw_root raw_bin config_home cache_home state_home
+  local raw_applications raw_icons raw_app_parent
+  [[ $(id -u) == 0 ]] && fail 'refusing to run as root; run as your normal user without sudo.'
+  raw_home=${HOME:-}
+  [[ -n $raw_home && $raw_home == /* && $raw_home != *$'\n'* ]] || fail 'HOME must be an absolute path.'
+  HOME=$(canonicalize_path "$raw_home")
+  [[ $HOME != / && -d $HOME ]] || fail "HOME is not a safe user directory: $HOME"
+  [[ $(stat_owner "$HOME") == $(id -u) ]] || fail "HOME is not owned by the current user: $HOME"
+
+  if [[ $target == Linux ]]; then
+    raw_data_home=${XDG_DATA_HOME:-$HOME/.local/share}
+    data_home=$(resolve_user_dir "$raw_data_home" 'XDG_DATA_HOME')
+    raw_config_home=${XDG_CONFIG_HOME:-$HOME/.config}
+    config_home=$(resolve_user_dir "$raw_config_home" 'XDG_CONFIG_HOME')
+    raw_cache_home=${XDG_CACHE_HOME:-$HOME/.cache}
+    cache_home=$(resolve_user_dir "$raw_cache_home" 'XDG_CACHE_HOME')
+    raw_state_home=${XDG_STATE_HOME:-$HOME/.local/state}
+    state_home=$(resolve_user_dir "$raw_state_home" 'XDG_STATE_HOME')
+    app_data_paths="$data_home/pira
+$config_home/pira
+$cache_home/pira
+$state_home/pira
+$HOME/.local/share/pira
+$HOME/.config/pira"
+    legacy_roots="$data_home/pira
+$HOME/.local/share/pira"
+
+    raw_root=${PIRA_INSTALL_ROOT:-$HOME/.local/opt/pira}
+    root=$(resolve_user_dir "$raw_root" 'install root')
+    assert_not_app_data "$root" 'install root'
+    raw_bin=${PIRA_BIN_DIR:-$HOME/.local/bin}
+    bin_dir=$(resolve_user_dir "$raw_bin" 'bin directory')
+    assert_not_app_data "$bin_dir" 'bin directory'
+    raw_applications=$data_home/applications
+    applications_dir=$(resolve_user_dir "$raw_applications" 'applications directory')
+    assert_not_app_data "$applications_dir" 'applications directory'
+    raw_icons=$data_home/icons/hicolor/scalable/apps
+    icons_dir=$(resolve_user_dir "$raw_icons" 'icon directory')
+    assert_not_app_data "$icons_dir" 'icon directory'
+    assert_no_overlap "$root" "$bin_dir" 'install root and bin directory'
+    assert_no_overlap "$root" "$applications_dir" 'install root and applications directory'
+    assert_no_overlap "$root" "$icons_dir" 'install root and icon directory'
+  else
+    app_data_paths="$HOME/Library/Application Support/Pira
+$HOME/Library/Application Support/pira
+$HOME/Library/Caches/Pira
+$HOME/Library/Caches/pira"
+    legacy_roots="$HOME/Library/Application Support/Pira
+$HOME/Library/Application Support/pira"
+    raw_root=${PIRA_INSTALL_ROOT:-$HOME/.local/opt/pira}
+    root=$(resolve_user_dir "$raw_root" 'install root')
+    assert_not_app_data "$root" 'install root'
+    raw_bin=${PIRA_BIN_DIR:-$HOME/.local/bin}
+    bin_dir=$(resolve_user_dir "$raw_bin" 'bin directory')
+    assert_not_app_data "$bin_dir" 'bin directory'
+    raw_app_parent=$HOME/Applications
+    [[ ! -L $raw_app_parent ]] || fail "applications directory must not be a symbolic link: $raw_app_parent"
+    app_parent=$(resolve_user_dir "$raw_app_parent" 'applications directory')
+    app_link=$app_parent/Pira.app
+    assert_not_app_data "$app_parent" 'applications directory'
+    assert_no_overlap "$root" "$bin_dir" 'install root and bin directory'
+    assert_no_overlap "$root" "$app_link" 'install root and application link'
+  fi
+  if [[ -e $root && ( ! -d $root || -L $root ) ]]; then
+    fail "install root must be a plain user directory: $root"
+  fi
+  if [[ -L $bin_dir ]]; then
+    fail "bin directory must not be a symbolic link: $bin_dir"
   fi
 }
 
@@ -308,6 +453,14 @@ verify_release_metadata() {
   check_sha256 "$meta/pira-release-ed25519.der" "$expected_pubkey_sha" 'release public key'
   download "$base_url/v$version/manifest.json" "$meta/manifest.json"
   check_sha256 "$meta/manifest.json" "$expected_manifest_sha" 'Linux release manifest'
+  grep -Eq '"version"[[:space:]]*:[[:space:]]*"'"$version"'"' "$meta/release-manifest.json" ||
+    fail 'signed release manifest version differs.'
+  grep -Eq '"commit"[[:space:]]*:[[:space:]]*"'"$commit"'"' "$meta/release-manifest.json" ||
+    fail 'signed release manifest commit differs.'
+  grep -Eq '"release_asset"[[:space:]]*:[[:space:]]*"'"$asset"'"' "$meta/release-manifest.json" ||
+    fail 'signed release manifest does not list the expected asset.'
+  grep -Eq '"sha256"[[:space:]]*:[[:space:]]*"'"$asset_sha"'"' "$meta/release-manifest.json" ||
+    fail 'signed release manifest digest differs for the expected asset.'
 
   if command -v openssl >/dev/null 2>&1; then
     local help
@@ -478,6 +631,9 @@ on_exit() {
   if [[ -n ${work:-} && -d $work ]]; then
     rm -rf -- "$work" || true
   fi
+  if [[ -n ${migrate_tmp:-} && -d $migrate_tmp && ! -L $migrate_tmp ]]; then
+    rm -rf -- "$migrate_tmp" || true
+  fi
   if [[ $root_created == 1 ]]; then
     cleanup_empty_root || true
   fi
@@ -506,7 +662,7 @@ read_installed_state() {
     local entries
     entries=$(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true)
     [[ -z $entries ]] ||
-      fail "existing Pira data directory has no current version marker; refusing to overwrite: $root"
+      fail "existing Pira install directory has no current version marker; refusing to overwrite: $root"
     return 0
   fi
   [[ -L $root/current ]] || fail "existing install has an unexpected current entry: $root/current"
@@ -515,6 +671,15 @@ read_installed_state() {
     fail "unexpected current version link: $installed_current_target"
   installed_version=${BASH_REMATCH[1]}
   validate_version_dir "$root/versions/$installed_version" "$installed_version" "$platform"
+  if [[ -e $root/previous || -L $root/previous ]]; then
+    [[ -L $root/previous ]] || fail "refusing to overwrite existing previous entry: $root/previous"
+    local previous_target previous_version
+    previous_target=$(readlink "$root/previous" || true)
+    [[ $previous_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]] ||
+      fail "unexpected previous version link: $previous_target"
+    previous_version=${BASH_REMATCH[1]}
+    validate_version_dir "$root/versions/$previous_version" "$previous_version" "$platform"
+  fi
 }
 
 marker_value() {
@@ -522,30 +687,325 @@ marker_value() {
   sed -n "s/^$key=//p" "$file" | head -n 1
 }
 
+validate_rel_path() {
+  local rel=$1
+  [[ -n $rel && $rel != /* && $rel =~ ^[A-Za-z0-9._+/-]+$ ]] || return 1
+  case "/$rel/" in
+    */../*|*/./*) return 1 ;;
+  esac
+  return 0
+}
+
+write_files_manifest() {
+  local dir=$1 manifest=$2 list="$work/manifest-list.txt" sorted="$work/manifest-list.sorted"
+  local tmp="$manifest.tmp.$$" rel sha
+  [[ -d $dir ]] || fail "payload directory missing: $dir"
+  if [[ -n $(find "$dir" ! -type d ! -type f -print -quit 2>/dev/null || true) ]]; then
+    fail "payload contains a symbolic link or special file: $dir"
+  fi
+  (cd "$dir" && find . -type f ! -name "$marker_name" ! -name "$files_manifest_name" ! -name "$legacy_marker_name" -print) > "$list" ||
+    fail "could not list payload files: $dir"
+  LC_ALL=C sort "$list" > "$sorted"
+  : > "$tmp"
+  while IFS= read -r rel; do
+    [[ -n $rel ]] || continue
+    rel=${rel#./}
+    validate_rel_path "$rel" || fail "unsafe payload path: $rel"
+    sha=$(sha256_of "$dir/$rel")
+    printf '%s  %s\n' "$sha" "$rel" >> "$tmp"
+  done < "$sorted"
+  chmod 644 "$tmp"
+  mv -f "$tmp" "$manifest"
+}
+
+write_version_marker() {
+  local dir=$1 marker_version=$2 marker_commit=$3 marker_asset=$4 marker_sha=$5
+  local marker_platform=$6 trust=$7 manifest_sha=$8
+  local files_manifest="$dir/$files_manifest_name"
+  write_files_manifest "$dir" "$files_manifest"
+  manifest_sha=$(sha256_of "$files_manifest")
+  local release_sha=none pubkey_sha=none
+  if [[ $trust == signed-release-manifest-v1 ]]; then
+    release_sha=$expected_release_manifest_sha
+    pubkey_sha=$expected_pubkey_sha
+  elif [[ $trust != migrated-legacy-v1 ]]; then
+    fail "unknown trust basis: $trust"
+  fi
+  cat > "$dir/$marker_name" <<EOF
+schema=pira-user-install-v2
+version=$marker_version
+commit=$marker_commit
+asset=$marker_asset
+sha256=$marker_sha
+platform=$marker_platform
+trust=$trust
+release_manifest_sha256=$release_sha
+pubkey_sha256=$pubkey_sha
+files_manifest=$files_manifest_name
+files_manifest_sha256=$manifest_sha
+EOF
+  chmod 644 "$dir/$marker_name"
+}
+
 validate_version_dir() {
-  local dir=$1 expected_version=$2 expected_platform=$3 marker schema mver mplat msha mcommit asset_value
+  local dir=$1 expected_version=$2 expected_platform=$3 expected_target_sha=${4:-}
+  local marker="$dir/$marker_name" legacy_marker="$dir/$legacy_marker_name"
+  local schema mver mplat msha mcommit asset_value trust mrmsha mpubsha mmanifest mfilesha
+  local expected_asset files_manifest actual_manifest_sha
+  local expected_list="$work/validate-expected.txt" actual_list="$work/validate-actual.txt"
+  local sorted_list="$work/validate-sorted.txt" line hash rel file actual
+  local req
   [[ -d $dir && ! -L $dir ]] || fail "installed version directory is missing or unsafe: $dir"
-  marker=$dir/.pira-install-v1
-  [[ -f $marker && ! -L $marker ]] || fail "installed version marker is missing: $dir"
+  if [[ ! -f $marker || -L $marker ]]; then
+    if [[ -e $legacy_marker || -L $legacy_marker ]] && [[ ! -f $legacy_marker ]]; then
+      fail "legacy install marker is unsafe in $dir"
+    fi
+    fail "legacy or markerless Pira installation cannot be verified; refusing to use $dir"
+  fi
+  [[ -f $marker && ! -L $marker ]] || fail "installed version marker is missing or unsafe: $dir"
+  [[ ! -e $legacy_marker && ! -L $legacy_marker ]] || fail "unexpected legacy marker beside $marker"
+  if [[ -n $(find "$dir" ! -type d ! -type f -print -quit 2>/dev/null || true) ]]; then
+    fail "installed payload contains a symbolic link or special file: $dir"
+  fi
   schema=$(marker_value "$marker" schema)
   mver=$(marker_value "$marker" version)
-  mplat=$(marker_value "$marker" platform)
-  msha=$(marker_value "$marker" sha256)
   mcommit=$(marker_value "$marker" commit)
   asset_value=$(marker_value "$marker" asset)
-  [[ $schema == pira-user-install-v1 ]] || fail "unexpected install marker schema in $marker"
+  msha=$(marker_value "$marker" sha256)
+  mplat=$(marker_value "$marker" platform)
+  trust=$(marker_value "$marker" trust)
+  mrmsha=$(marker_value "$marker" release_manifest_sha256)
+  mpubsha=$(marker_value "$marker" pubkey_sha256)
+  mmanifest=$(marker_value "$marker" files_manifest)
+  mfilesha=$(marker_value "$marker" files_manifest_sha256)
+  [[ $schema == pira-user-install-v2 ]] || fail "unexpected install marker schema in $marker"
   [[ $mver == "$expected_version" ]] || fail "install marker version differs in $marker"
   [[ $mplat == "$expected_platform" ]] || fail "install marker platform differs in $marker"
   [[ $mcommit =~ ^[0-9a-f]{40}$ ]] || fail "install marker commit is invalid in $marker"
-  [[ $msha =~ ^[0-9a-f]{64}$ ]] || fail "install marker digest is invalid in $marker"
-  [[ $asset_value =~ ^[A-Za-z0-9._-]+$ ]] || fail "install marker asset is invalid in $marker"
-  if [[ $expected_platform == linux-amd64 ]]; then
-    [[ -x $dir/usr/bin/pira && -x $dir/usr/bin/pira-desktop ]] ||
-      fail "installed Linux payload is incomplete: $dir"
-  else
-    [[ -x $dir/pira && -x $dir/Pira.app/Contents/MacOS/pira-desktop ]] ||
-      fail "installed macOS payload is incomplete: $dir"
+  [[ $msha =~ ^[0-9a-f]{64}$ ]] || fail "install marker asset digest is invalid in $marker"
+  case "$expected_platform" in
+    linux-amd64) expected_asset="pira-$expected_version-linux-amd64.tar.gz" ;;
+    macos-arm64) expected_asset="Pira-macOS-arm64-release.tar.gz" ;;
+    macos-x86_64) expected_asset="Pira-macOS-x86_64-release.tar.gz" ;;
+    *) fail "unknown platform in install marker validation: $expected_platform" ;;
+  esac
+  [[ $asset_value == "$expected_asset" ]] || fail "install marker asset differs in $marker"
+  if [[ -n $expected_target_sha && $msha != "$expected_target_sha" ]]; then
+    fail "installed Pira $expected_version uses a different asset digest than the pinned release."
   fi
+  case "$trust" in
+    signed-release-manifest-v1)
+      [[ $mrmsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker release manifest digest is invalid in $marker"
+      [[ $mpubsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker public key digest is invalid in $marker"
+      ;;
+    migrated-legacy-v1)
+      [[ $mrmsha == none && $mpubsha == none ]] || fail "migrated install marker trust fields are invalid in $marker"
+      ;;
+    *) fail "install marker trust basis is invalid in $marker" ;;
+  esac
+  [[ $mmanifest == "$files_manifest_name" ]] || fail "install marker payload manifest differs in $marker"
+  [[ $mfilesha =~ ^[0-9a-f]{64}$ ]] || fail "install marker payload manifest digest is invalid in $marker"
+  files_manifest="$dir/$files_manifest_name"
+  [[ -f $files_manifest && ! -L $files_manifest ]] || fail "payload manifest is missing or unsafe in $dir"
+  actual_manifest_sha=$(sha256_of "$files_manifest")
+  [[ $actual_manifest_sha == "$mfilesha" ]] || fail "payload manifest digest differs in $dir"
+  : > "$expected_list"
+  while IFS= read -r line || [[ -n $line ]]; do
+    [[ -n $line ]] || fail "empty line in payload manifest for $dir"
+    [[ $line =~ ^([0-9a-f]{64})\ \ ([A-Za-z0-9._+/-]+)$ ]] || fail "invalid payload manifest line in $dir"
+    hash=${BASH_REMATCH[1]}
+    rel=${BASH_REMATCH[2]}
+    validate_rel_path "$rel" || fail "unsafe path in payload manifest: $rel"
+    [[ $rel != "$marker_name" && $rel != "$files_manifest_name" && $rel != "$legacy_marker_name" ]] ||
+      fail "reserved path in payload manifest: $rel"
+    file="$dir/$rel"
+    [[ -f $file && ! -L $file ]] || fail "payload file is missing or unsafe: $rel"
+    actual=$(sha256_of "$file")
+    [[ $actual == "$hash" ]] || fail "payload digest mismatch for $rel in $dir"
+    printf '%s\n' "$rel" >> "$expected_list"
+  done < "$files_manifest"
+  (cd "$dir" && find . -type f ! -name "$marker_name" ! -name "$files_manifest_name" ! -name "$legacy_marker_name" -print) |
+    sed 's#^\./##' | LC_ALL=C sort > "$actual_list"
+  LC_ALL=C sort "$expected_list" > "$sorted_list"
+  if [[ -n $(uniq -d "$sorted_list" || true) ]]; then
+    fail "duplicate paths in payload manifest for $dir"
+  fi
+  cmp -s "$sorted_list" "$actual_list" || fail "payload inventory differs from manifest in $dir"
+  case "$expected_platform" in
+    linux-amd64)
+      for req in usr/bin/pira usr/bin/pira-desktop usr/share/applications/io.github.sudosz.pira.desktop usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg; do
+        grep -Fqx "$req" "$sorted_list" || fail "installed Linux payload is incomplete: $req"
+      done
+      [[ -x $dir/usr/bin/pira && -x $dir/usr/bin/pira-desktop ]] ||
+        fail "installed Linux payload is not executable: $dir"
+      ;;
+    macos-arm64|macos-x86_64)
+      for req in pira Pira.app/Contents/MacOS/pira-desktop Pira.app/Contents/Info.plist BUILD-INFO.json; do
+        grep -Fqx "$req" "$sorted_list" || fail "installed macOS payload is incomplete: $req"
+      done
+      [[ -x $dir/pira && -x $dir/Pira.app/Contents/MacOS/pira-desktop ]] ||
+        fail "installed macOS payload is not executable: $dir"
+      ;;
+  esac
+}
+
+expected_asset_for() {
+  local asset_version=$1 asset_platform=$2
+  case "$asset_platform" in
+    linux-amd64) printf 'pira-%s-linux-amd64.tar.gz\n' "$asset_version" ;;
+    macos-arm64) printf 'Pira-macOS-arm64-release.tar.gz\n' ;;
+    macos-x86_64) printf 'Pira-macOS-x86_64-release.tar.gz\n' ;;
+    *) fail "unknown platform: $asset_platform" ;;
+  esac
+}
+
+validate_legacy_v1_marker() {
+  local dir=$1 expected_version=$2
+  local marker="$dir/$legacy_marker_name"
+  local schema mver mplat mcommit masset msha expected_asset req
+  [[ -f $marker && ! -L $marker ]] || fail "legacy install marker is missing: $marker"
+  [[ ! -e $dir/$marker_name && ! -L $dir/$marker_name ]] || fail "mixed install markers in $dir"
+  if [[ -n $(find "$dir" ! -type d ! -type f -print -quit 2>/dev/null || true) ]]; then
+    fail "legacy payload contains a symbolic link or special file: $dir"
+  fi
+  schema=$(marker_value "$marker" schema)
+  mver=$(marker_value "$marker" version)
+  mplat=$(marker_value "$marker" platform)
+  mcommit=$(marker_value "$marker" commit)
+  masset=$(marker_value "$marker" asset)
+  msha=$(marker_value "$marker" sha256)
+  [[ $schema == pira-user-install-v1 ]] || fail "unexpected legacy marker schema in $marker"
+  [[ $mver == "$expected_version" ]] || fail "legacy marker version differs in $marker"
+  [[ $mplat == "$platform" ]] || fail "legacy marker platform differs in $marker"
+  [[ $mcommit =~ ^[0-9a-f]{40}$ ]] || fail "legacy marker commit is invalid in $marker"
+  [[ $msha =~ ^[0-9a-f]{64}$ ]] || fail "legacy marker asset digest is invalid in $marker"
+  expected_asset=$(expected_asset_for "$expected_version" "$platform")
+  [[ $masset == "$expected_asset" ]] || fail "legacy marker asset differs in $marker"
+  case "$platform" in
+    linux-amd64)
+      for req in usr/bin/pira usr/bin/pira-desktop usr/share/applications/io.github.sudosz.pira.desktop usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg; do
+        check_regular_file "$dir/$req" "$req"
+      done
+      [[ -x $dir/usr/bin/pira && -x $dir/usr/bin/pira-desktop ]] ||
+        fail "legacy Linux payload is not executable: $dir"
+      ;;
+    macos-arm64|macos-x86_64)
+      for req in pira Pira.app/Contents/MacOS/pira-desktop Pira.app/Contents/Info.plist BUILD-INFO.json; do
+        check_regular_file "$dir/$req" "$req"
+      done
+      [[ -x $dir/pira && -x $dir/Pira.app/Contents/MacOS/pira-desktop ]] ||
+        fail "legacy macOS payload is not executable: $dir"
+      ;;
+  esac
+}
+
+migrate_legacy_root() {
+  local legacy=$1 cur_version=$2
+  local parent legacy_dir legacy_version legacy_commit legacy_asset legacy_sha legacy_platform
+  local prev_target prev_version
+  parent=$(dirname "$root")
+  mkdir -p "$parent" || fail "could not create parent for install root: $parent"
+  [[ ! -L $parent ]] || fail "install root parent must not be a symbolic link: $parent"
+  migrate_tmp="$parent/.pira-migrate.$$"
+  [[ ! -e $migrate_tmp && ! -L $migrate_tmp ]] || fail "migration staging path already exists: $migrate_tmp"
+  mkdir -p "$migrate_tmp/versions" || fail "could not create migration staging directory."
+  for legacy_dir in "$legacy"/versions/*; do
+    [[ -d $legacy_dir && ! -L $legacy_dir ]] || continue
+    legacy_version=$(basename "$legacy_dir")
+    [[ $legacy_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]] || continue
+    [[ ! -e "$migrate_tmp/versions/$legacy_version" && ! -L "$migrate_tmp/versions/$legacy_version" ]] ||
+      fail "duplicate legacy version directory: $legacy_version"
+    if [[ -f $legacy_dir/$legacy_marker_name && ! -L $legacy_dir/$legacy_marker_name ]]; then
+      validate_legacy_v1_marker "$legacy_dir" "$legacy_version"
+      legacy_commit=$(marker_value "$legacy_dir/$legacy_marker_name" commit)
+      legacy_asset=$(marker_value "$legacy_dir/$legacy_marker_name" asset)
+      legacy_sha=$(marker_value "$legacy_dir/$legacy_marker_name" sha256)
+      legacy_platform=$(marker_value "$legacy_dir/$legacy_marker_name" platform)
+      mkdir -p "$migrate_tmp/versions/$legacy_version"
+      cp -Rp "$legacy_dir/." "$migrate_tmp/versions/$legacy_version/" ||
+        fail "could not copy legacy version $legacy_version."
+      rm -f -- "$migrate_tmp/versions/$legacy_version/$legacy_marker_name"
+      write_version_marker "$migrate_tmp/versions/$legacy_version" "$legacy_version" "$legacy_commit"         "$legacy_asset" "$legacy_sha" "$legacy_platform" migrated-legacy-v1 ""
+    elif [[ -f $legacy_dir/$marker_name && ! -L $legacy_dir/$marker_name ]]; then
+      mkdir -p "$migrate_tmp/versions/$legacy_version"
+      cp -Rp "$legacy_dir/." "$migrate_tmp/versions/$legacy_version/" ||
+        fail "could not copy legacy version $legacy_version."
+    else
+      continue
+    fi
+    validate_version_dir "$migrate_tmp/versions/$legacy_version" "$legacy_version" "$platform"
+  done
+  [[ -d $migrate_tmp/versions/$cur_version && ! -L $migrate_tmp/versions/$cur_version ]] ||
+    fail "legacy current version $cur_version is missing or markerless."
+  ln -s "versions/$cur_version" "$migrate_tmp/current" || fail "could not create migrated current link."
+  if [[ -L $legacy/previous ]]; then
+    prev_target=$(readlink "$legacy/previous" || true)
+    if [[ $prev_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]]; then
+      prev_version=${BASH_REMATCH[1]}
+      if [[ -d $migrate_tmp/versions/$prev_version && ! -L $migrate_tmp/versions/$prev_version ]]; then
+        ln -s "versions/$prev_version" "$migrate_tmp/previous" || fail "could not create migrated previous link."
+      fi
+    fi
+  fi
+  if [[ -d $root && ! -L $root ]]; then
+    [[ -z $(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true) ]] ||
+      fail "install root is not empty during migration: $root"
+    rmdir -- "$root" || fail "could not replace empty install root during migration."
+  fi
+  mv "$migrate_tmp" "$root" || fail "could not activate migrated install root."
+  migrate_tmp=
+  root_created=1
+  say "Migrated managed Pira version(s) from legacy path $legacy to $root; legacy path and app data were left untouched."
+}
+
+migrate_legacy_if_needed() {
+  if [[ -e $root || -L $root ]]; then
+    [[ -d $root && ! -L $root ]] || fail "install root is not a plain directory: $root"
+    if [[ -e $root/current || -L $root/current ]]; then
+      return 0
+    fi
+    if [[ -n $(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true) ]]; then
+      return 0
+    fi
+  fi
+  local legacy cur_target cur_version cur_dir
+  while IFS= read -r legacy; do
+    [[ -n $legacy ]] || continue
+    [[ -d $legacy && ! -L $legacy ]] || continue
+    [[ -L $legacy/current ]] || continue
+    cur_target=$(readlink "$legacy/current" || true)
+    [[ $cur_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]] ||
+      fail "legacy Pira current link is invalid in $legacy: $cur_target"
+    cur_version=${BASH_REMATCH[1]}
+    cur_dir="$legacy/versions/$cur_version"
+    [[ -d $cur_dir && ! -L $cur_dir ]] || fail "legacy Pira current version is missing: $cur_dir"
+    if [[ ! -f $cur_dir/$legacy_marker_name && ! -f $cur_dir/$marker_name ]]; then
+      fail "legacy Pira installation is markerless and cannot be migrated safely: $cur_dir"
+    fi
+    migrate_legacy_root "$legacy" "$cur_version"
+    return 0
+  done <<EOF
+$legacy_roots
+EOF
+}
+
+macos_preserve_quarantine() {
+  local dir=$1 file existing value
+  [[ $target == Darwin ]] || return 0
+  command -v xattr >/dev/null 2>&1 ||
+    fail 'xattr is required to preserve macOS Internet-origin quarantine.'
+  value="0081;$(printf '%x' "$(date +%s)");pira-installer;00000000-0000-0000-0000-000000000000"
+  for file in "$dir/Pira.app" "$dir/Pira.app/Contents/MacOS/pira-desktop" "$dir/pira"; do
+    [[ -e $file || -L $file ]] || continue
+    if existing=$(xattr -p com.apple.quarantine "$file" 2>/dev/null); then
+      [[ -n $existing ]] || fail "existing quarantine attribute is empty on $file"
+    else
+      xattr -w com.apple.quarantine "$value" "$file" ||
+        fail "could not apply Internet-origin quarantine to $file"
+      xattr -p com.apple.quarantine "$file" >/dev/null 2>&1 ||
+        fail "could not verify Internet-origin quarantine on $file"
+    fi
+  done
 }
 
 version_compare() {
@@ -561,16 +1021,46 @@ version_compare() {
   printf '%s\n' 0
 }
 
+legacy_root_is_managed() {
+  local legacy=$1 cur_target cur_version cur_dir
+  [[ -d $legacy && ! -L $legacy && -L $legacy/current ]] || return 1
+  cur_target=$(readlink "$legacy/current" || true)
+  [[ $cur_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]] || return 1
+  cur_version=${BASH_REMATCH[1]}
+  cur_dir="$legacy/versions/$cur_version"
+  [[ -d $cur_dir && ! -L $cur_dir ]] || return 1
+  [[ -f $cur_dir/$legacy_marker_name || -f $cur_dir/$marker_name ]] || return 1
+  return 0
+}
+
+is_owned_link_target() {
+  local target=$1 legacy
+  case "$target" in
+    "$root"/*) return 0 ;;
+  esac
+  while IFS= read -r legacy; do
+    [[ -n $legacy ]] || continue
+    case "$target" in
+      "$legacy/current/"*) ;;
+      *) continue ;;
+    esac
+    if legacy_root_is_managed "$legacy"; then
+      return 0
+    fi
+  done <<EOF
+$legacy_roots
+EOF
+  return 1
+}
+
 check_owned_link() {
   local link=$1
   if [[ -e $link || -L $link ]]; then
     [[ -L $link ]] || fail "refusing to overwrite existing file or directory: $link"
     local old
     old=$(readlink "$link" || true)
-    case "$old" in
-      "$root"/*) ;;
-      *) fail "refusing to replace an unmanaged symbolic link: $link -> $old" ;;
-    esac
+    is_owned_link_target "$old" ||
+      fail "refusing to replace an unmanaged symbolic link: $link -> $old"
   fi
 }
 
@@ -741,7 +1231,6 @@ rollback_previous() {
 }
 
 perform_rollback() {
-  configure_paths
   rollback_previous
 }
 
@@ -754,7 +1243,7 @@ install_linux() {
     check_linux_glibc
     if [[ -n $installed_version ]]; then
       if [[ $installed_version == "$version" ]]; then
-        marker_sha=$(marker_value "$root/versions/$installed_version/.pira-install-v1" sha256)
+        marker_sha=$(marker_value "$root/versions/$installed_version/$marker_name" sha256)
         [[ $marker_sha == "$asset_sha" ]] ||
           fail "installed Pira $version has a different asset digest; refusing to overwrite. Use --rollback or remove $root manually."
         say "Pira $version is already installed in $root."
@@ -801,15 +1290,8 @@ install_linux() {
   stage=$(mktemp -d "$root/.stage.XXXXXX")
   chmod 755 "$stage"
   cp -Rp "$work/linux-extract/." "$stage/"
-  cat > "$stage/.pira-install-v1" <<EOF
-schema=pira-user-install-v1
-version=$version
-commit=$commit
-asset=$asset
-sha256=$asset_sha
-platform=$platform
-EOF
-  chmod 644 "$stage/.pira-install-v1"
+  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform" signed-release-manifest-v1 ""
+  validate_version_dir "$stage" "$version" "$platform" "$asset_sha"
 
   old_installed_version=$installed_version
   old_current_target=$(readlink "$root/current" 2>/dev/null || true)
@@ -850,7 +1332,7 @@ install_macos() {
     read_installed_state
     if [[ -n $installed_version ]]; then
       if [[ $installed_version == "$version" ]]; then
-        marker_sha=$(marker_value "$root/versions/$installed_version/.pira-install-v1" sha256)
+        marker_sha=$(marker_value "$root/versions/$installed_version/$marker_name" sha256)
         [[ $marker_sha == "$asset_sha" ]] ||
           fail "installed Pira $version has a different asset digest; refusing to overwrite. Use --rollback or remove $root manually."
         say "Pira $version is already installed in $root."
@@ -901,16 +1383,11 @@ install_macos() {
 
   stage=$(mktemp -d "$root/.stage.XXXXXX")
   chmod 755 "$stage"
+  macos_preserve_quarantine "$work/macos-extract"
   cp -Rp "$work/macos-extract/." "$stage/"
-  cat > "$stage/.pira-install-v1" <<EOF
-schema=pira-user-install-v1
-version=$version
-commit=$commit
-asset=$asset
-sha256=$asset_sha
-platform=$platform
-EOF
-  chmod 644 "$stage/.pira-install-v1"
+  macos_preserve_quarantine "$stage"
+  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform" signed-release-manifest-v1 ""
+  validate_version_dir "$stage" "$version" "$platform" "$asset_sha"
 
   old_installed_version=$installed_version
   old_current_target=$(readlink "$root/current" 2>/dev/null || true)
@@ -949,13 +1426,17 @@ main() {
   detect_platform
   configure_paths
   trap on_exit EXIT
+  prepare_work
+  if [[ $review == 0 ]]; then
+    migrate_legacy_if_needed
+  fi
   if [[ $rollback == 1 ]]; then
     perform_rollback
     trap - EXIT
+    cleanup_work
     exit 0
   fi
   require_tools
-  prepare_work
   if [[ $target == Linux ]]; then
     install_linux
   else
