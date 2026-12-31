@@ -40,6 +40,22 @@ def file_sha(path):
     return sha256(Path(path).read_bytes())
 
 
+def signed_provenance(signer, version, commit, asset, asset_sha):
+    manifest = json.dumps({
+        "schema": "fixture-release-inventory-v1",
+        "version": version,
+        "commit": commit,
+        "targets": [{"target": "linux-amd64", "files": [{
+            "release_asset": asset, "sha256": asset_sha,
+        }]}],
+    }, separators=(",", ":")).encode() + b"\n"
+    with tempfile.TemporaryDirectory(prefix="pira-provenance-") as directory:
+        path = Path(directory) / "release-manifest.json"
+        path.write_bytes(manifest)
+        signer.sign(path)
+        return manifest, path.with_suffix(".sig").read_bytes(), signer.der.read_bytes()
+
+
 def openssl(*args, input_bytes=None):
     result = subprocess.run(
         ["openssl", *args], input=input_bytes, capture_output=True, check=True, timeout=20
@@ -233,8 +249,7 @@ def write_files_manifest(version_dir):
 
 
 def write_linux_version(version_dir, version, *, marker="v2", commit=COMMIT, asset_sha=OLD_SHA,
-                        trust="signed-release-manifest-v1", release_manifest_sha="1" * 64,
-                        pubkey_sha="2" * 64, pira_script=None):
+                        provenance=None, pira_script=None):
     (version_dir / "usr" / "bin").mkdir(parents=True)
     pira = pira_script or f"#!/bin/sh\nprintf 'pira {version}\\n'\n".encode()
     (version_dir / "usr" / "bin" / "pira").write_bytes(pira)
@@ -262,12 +277,20 @@ def write_linux_version(version_dir, version, *, marker="v2", commit=COMMIT, ass
             f"asset={asset}\nsha256={asset_sha}\nplatform=linux-amd64\n"
         )
     elif marker == "v2":
+        assert provenance is not None
+        manifest_bytes, sig_bytes, key_bytes = provenance
+        prov = version_dir / ".pira-provenance"
+        prov.mkdir()
+        (prov / "release-manifest.json").write_bytes(manifest_bytes)
+        (prov / "release-manifest.sig").write_bytes(sig_bytes)
+        (prov / "pira-release-ed25519.der").write_bytes(key_bytes)
         manifest_sha = write_files_manifest(version_dir)
         (version_dir / MARKER).write_text(
             f"schema=pira-user-install-v2\nversion={version}\ncommit={commit}\n"
             f"asset={asset}\nsha256={asset_sha}\nplatform=linux-amd64\n"
-            f"trust={trust}\nrelease_manifest_sha256={release_manifest_sha}\n"
-            f"pubkey_sha256={pubkey_sha}\nfiles_manifest={FILES_MANIFEST}\n"
+            "trust=signed-release-manifest-v1\nprovenance_dir=.pira-provenance\n"
+            f"release_manifest_sha256={sha256(manifest_bytes)}\n"
+            f"pubkey_sha256={sha256(key_bytes)}\nfiles_manifest={FILES_MANIFEST}\n"
             f"files_manifest_sha256={manifest_sha}\n"
         )
     elif marker == "none":
@@ -369,9 +392,12 @@ class InstallerTests(unittest.TestCase):
         home = fixture.home
         root = home / ".local" / "opt" / "pira"
         version_dir = root / "versions" / version
+        provenance = signed_provenance(
+            self.signer, version, commit, f"pira-{version}-linux-amd64.tar.gz", sha
+        )
         write_linux_version(
             version_dir, version, marker="v2", commit=commit, asset_sha=sha,
-            release_manifest_sha="1" * 64, pubkey_sha="2" * 64,
+            provenance=provenance,
         )
         (root / "current").symlink_to(f"versions/{version}")
         seed_links(home, root, version)
@@ -408,6 +434,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn(f"sha256={fixture.hashes['linux']}\n", marker)
         self.assertIn("platform=linux-amd64\n", marker)
         self.assertIn("trust=signed-release-manifest-v1\n", marker)
+        self.assertIn("provenance_dir=.pira-provenance\n", marker)
         self.assertIn(f"release_manifest_sha256={fixture.hashes['release_manifest']}\n", marker)
         self.assertIn(f"pubkey_sha256={fixture.hashes['pubkey']}\n", marker)
         files_manifest = root / "versions" / VERSION / FILES_MANIFEST
@@ -501,13 +528,14 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
         self.assertEqual(os.readlink(root / "previous"), f"versions/{OLD_VERSION}")
 
-    def test_legacy_managed_path_migrates_without_touching_app_data(self):
+    def test_tampered_legacy_v1_sentinel_never_executed_and_legacy_untouched(self):
         fixture = self.new_fixture()
         home = fixture.home
         legacy = home / ".local" / "share" / "pira"
+        sentinel = b"#!/bin/sh\ntouch \"$HOME/legacy-executed\"\nprintf 'pira tampered-legacy\\n'\n"
         write_linux_version(
             legacy / "versions" / OLD_VERSION, OLD_VERSION, marker="v1",
-            commit=OLD_COMMIT, asset_sha=OLD_SHA,
+            commit=OLD_COMMIT, asset_sha=OLD_SHA, pira_script=sentinel,
         )
         (legacy / "current").symlink_to(f"versions/{OLD_VERSION}")
         seed_links(home, legacy, OLD_VERSION)
@@ -515,36 +543,41 @@ class InstallerTests(unittest.TestCase):
         (home / ".config" / "pira").mkdir(parents=True)
         (home / ".config" / "pira" / "appearance.json").write_text('{"dark":false}\n')
         legacy_before = {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()}
+        legacy_links = {
+            "bin": os.readlink(home / ".local" / "bin" / "pira"),
+            "desktop": os.readlink(home / ".local" / "share" / "applications" / "io.github.sudosz.pira.desktop"),
+        }
 
-        result = self.run_script(fixture)
+        result = self.run_curl_pipe(fixture)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Migrated managed Pira version(s)", result.stdout)
+        self.assertIn(f"Installed Pira {VERSION}", result.stdout)
+        self.assertIn("legacy Pira path", result.stdout)
         new_root = home / ".local" / "opt" / "pira"
         self.assertEqual(os.readlink(new_root / "current"), f"versions/{VERSION}")
-        self.assertEqual(os.readlink(new_root / "previous"), f"versions/{OLD_VERSION}")
-        migrated_marker = (new_root / "versions" / OLD_VERSION / MARKER).read_text()
-        self.assertIn("trust=migrated-legacy-v1\n", migrated_marker)
-        self.assertIn(f"commit={OLD_COMMIT}\n", migrated_marker)
-        self.assertTrue((new_root / "versions" / OLD_VERSION / FILES_MANIFEST).is_file())
+        self.assertFalse((new_root / "previous").exists())
+        self.assertFalse((new_root / "versions" / OLD_VERSION).exists())
         self.assertEqual(os.readlink(home / ".local" / "bin" / "pira"), str(new_root / "current" / "usr" / "bin" / "pira"))
-        # Legacy path and app data were preserved byte-for-byte.
+        self.assertNotEqual(os.readlink(home / ".local" / "bin" / "pira"), legacy_links["bin"])
+        # Legacy payload, links recorded before, markers, and app data are untouched.
         self.assertEqual((legacy / "app-data.json").read_text(), '{"keep":"legacy app data"}\n')
         self.assertEqual(
             {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()},
             legacy_before,
         )
+        self.assertTrue((legacy / "versions" / OLD_VERSION / LEGACY_MARKER).is_file())
+        self.assertFalse((home / "legacy-executed").exists())
         self.assert_user_data_intact(fixture)
 
         rollback = self.run_script(fixture, args=["--rollback"])
-        self.assertEqual(rollback.returncode, 0, rollback.stderr)
-        self.assertEqual(os.readlink(new_root / "current"), f"versions/{OLD_VERSION}")
-        restored = subprocess.run(
-            [str(home / ".local" / "bin" / "pira"), "--version"],
-            capture_output=True, text=True, timeout=10,
+        self.assertNotEqual(rollback.returncode, 0)
+        self.assertIn("no previous Pira version", rollback.stderr)
+        self.assertFalse((home / "legacy-executed").exists())
+        self.assertEqual(
+            {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()},
+            legacy_before,
         )
-        self.assertIn(OLD_VERSION, restored.stdout)
 
-    def test_markerless_paths_and_legacy_are_rejected(self):
+    def test_markerless_new_root_rejected_and_legacy_left_untouched(self):
         with self.subTest("new root markerless current"):
             fixture = self.new_fixture()
             root = fixture.home / ".local" / "opt" / "pira"
@@ -556,18 +589,25 @@ class InstallerTests(unittest.TestCase):
             self.assertIn("markerless", result.stderr)
             self.assertEqual(os.readlink(root / "current"), f"versions/{OLD_VERSION}")
 
-        with self.subTest("legacy markerless current"):
+        with self.subTest("legacy markerless current preserved"):
             fixture = self.new_fixture()
             legacy = fixture.home / ".local" / "share" / "pira"
             version_dir = legacy / "versions" / OLD_VERSION
-            write_linux_version(version_dir, OLD_VERSION, marker="none")
+            sentinel = b"#!/bin/sh\ntouch \"$HOME/legacy-executed\"\nexit 1\n"
+            write_linux_version(version_dir, OLD_VERSION, marker="none", pira_script=sentinel)
             (legacy / "current").symlink_to(f"versions/{OLD_VERSION}")
             (legacy / "app-data.json").write_text("keep\n")
+            before = {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()}
             result = self.run_script(fixture)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("markerless", result.stderr)
+            self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((legacy / "app-data.json").read_text(), "keep\n")
-            self.assertFalse((fixture.home / ".local" / "opt" / "pira").exists())
+            self.assertEqual(
+                {str(p.relative_to(legacy)): file_sha(p) for p in legacy.rglob("*") if p.is_file()},
+                before,
+            )
+            self.assertFalse((fixture.home / "legacy-executed").exists())
+            new_root = fixture.home / ".local" / "opt" / "pira"
+            self.assertEqual(os.readlink(new_root / "current"), f"versions/{VERSION}")
 
     def test_linux_failure_after_activation_rolls_back(self):
         fixture = self.new_fixture(linux_mode="stale_output")
@@ -632,7 +672,14 @@ class InstallerTests(unittest.TestCase):
             fixture = self.new_fixture()
             root = fixture.home / ".local" / "opt" / "pira"
             newer = root / "versions" / "0.1.0-alpha.5"
-            write_linux_version(newer, "0.1.0-alpha.5", marker="v2", commit=OLD_COMMIT, asset_sha="b" * 64)
+            provenance = signed_provenance(
+                self.signer, "0.1.0-alpha.5", OLD_COMMIT,
+                "pira-0.1.0-alpha.5-linux-amd64.tar.gz", "b" * 64,
+            )
+            write_linux_version(
+                newer, "0.1.0-alpha.5", marker="v2", commit=OLD_COMMIT,
+                asset_sha="b" * 64, provenance=provenance,
+            )
             (root / "current").symlink_to("versions/0.1.0-alpha.5")
             result = self.run_script(fixture)
             self.assertNotEqual(result.returncode, 0)
@@ -732,6 +779,60 @@ class InstallerTests(unittest.TestCase):
         self.assertIn("unmanaged symbolic link", result.stderr)
         self.assertEqual(os.readlink(user_file), "/tmp/unmanaged-pira-target")
 
+    def test_current_marker_must_match_pinned_provenance(self):
+        for field, value, message in (
+            ("commit", "f" * 40, "current install marker commit differs from pinned release"),
+            ("pubkey_sha256", "0" * 64, "current install marker public key differs from pinned release"),
+            ("release_manifest_sha256", "0" * 64, "current install marker release manifest differs from pinned release"),
+            ("sha256", "0" * 64, "current install marker asset digest differs from pinned release"),
+            ("trust", "migrated-legacy-v1", "install marker trust basis is invalid"),
+        ):
+            with self.subTest(field):
+                fixture = self.new_fixture()
+                result = self.run_curl_pipe(fixture)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                marker = fixture.home / ".local" / "opt" / "pira" / "versions" / VERSION / MARKER
+                lines = []
+                for line in marker.read_text().splitlines():
+                    if line.startswith(field + "="):
+                        lines.append(f"{field}={value}")
+                    else:
+                        lines.append(line)
+                marker.write_text("\n".join(lines) + "\n")
+                before = len(fixture.requests)
+                rerun = self.run_script(fixture)
+                self.assertNotEqual(rerun.returncode, 0)
+                self.assertIn(message, rerun.stderr)
+                self.assertEqual(len(fixture.requests), before)
+
+    def test_rollback_requires_genuine_signed_provenance(self):
+        with self.subTest("tampered old provenance signature"):
+            fixture = self.new_fixture()
+            root, _ = self.seed_linux_install(fixture)
+            result = self.run_script(fixture)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            sig = root / "versions" / OLD_VERSION / ".pira-provenance" / "release-manifest.sig"
+            sig.write_bytes(b"\x00" * 64)
+            rollback = self.run_script(fixture, args=["--rollback"])
+            self.assertNotEqual(rollback.returncode, 0)
+            self.assertIn("signed release provenance signature verification failed", rollback.stderr)
+            self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
+            self.assertFalse((fixture.home / "pwned").exists())
+
+        with self.subTest("invented migrated trust rejected during rollback"):
+            fixture = self.new_fixture()
+            root, _ = self.seed_linux_install(fixture)
+            result = self.run_script(fixture)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            marker = root / "versions" / OLD_VERSION / MARKER
+            marker.write_text(marker.read_text().replace(
+                "trust=signed-release-manifest-v1", "trust=migrated-legacy-v1"
+            ))
+            rollback = self.run_script(fixture, args=["--rollback"])
+            self.assertNotEqual(rollback.returncode, 0)
+            self.assertIn("install marker trust basis is invalid", rollback.stderr)
+            self.assertEqual(os.readlink(root / "current"), f"versions/{VERSION}")
+
     def test_darwin_review_fixtures_and_arch_checks(self):
         for arch in ("arm64", "x86_64"):
             fixture = self.new_fixture()
@@ -786,7 +887,8 @@ class InstallerTests(unittest.TestCase):
         self.assertNotIn("raw.githubusercontent.com", ps)
         self.assertNotIn("Invoke-Expression", ps)
         self.assertIn("Legacy or markerless Pira version cannot be verified", ps)
-        self.assertIn("$marker.commit -cnotmatch '^[0-9a-f]{40}$'", ps)
+        self.assertIn("$marker.commit -cne $commit", ps)
+        self.assertIn("$marker.releaseManifestSha256 -cne $releaseManifestHash", ps)
         self.assertIn("pira-portable-version-v2", ps)
         self.assertIn("Assert-VersionMarker $dest $version $hash", ps)
         self.assertIn("Pira (Alpha).lnk", ps)

@@ -50,7 +50,6 @@ app_data_paths=
 marker_name=.pira-install-v2
 files_manifest_name=.pira-install-files-v1
 legacy_marker_name=.pira-install-v1
-migrate_tmp=
 
 usage() {
   cat <<'EOF'
@@ -631,9 +630,6 @@ on_exit() {
   if [[ -n ${work:-} && -d $work ]]; then
     rm -rf -- "$work" || true
   fi
-  if [[ -n ${migrate_tmp:-} && -d $migrate_tmp && ! -L $migrate_tmp ]]; then
-    rm -rf -- "$migrate_tmp" || true
-  fi
   if [[ $root_created == 1 ]]; then
     cleanup_empty_root || true
   fi
@@ -720,17 +716,11 @@ write_files_manifest() {
 
 write_version_marker() {
   local dir=$1 marker_version=$2 marker_commit=$3 marker_asset=$4 marker_sha=$5
-  local marker_platform=$6 trust=$7 manifest_sha=$8
+  local marker_platform=$6
   local files_manifest="$dir/$files_manifest_name"
+  local manifest_sha
   write_files_manifest "$dir" "$files_manifest"
   manifest_sha=$(sha256_of "$files_manifest")
-  local release_sha=none pubkey_sha=none
-  if [[ $trust == signed-release-manifest-v1 ]]; then
-    release_sha=$expected_release_manifest_sha
-    pubkey_sha=$expected_pubkey_sha
-  elif [[ $trust != migrated-legacy-v1 ]]; then
-    fail "unknown trust basis: $trust"
-  fi
   cat > "$dir/$marker_name" <<EOF
 schema=pira-user-install-v2
 version=$marker_version
@@ -738,31 +728,37 @@ commit=$marker_commit
 asset=$marker_asset
 sha256=$marker_sha
 platform=$marker_platform
-trust=$trust
-release_manifest_sha256=$release_sha
-pubkey_sha256=$pubkey_sha
+trust=signed-release-manifest-v1
+provenance_dir=.pira-provenance
+release_manifest_sha256=$expected_release_manifest_sha
+pubkey_sha256=$expected_pubkey_sha
 files_manifest=$files_manifest_name
 files_manifest_sha256=$manifest_sha
 EOF
   chmod 644 "$dir/$marker_name"
 }
 
+verify_provenance_signature() {
+  local key_der=$1 manifest=$2 signature=$3 pem="$work/validate-provenance.pem" help
+  command -v openssl >/dev/null 2>&1 || return 3
+  help=$(openssl pkeyutl -help 2>&1 || true)
+  printf '%s\n' "$help" | grep -q -- '-rawin' || return 3
+  openssl pkey -pubin -inform DER -in "$key_der" -out "$pem" >/dev/null 2>&1 || return 2
+  openssl pkeyutl -verify -pubin -inkey "$pem" -rawin -in "$manifest" -sigfile "$signature" >/dev/null 2>&1 || return 2
+  return 0
+}
+
 validate_version_dir() {
   local dir=$1 expected_version=$2 expected_platform=$3 expected_target_sha=${4:-}
   local marker="$dir/$marker_name" legacy_marker="$dir/$legacy_marker_name"
   local schema mver mplat msha mcommit asset_value trust mrmsha mpubsha mmanifest mfilesha
-  local expected_asset files_manifest actual_manifest_sha
-  local expected_list="$work/validate-expected.txt" actual_list="$work/validate-actual.txt"
-  local sorted_list="$work/validate-sorted.txt" line hash rel file actual
-  local req
+  local expected_asset files_manifest actual_manifest_sha provenance_dir prov_manifest prov_sig prov_key
+  local prov_status expected_list="$work/validate-expected.txt" actual_list="$work/validate-actual.txt"
+  local sorted_list="$work/validate-sorted.txt" line hash rel file actual req
   [[ -d $dir && ! -L $dir ]] || fail "installed version directory is missing or unsafe: $dir"
   if [[ ! -f $marker || -L $marker ]]; then
-    if [[ -e $legacy_marker || -L $legacy_marker ]] && [[ ! -f $legacy_marker ]]; then
-      fail "legacy install marker is unsafe in $dir"
-    fi
     fail "legacy or markerless Pira installation cannot be verified; refusing to use $dir"
   fi
-  [[ -f $marker && ! -L $marker ]] || fail "installed version marker is missing or unsafe: $dir"
   [[ ! -e $legacy_marker && ! -L $legacy_marker ]] || fail "unexpected legacy marker beside $marker"
   if [[ -n $(find "$dir" ! -type d ! -type f -print -quit 2>/dev/null || true) ]]; then
     fail "installed payload contains a symbolic link or special file: $dir"
@@ -778,11 +774,16 @@ validate_version_dir() {
   mpubsha=$(marker_value "$marker" pubkey_sha256)
   mmanifest=$(marker_value "$marker" files_manifest)
   mfilesha=$(marker_value "$marker" files_manifest_sha256)
+  provenance_dir=$(marker_value "$marker" provenance_dir)
   [[ $schema == pira-user-install-v2 ]] || fail "unexpected install marker schema in $marker"
   [[ $mver == "$expected_version" ]] || fail "install marker version differs in $marker"
   [[ $mplat == "$expected_platform" ]] || fail "install marker platform differs in $marker"
   [[ $mcommit =~ ^[0-9a-f]{40}$ ]] || fail "install marker commit is invalid in $marker"
   [[ $msha =~ ^[0-9a-f]{64}$ ]] || fail "install marker asset digest is invalid in $marker"
+  [[ $trust == signed-release-manifest-v1 ]] || fail "install marker trust basis is invalid in $marker"
+  [[ $provenance_dir == .pira-provenance ]] || fail "install marker provenance path differs in $marker"
+  [[ $mrmsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker release manifest digest is invalid in $marker"
+  [[ $mpubsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker public key digest is invalid in $marker"
   case "$expected_platform" in
     linux-amd64) expected_asset="pira-$expected_version-linux-amd64.tar.gz" ;;
     macos-arm64) expected_asset="Pira-macOS-arm64-release.tar.gz" ;;
@@ -790,19 +791,40 @@ validate_version_dir() {
     *) fail "unknown platform in install marker validation: $expected_platform" ;;
   esac
   [[ $asset_value == "$expected_asset" ]] || fail "install marker asset differs in $marker"
+  if [[ $expected_version == "$version" && $expected_platform == "$platform" ]]; then
+    [[ $mcommit == "$commit" ]] || fail "current install marker commit differs from pinned release."
+    [[ $mrmsha == "$expected_release_manifest_sha" ]] || fail "current install marker release manifest differs from pinned release."
+    [[ $mpubsha == "$expected_pubkey_sha" ]] || fail "current install marker public key differs from pinned release."
+    [[ $msha == "$asset_sha" ]] || fail "current install marker asset digest differs from pinned release."
+  fi
   if [[ -n $expected_target_sha && $msha != "$expected_target_sha" ]]; then
     fail "installed Pira $expected_version uses a different asset digest than the pinned release."
   fi
-  case "$trust" in
-    signed-release-manifest-v1)
-      [[ $mrmsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker release manifest digest is invalid in $marker"
-      [[ $mpubsha =~ ^[0-9a-f]{64}$ ]] || fail "install marker public key digest is invalid in $marker"
-      ;;
-    migrated-legacy-v1)
-      [[ $mrmsha == none && $mpubsha == none ]] || fail "migrated install marker trust fields are invalid in $marker"
-      ;;
-    *) fail "install marker trust basis is invalid in $marker" ;;
-  esac
+  prov_manifest="$dir/$provenance_dir/release-manifest.json"
+  prov_sig="$dir/$provenance_dir/release-manifest.sig"
+  prov_key="$dir/$provenance_dir/pira-release-ed25519.der"
+  for file in "$prov_manifest" "$prov_sig" "$prov_key"; do
+    [[ -f $file && ! -L $file && -s $file ]] || fail "signed release provenance is missing in $dir"
+  done
+  [[ $(sha256_of "$prov_manifest") == "$mrmsha" ]] || fail "release manifest provenance digest differs in $dir"
+  [[ $(sha256_of "$prov_key") == "$mpubsha" ]] || fail "release public key provenance digest differs in $dir"
+  grep -Eq '"version"[[:space:]]*:[[:space:]]*"'"$expected_version"'"' "$prov_manifest" ||
+    fail "signed release manifest version differs in $dir"
+  grep -Eq '"commit"[[:space:]]*:[[:space:]]*"'"$mcommit"'"' "$prov_manifest" ||
+    fail "signed release manifest commit differs in $dir"
+  grep -Eq '"release_asset"[[:space:]]*:[[:space:]]*"'"$asset_value"'"' "$prov_manifest" ||
+    fail "signed release manifest asset differs in $dir"
+  grep -Eq '"sha256"[[:space:]]*:[[:space:]]*"'"$msha"'"' "$prov_manifest" ||
+    fail "signed release manifest asset digest differs in $dir"
+  prov_status=0
+  verify_provenance_signature "$prov_key" "$prov_manifest" "$prov_sig" || prov_status=$?
+  if [[ $prov_status == 2 ]]; then
+    fail "signed release provenance signature verification failed in $dir"
+  elif [[ $prov_status == 3 ]]; then
+    if [[ $expected_version != "$version" || $expected_platform != "$platform" ]]; then
+      fail "cannot verify prior signed release provenance without OpenSSL Ed25519 support: $dir"
+    fi
+  fi
   [[ $mmanifest == "$files_manifest_name" ]] || fail "install marker payload manifest differs in $marker"
   [[ $mfilesha =~ ^[0-9a-f]{64}$ ]] || fail "install marker payload manifest digest is invalid in $marker"
   files_manifest="$dir/$files_manifest_name"
@@ -849,141 +871,13 @@ validate_version_dir() {
   esac
 }
 
-expected_asset_for() {
-  local asset_version=$1 asset_platform=$2
-  case "$asset_platform" in
-    linux-amd64) printf 'pira-%s-linux-amd64.tar.gz\n' "$asset_version" ;;
-    macos-arm64) printf 'Pira-macOS-arm64-release.tar.gz\n' ;;
-    macos-x86_64) printf 'Pira-macOS-x86_64-release.tar.gz\n' ;;
-    *) fail "unknown platform: $asset_platform" ;;
-  esac
-}
-
-validate_legacy_v1_marker() {
-  local dir=$1 expected_version=$2
-  local marker="$dir/$legacy_marker_name"
-  local schema mver mplat mcommit masset msha expected_asset req
-  [[ -f $marker && ! -L $marker ]] || fail "legacy install marker is missing: $marker"
-  [[ ! -e $dir/$marker_name && ! -L $dir/$marker_name ]] || fail "mixed install markers in $dir"
-  if [[ -n $(find "$dir" ! -type d ! -type f -print -quit 2>/dev/null || true) ]]; then
-    fail "legacy payload contains a symbolic link or special file: $dir"
-  fi
-  schema=$(marker_value "$marker" schema)
-  mver=$(marker_value "$marker" version)
-  mplat=$(marker_value "$marker" platform)
-  mcommit=$(marker_value "$marker" commit)
-  masset=$(marker_value "$marker" asset)
-  msha=$(marker_value "$marker" sha256)
-  [[ $schema == pira-user-install-v1 ]] || fail "unexpected legacy marker schema in $marker"
-  [[ $mver == "$expected_version" ]] || fail "legacy marker version differs in $marker"
-  [[ $mplat == "$platform" ]] || fail "legacy marker platform differs in $marker"
-  [[ $mcommit =~ ^[0-9a-f]{40}$ ]] || fail "legacy marker commit is invalid in $marker"
-  [[ $msha =~ ^[0-9a-f]{64}$ ]] || fail "legacy marker asset digest is invalid in $marker"
-  expected_asset=$(expected_asset_for "$expected_version" "$platform")
-  [[ $masset == "$expected_asset" ]] || fail "legacy marker asset differs in $marker"
-  case "$platform" in
-    linux-amd64)
-      for req in usr/bin/pira usr/bin/pira-desktop usr/share/applications/io.github.sudosz.pira.desktop usr/share/icons/hicolor/scalable/apps/io.github.sudosz.pira.svg; do
-        check_regular_file "$dir/$req" "$req"
-      done
-      [[ -x $dir/usr/bin/pira && -x $dir/usr/bin/pira-desktop ]] ||
-        fail "legacy Linux payload is not executable: $dir"
-      ;;
-    macos-arm64|macos-x86_64)
-      for req in pira Pira.app/Contents/MacOS/pira-desktop Pira.app/Contents/Info.plist BUILD-INFO.json; do
-        check_regular_file "$dir/$req" "$req"
-      done
-      [[ -x $dir/pira && -x $dir/Pira.app/Contents/MacOS/pira-desktop ]] ||
-        fail "legacy macOS payload is not executable: $dir"
-      ;;
-  esac
-}
-
-migrate_legacy_root() {
-  local legacy=$1 cur_version=$2
-  local parent legacy_dir legacy_version legacy_commit legacy_asset legacy_sha legacy_platform
-  local prev_target prev_version
-  parent=$(dirname "$root")
-  mkdir -p "$parent" || fail "could not create parent for install root: $parent"
-  [[ ! -L $parent ]] || fail "install root parent must not be a symbolic link: $parent"
-  migrate_tmp="$parent/.pira-migrate.$$"
-  [[ ! -e $migrate_tmp && ! -L $migrate_tmp ]] || fail "migration staging path already exists: $migrate_tmp"
-  mkdir -p "$migrate_tmp/versions" || fail "could not create migration staging directory."
-  for legacy_dir in "$legacy"/versions/*; do
-    [[ -d $legacy_dir && ! -L $legacy_dir ]] || continue
-    legacy_version=$(basename "$legacy_dir")
-    [[ $legacy_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]] || continue
-    [[ ! -e "$migrate_tmp/versions/$legacy_version" && ! -L "$migrate_tmp/versions/$legacy_version" ]] ||
-      fail "duplicate legacy version directory: $legacy_version"
-    if [[ -f $legacy_dir/$legacy_marker_name && ! -L $legacy_dir/$legacy_marker_name ]]; then
-      validate_legacy_v1_marker "$legacy_dir" "$legacy_version"
-      legacy_commit=$(marker_value "$legacy_dir/$legacy_marker_name" commit)
-      legacy_asset=$(marker_value "$legacy_dir/$legacy_marker_name" asset)
-      legacy_sha=$(marker_value "$legacy_dir/$legacy_marker_name" sha256)
-      legacy_platform=$(marker_value "$legacy_dir/$legacy_marker_name" platform)
-      mkdir -p "$migrate_tmp/versions/$legacy_version"
-      cp -Rp "$legacy_dir/." "$migrate_tmp/versions/$legacy_version/" ||
-        fail "could not copy legacy version $legacy_version."
-      rm -f -- "$migrate_tmp/versions/$legacy_version/$legacy_marker_name"
-      write_version_marker "$migrate_tmp/versions/$legacy_version" "$legacy_version" "$legacy_commit"         "$legacy_asset" "$legacy_sha" "$legacy_platform" migrated-legacy-v1 ""
-    elif [[ -f $legacy_dir/$marker_name && ! -L $legacy_dir/$marker_name ]]; then
-      mkdir -p "$migrate_tmp/versions/$legacy_version"
-      cp -Rp "$legacy_dir/." "$migrate_tmp/versions/$legacy_version/" ||
-        fail "could not copy legacy version $legacy_version."
-    else
-      continue
-    fi
-    validate_version_dir "$migrate_tmp/versions/$legacy_version" "$legacy_version" "$platform"
-  done
-  [[ -d $migrate_tmp/versions/$cur_version && ! -L $migrate_tmp/versions/$cur_version ]] ||
-    fail "legacy current version $cur_version is missing or markerless."
-  ln -s "versions/$cur_version" "$migrate_tmp/current" || fail "could not create migrated current link."
-  if [[ -L $legacy/previous ]]; then
-    prev_target=$(readlink "$legacy/previous" || true)
-    if [[ $prev_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]]; then
-      prev_version=${BASH_REMATCH[1]}
-      if [[ -d $migrate_tmp/versions/$prev_version && ! -L $migrate_tmp/versions/$prev_version ]]; then
-        ln -s "versions/$prev_version" "$migrate_tmp/previous" || fail "could not create migrated previous link."
-      fi
-    fi
-  fi
-  if [[ -d $root && ! -L $root ]]; then
-    [[ -z $(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true) ]] ||
-      fail "install root is not empty during migration: $root"
-    rmdir -- "$root" || fail "could not replace empty install root during migration."
-  fi
-  mv "$migrate_tmp" "$root" || fail "could not activate migrated install root."
-  migrate_tmp=
-  root_created=1
-  say "Migrated managed Pira version(s) from legacy path $legacy to $root; legacy path and app data were left untouched."
-}
-
-migrate_legacy_if_needed() {
-  if [[ -e $root || -L $root ]]; then
-    [[ -d $root && ! -L $root ]] || fail "install root is not a plain directory: $root"
-    if [[ -e $root/current || -L $root/current ]]; then
-      return 0
-    fi
-    if [[ -n $(find "$root" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null || true) ]]; then
-      return 0
-    fi
-  fi
-  local legacy cur_target cur_version cur_dir
+report_legacy_roots() {
+  local legacy
   while IFS= read -r legacy; do
     [[ -n $legacy ]] || continue
-    [[ -d $legacy && ! -L $legacy ]] || continue
-    [[ -L $legacy/current ]] || continue
-    cur_target=$(readlink "$legacy/current" || true)
-    [[ $cur_target =~ ^versions/([0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+)$ ]] ||
-      fail "legacy Pira current link is invalid in $legacy: $cur_target"
-    cur_version=${BASH_REMATCH[1]}
-    cur_dir="$legacy/versions/$cur_version"
-    [[ -d $cur_dir && ! -L $cur_dir ]] || fail "legacy Pira current version is missing: $cur_dir"
-    if [[ ! -f $cur_dir/$legacy_marker_name && ! -f $cur_dir/$marker_name ]]; then
-      fail "legacy Pira installation is markerless and cannot be migrated safely: $cur_dir"
+    if [[ -e $legacy/current || -L $legacy/current ]]; then
+      say "Existing legacy Pira path $legacy was left untouched; installing verified Pira $version separately in $root."
     fi
-    migrate_legacy_root "$legacy" "$cur_version"
-    return 0
   done <<EOF
 $legacy_roots
 EOF
@@ -1290,7 +1184,11 @@ install_linux() {
   stage=$(mktemp -d "$root/.stage.XXXXXX")
   chmod 755 "$stage"
   cp -Rp "$work/linux-extract/." "$stage/"
-  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform" signed-release-manifest-v1 ""
+  mkdir -p "$stage/.pira-provenance"
+  cp -p "$work/meta/release-manifest.json" "$stage/.pira-provenance/release-manifest.json"
+  cp -p "$work/meta/release-manifest.sig" "$stage/.pira-provenance/release-manifest.sig"
+  cp -p "$work/meta/pira-release-ed25519.der" "$stage/.pira-provenance/pira-release-ed25519.der"
+  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform"
   validate_version_dir "$stage" "$version" "$platform" "$asset_sha"
 
   old_installed_version=$installed_version
@@ -1386,7 +1284,11 @@ install_macos() {
   macos_preserve_quarantine "$work/macos-extract"
   cp -Rp "$work/macos-extract/." "$stage/"
   macos_preserve_quarantine "$stage"
-  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform" signed-release-manifest-v1 ""
+  mkdir -p "$stage/.pira-provenance"
+  cp -p "$work/meta/release-manifest.json" "$stage/.pira-provenance/release-manifest.json"
+  cp -p "$work/meta/release-manifest.sig" "$stage/.pira-provenance/release-manifest.sig"
+  cp -p "$work/meta/pira-release-ed25519.der" "$stage/.pira-provenance/pira-release-ed25519.der"
+  write_version_marker "$stage" "$version" "$commit" "$asset" "$asset_sha" "$platform"
   validate_version_dir "$stage" "$version" "$platform" "$asset_sha"
 
   old_installed_version=$installed_version
@@ -1428,7 +1330,7 @@ main() {
   trap on_exit EXIT
   prepare_work
   if [[ $review == 0 ]]; then
-    migrate_legacy_if_needed
+    report_legacy_roots
   fi
   if [[ $rollback == 1 ]]; then
     perform_rollback

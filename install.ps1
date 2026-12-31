@@ -88,6 +88,7 @@ function Write-VersionMarker([string]$Directory, [string]$MarkerVersion, [string
         version = $MarkerVersion
         commit = $MarkerCommit
         asset = 'Pira-Windows-x64-release.zip'
+        trust = 'pinned-release-manifest-v1'
         releaseManifestSha256 = $releaseManifestHash
         sha256 = $MarkerSha256
         files = $hashes
@@ -112,12 +113,13 @@ function Assert-VersionMarker([string]$Directory, [string]$ExpectedVersion, [str
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected version marker.' }
     $marker = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
     if (($marker.schema -cne 'pira-portable-version-v2') -or ($marker.version -cne $ExpectedVersion) -or
-        ($marker.commit -cnotmatch '^[0-9a-f]{40}$') -or
+        ($marker.commit -cne $commit) -or
         ($marker.asset -cne 'Pira-Windows-x64-release.zip') -or
-        ($marker.releaseManifestSha256 -cnotmatch '^[0-9a-f]{64}$') -or
+        ($marker.trust -cne 'pinned-release-manifest-v1') -or
+        ($marker.releaseManifestSha256 -cne $releaseManifestHash) -or
         ($marker.sha256 -cnotmatch '^[0-9a-f]{64}$') -or
         ($ExpectedSha256 -and ($marker.sha256 -cne $ExpectedSha256))) {
-        throw 'Version marker differs.'
+        throw 'Version marker differs from pinned release provenance.'
     }
     $entries = @(Get-ChildItem -LiteralPath $Directory -Force)
     $payloadEntries = @($entries | Where-Object { $_.Name -cne $markerName })
