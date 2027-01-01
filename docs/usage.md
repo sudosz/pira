@@ -6,7 +6,7 @@ Use the desktop or CLI on a small sample folder before working with real files.
 
 ## Try the alpha
 
-There are no public installer releases yet. To try the supported default-branch desktop build from source, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
+The [README](../README.md#install-or-update) documents the current one-command installers for Pira v0.1.0-alpha.4 (Linux x86-64, macOS Intel/Apple Silicon, and Windows x64). Native Windows and macOS one-line bootstrap acceptance is not yet confirmed. To build the desktop from source instead, follow the [desktop build prerequisites](build-from-source.md), then run the commands below. If reviewing an unmerged change, use that reviewed checkout instead:
 
 ```sh
 git clone https://github.com/sudosz/pira.git

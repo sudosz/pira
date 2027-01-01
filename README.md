@@ -28,12 +28,47 @@ Pira is a native, local-first storage workspace and disk-usage explorer. Inspect
 
 ## Try the alpha
 
-Start on **Ubuntu 24.04 x86-64** with a desktop session, Git and Rustup. Windows and Intel Mac have native build and CLI test evidence, and Windows has scoped native Transfer and Apps UI smoke tests. Neither has equivalent desktop or installer coverage. For exact coverage and platform limitations, see [platform support](docs/platform-support.md).
+[Pira v0.1.0-alpha.4](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4) is the current immutable application pre-release. It includes a Debian package and portable archive for Linux x64, a Windows x64 portable ZIP, and Intel and Apple Silicon macOS archives. The [native installer companion](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4-installers.1) adds rehearsal-built unsigned Windows x64 MSI and macOS DMG wrappers for both Mac architectures without changing the application binaries; these are not standard-user bootstrap acceptance or publisher signing.
 
-There is no published installer, signed release or one-command install yet. Follow the [Ubuntu 24.04 desktop build prerequisites](docs/build-from-source.md), then build the supported default branch as your regular user. If reviewing an unmerged change, use that reviewed checkout instead:
+The canonical user-local installers live at the repository root on `main`: `install.sh` for Linux and macOS and `install.ps1` for Windows. The legacy [pira-install](https://github.com/sudosz/pira-install) repository is superseded; its README commands are outdated Debian/APT and Homebrew/Scoop-era instructions and must not be substituted for the canonical commands below. Older installer URLs remain available for compatibility but are not required for new installs.
+
+> [!IMPORTANT]
+> Early alpha. Linux has the broadest desktop test coverage. Native Windows and macOS installer checks passed in their scoped rehearsals, but the installers have no Windows Authenticode or Apple Developer ID signing/notarization. The one-command platform bootstraps have not been independently installed on their native Windows or macOS operating systems. Branded icon assets are absent from the Alpha.4 Windows ZIP and macOS app bundle; those shortcuts and app bundles use platform defaults until signed icon sources are added. Follow normal OS trust checks and do not bypass warnings.
+
+### Install or update
+
+One command works on Linux x86-64 (glibc 2.39+ and required runtime libraries), macOS Intel/Apple Silicon (no mandatory Homebrew), and Windows x64 (no mandatory Scoop). The installer detects the OS and architecture, verifies the pinned Alpha.4 release metadata and exact archive bytes, and installs or updates without sudo, Homebrew, AUR, or Scoop:
+
+Linux and macOS:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/sudosz/pira/main/install.sh | bash
+```
+
+Windows x64 (PowerShell):
+
+```powershell
+iwr -useb https://raw.githubusercontent.com/sudosz/pira/main/install.ps1 | iex
+```
+
+Rerun the command to check the installed version or update to the version pinned in the reviewed script. Unsupported architectures and platforms fail closed: Alpha.4 publishes Linux x86-64, macOS arm64/x86-64, and Windows x64 only.
+
+The shell installer pins the Ed25519-signed release manifest and asset SHA-256 digests, verifies the Ed25519 signature with OpenSSL when supported (otherwise the pinned manifest SHA-256), validates archive paths, metadata, and the reviewed Alpha.4 Linux icon/desktop template, and checks Linux glibc, runtime libraries, and the CLI before activating. Each installed version records a per-file SHA-256 manifest plus the exact signed release manifest, signature, and public key used for verification. Same-version checks verify the current marker against the pinned commit, manifest, key fingerprint, and asset digest; rollback verifies the stored signature/provenance with the same pinned release public key and every file, including the previous executable, before launching it. Markerless, legacy v1, and tampered installs are refused. It never calls sudo and never installs a package manager.
+
+Linux installs under `~/.local/opt/pira`, links `~/.local/bin/pira`/`pira-desktop`, and installs regular copies of the signed desktop entry and SVG icon into the user's XDG applications and hicolor icon directories with an absolute `Icon` path and `StartupWMClass=io.github.sudosz.pira` (matching the app's Wayland `app_id`). Rerunning the same version repairs old symlink-based desktop/icon entries without downloading again, and unmanaged existing desktop/icon files are not overwritten. macOS installs under `~/.local/opt/pira`, links `~/Applications/Pira.app` and `~/.local/bin/pira`, preserves Internet-origin quarantine on the app bundle and executables, and does not bypass Gatekeeper. These install paths are separate from Pira app data (`$XDG_DATA_HOME/pira`, app config, and macOS `Application Support/Pira`). Earlier installs at `$XDG_DATA_HOME/pira` or `Application Support/Pira` are left untouched, including app data; the verified Alpha.4 release is installed separately and those legacy payloads are never migrated or executed. Path overrides are canonicalized; traversal, symlinks, non-user-owned paths, overlap with app data, and root are refused. Updates are staged and atomically activated; a failed update rolls back, older versions are retained, and `--rollback` switches to the previous version. `--review` verifies and inspects the download without installing. Missing Linux dependencies fail with a distro-specific package hint (for example `pacman`, `dnf`, or `apt-get`) and no change is made.
+
+Windows x64 installs the verified portable ZIP under `%LOCALAPPDATA%\Programs\Pira Alpha`, creates a per-user Start menu shortcut, retains older versions and settings, preserves Internet-origin marks for SmartScreen, and accepts `-Rollback` when saved as a script (`-Review` verifies without installing). It verifies the pinned release manifest SHA-256, ZIP inventory, metadata, exact SHA-256 digest, and per-file version manifests; markerless or tampered versions are refused. Windows has no built-in Ed25519 check in this script; the signed manifest hash, pinned commit, and asset digest are checked, and rollback to a different release commit is refused rather than accepted without verification.
+
+The scripts use per-platform SHA-256 digests verified against the signed Alpha.4 inventory, not native publisher signatures. The macOS app is unsigned and not notarized; Gatekeeper may block launch. The Windows ZIP and companion MSI are unsigned; SmartScreen warnings remain. Do not bypass OS security controls. Native MSI/DMG companions remain separate in the [installer companion release](https://github.com/sudosz/pira/releases/tag/v0.1.0-alpha.4-installers.1). The legacy `-Alpha` switch is accepted by `install.ps1`.
+
+The bootstrap script fetched from `main` is itself served over HTTPS from GitHub and is not separately cryptographically signed. Inspect [install.sh](install.sh) or [install.ps1](install.ps1) before piping it into your shell. To verify the pinned release download without installing, review with `curl -fsSL https://raw.githubusercontent.com/sudosz/pira/main/install.sh | bash -s -- --review`, or save `install.ps1` and run `./install.ps1 -Review` (the one-line install commands stay unchanged).
+
+Optional owner-maintained channels: the experimental [Homebrew tap](https://github.com/sudosz/homebrew-pira) and [Scoop bucket](https://github.com/sudosz/scoop-pira) are not required by the canonical commands and have not been independently installed/uninstalled on native platforms. No AUR package is published; an AUR submission needs a native Arch test and maintainer approval. Native Microsoft Store/winget packages are not published.
+
+To build from source instead, start with **Ubuntu 24.04 x86-64** and a desktop session, Git and Rustup. Follow the [Ubuntu 24.04 desktop build prerequisites](https://github.com/sudosz/pira/blob/v0.1.0-alpha.4/docs/build-from-source.md), then build the exact published [Alpha.4 source tag](https://github.com/sudosz/pira/tree/v0.1.0-alpha.4) as your regular user:
 
 ```sh
-git clone https://github.com/sudosz/pira.git
+git clone --branch v0.1.0-alpha.4 https://github.com/sudosz/pira.git
 cd pira
 cargo run --locked -p pira-desktop
 ```
